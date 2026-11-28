@@ -639,6 +639,11 @@ public final class Workers implements AutoCloseable {
                 LOGGER.info("Registered the definitions of {} after {} attempt(s)", specsByCodeType.keySet(), attempt);
                 return;
             } catch (RuntimeException e) {
+                if (!running) {
+                    // closed while registering: the call failed because this host stopped it
+                    LOGGER.debug("Registering the definitions of {} stopped by close: {}", specsByCodeType.keySet(), e.toString());
+                    return;
+                }
                 Duration wait = OUTAGE.delay(attempt);
                 LOGGER.error("Registering the definitions of {} failed (attempt {}), retrying in about {}s: {}",
                         specsByCodeType.keySet(), attempt, wait.toSeconds(), e.toString());
