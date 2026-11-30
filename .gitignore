@@ -16,3 +16,8 @@ bin/
 # agent e2e bundle staging output (package-e2e-bundle.sh)
 e2e/release/dist/
 /design/openspec
+
+# Temporal parity harness and ports: local only, not committed
+native-examples/parity/
+native-examples/src/main/java/parity/
+native-examples/src/main/resources/parity/
