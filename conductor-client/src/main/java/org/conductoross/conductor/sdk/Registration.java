@@ -169,6 +169,9 @@ final class Registration {
         // to another (the lease)
         nativeMeta.put("continuationTimeoutSeconds", continuationTimeoutSeconds);
         nativeMeta.put("handlers", spec.hasHandlers());
+        // how many of an execution's continuations a host takes in one offer: the server offers
+        // those runnable at once together, and they complete together (Workers.continueMembers)
+        nativeMeta.put("batch", Workers.continuationBatch(System::getProperty, spec));
         // The graph discovered from the code, for the definition view and inventory. An
         // execution's own copy of the definition starts empty and grows with what the code calls.
         List<Map<String, Object>> discovered;

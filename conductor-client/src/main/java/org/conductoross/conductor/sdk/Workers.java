@@ -496,6 +496,19 @@ public final class Workers implements AutoCloseable {
         return value == null ? otherwise : Integer.parseInt(value);
     }
 
+    /** How many continuations of an execution a host takes at once, unless set otherwise. */
+    static final int CONTINUATION_BATCH = 100;
+
+    /**
+     * How many of an execution's continuations a host takes in one offer, registered as {@code
+     * native.batch}: {@code conductor.workflow.<name>.continuationBatch}, else {@code
+     * conductor.workflow.all.}, else {@value #CONTINUATION_BATCH}. 1 takes one at a time.
+     */
+    static int continuationBatch(Function<String, String> settings, WorkflowSpec spec) {
+        String value = setting(settings, "conductor.workflow", spec.name, "continuationBatch");
+        return Math.max(1, value == null ? CONTINUATION_BATCH : Integer.parseInt(value));
+    }
+
     /** A workflow's continuation lease in seconds: an hour in dev mode. */
     long continuationTimeoutSeconds(WorkflowSpec spec) {
         if (devMode) {
@@ -766,11 +779,12 @@ public final class Workers implements AutoCloseable {
                 outcome = replayer.begin(lane, n);
                 parked.replayed.incrementAndGet();
             }
-            logLaneError(task, lane, outcome.output);
+            logLaneError(task.getTaskId(), workflowId, lane, outcome.output);
             if (!"main".equals(lane)) {
                 outcome.output.remove("error"); // the server reads what the main lane raised only
             }
-            if (keepMillis > 0 && replayer.hasPausedLanes()) {
+            boolean intact = continueMembers(task, replayer, outcome.output);
+            if (keepMillis > 0 && intact && replayer.hasPausedLanes()) {
                 // the completion says so: the server pins the execution to this process and hands
                 // the stamp back with its next continuation
                 String stamp = pinDomain + "." + stamps.incrementAndGet();
@@ -799,6 +813,66 @@ public final class Workers implements AutoCloseable {
         }
     }
 
+    /**
+     * Runs the continuations offered with this one (its members), in the order offered, on the
+     * lanes this continuation left: each wakes where it paused, from the variables the one before
+     * it left, as if the server had offered it next. What each sends goes in {@code batch} of the
+     * completion, which the server applies in that order. Stops at one it cannot run from here (a
+     * lane that is not paused on it, or that reads a loop's tasks, or a task whose output is
+     * stored elsewhere): the server offers that one and those after it again.
+     *
+     * @return false when a member failed: the lanes are no longer as the completion says, so they
+     *     are not kept; what the members before it sent still applies
+     */
+    @SuppressWarnings("unchecked")
+    private boolean continueMembers(Task task, Replayer replayer, Map<String, Object> output) {
+        List<Map<String, Object>> members = task.getContinuation().getBatch();
+        if (members == null || members.isEmpty()) {
+            return true;
+        }
+        String workflowId = task.getWorkflowInstanceId();
+        List<Map<String, Object>> sent = new ArrayList<>();
+        Map<String, Object> variables = (Map<String, Object>) output.get("variables");
+        try {
+            for (Map<String, Object> member : members) {
+                String lane = String.valueOf(member.get("lane"));
+                int n = member.get("n") instanceof Number number ? number.intValue() : -1;
+                if (!replayer.awaits(lane, n) || replayer.readsTasks(lane)
+                        || member.get("externalOutputPayloadStoragePath") != null) {
+                    break;
+                }
+                Execution.TaskView awaited = Execution.TaskView.of(String.valueOf(member.get("referenceTaskName")),
+                        (String) member.get("status"), (Map<String, Object>) member.get("outputData"),
+                        (String) member.get("reasonForIncompletion"));
+                Map<String, Object> out = replayer.proceed(lane, n, variables, awaited).output;
+                String memberTaskId = String.valueOf(member.get("taskId"));
+                logLaneError(memberTaskId, workflowId, lane, out);
+                if (!"main".equals(lane)) {
+                    out.remove("error");
+                }
+                out.put("taskId", memberTaskId);
+                out.put("protocol", 2);
+                out.put("n", n);
+                out.put("retryCount", member.get("retryCount"));
+                sent.add(out);
+                variables = (Map<String, Object>) out.get("variables");
+                if ("main".equals(lane) && Boolean.TRUE.equals(out.get("done"))) {
+                    ending.add(task.getTaskId()); // the update that applies it is this task's
+                }
+            }
+            return true;
+        } catch (Exception | StackOverflowError e) {
+            LOGGER.warn("Execution {} could not continue a continuation offered with {}: {}",
+                    workflowId, task.getReferenceTaskName(), e.toString());
+            return false;
+        } finally {
+            if (!sent.isEmpty()) {
+                output.put("batch", sent);
+            }
+            parked.batched.addAndGet(sent.size());
+        }
+    }
+
     /** The task a poll handed out, as the lane that waited for it reads it. */
     private static Execution.TaskView arrived(Task task) {
         return Execution.TaskView.of(task.getReferenceTaskName(), task.getStatus() == null ? null : task.getStatus().name(),
@@ -812,7 +886,7 @@ public final class Workers implements AutoCloseable {
      * where the execution page shows it.
      */
     @SuppressWarnings("unchecked")
-    private void logLaneError(Task task, String lane, Map<String, Object> output) {
+    private void logLaneError(String taskId, String workflowId, String lane, Map<String, Object> output) {
         if ("main".equals(lane) || !Boolean.TRUE.equals(output.get("done")) || !(output.get("error") instanceof Map<?, ?>)) {
             return;
         }
@@ -820,11 +894,11 @@ public final class Workers implements AutoCloseable {
         String message = "Lane " + lane + " ended with " + error.get("message") + "."
                 + " It fails the workflow only if the code waits for this lane with join or get.";
         try {
-            taskClient.logMessageForTask(task.getTaskId(), message);
+            taskClient.logMessageForTask(taskId, message);
         } catch (RuntimeException e) {
-            LOGGER.warn("Could not log the error of lane {} of execution {}: {}", lane, task.getWorkflowInstanceId(), e.toString());
+            LOGGER.warn("Could not log the error of lane {} of execution {}: {}", lane, workflowId, e.toString());
         }
-        LOGGER.warn("Execution {}: {}", task.getWorkflowInstanceId(), message);
+        LOGGER.warn("Execution {}: {}", workflowId, message);
     }
 
     /**

@@ -53,6 +53,8 @@ final class ParkedExecutions {
     final AtomicLong continued = new AtomicLong();
     /** Continuations that replayed the execution: nothing was held, or it was no longer current. */
     final AtomicLong replayed = new AtomicLong();
+    /** Continuations run as members of another one's offer, completed with it. */
+    final AtomicLong batched = new AtomicLong();
     /** Executions closed while held: idle too long, too many, or replaced. */
     final AtomicLong dropped = new AtomicLong();
 
