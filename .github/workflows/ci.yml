@@ -148,7 +148,7 @@ jobs:
         if: always()
         uses: mikepenz/action-junit-report@v6
         with:
-          report_paths: '**/build/test-results/test/TEST-*.xml'
+          report_paths: '**/build/test-results/{test,bootCompatTest}/TEST-*.xml'
           
       - name: Check Tests Status
         if: steps.tests.outcome == 'failure'
