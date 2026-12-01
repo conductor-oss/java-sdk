@@ -366,8 +366,9 @@ public final class TestRun<R> {
     }
 
     /**
-     * The input a task was called with, as its worker would receive it ({@code ref} as {@link
-     * #ranTasks} names it); null when no task of that name ran.
+     * The input a step was called with ({@code ref} as {@link #ranTasks} names it): a task's as its
+     * worker receives it, a server step's (an LLM, HTTP or MCP call, say) as the server does; null
+     * when no step of that name ran.
      */
     public Map<String, Object> inputOf(String ref) {
         run();

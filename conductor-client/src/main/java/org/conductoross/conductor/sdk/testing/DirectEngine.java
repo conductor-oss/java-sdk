@@ -57,7 +57,10 @@ final class DirectEngine implements Engine {
     private final String workflowId;
     private final Set<String> used = new HashSet<>();
     final List<String> ran = new ArrayList<>();
-    /** Each task's input, by reference name, as its worker would receive it. */
+    /**
+     * Each step's input, by reference name: as its worker receives it, or for a step the server
+     * runs (an LLM, HTTP or MCP call, say), as the server receives it, as on the in-memory server.
+     */
     final Map<String, Map<String, Object>> inputs = new LinkedHashMap<>();
     private Group pendingGroup;
     private int blockingCalls;
@@ -124,6 +127,7 @@ final class DirectEngine implements Engine {
 
     private Object execute(Command cmd, String ref) {
         ran.add(ref);
+        inputs.put(ref, new LinkedHashMap<>(cmd.input));
         if (cmd.blocking()) {
             blockingCalls++;
         }
@@ -217,7 +221,6 @@ final class DirectEngine implements Engine {
     }
 
     private Map<String, Object> invokeTask(Command cmd, String ref) {
-        inputs.put(ref, new LinkedHashMap<>(cmd.input));
         DurableTestEnvironment.TaskStub stub = env.taskStub(ref, cmd.explicitRef, cmd.name);
         if (stub != null) {
             return stubbed(stub, cmd, ref);
