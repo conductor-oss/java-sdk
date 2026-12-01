@@ -37,8 +37,8 @@ import lombok.Setter;
 public class TaskContinuation {
 
     /**
-     * Leased to a worker: offered, and not yet applied or handed back. At most one continuation of
-     * an execution is leased at a time.
+     * Leased to a worker: offered, and not yet applied or handed back. One offer of an execution
+     * is leased at a time: a continuation, with the continuations offered with it ({@code batch}).
      */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean leased;

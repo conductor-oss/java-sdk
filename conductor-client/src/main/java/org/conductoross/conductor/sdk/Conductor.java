@@ -42,7 +42,11 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.conductoross.conductor.sdk.Functions.Fn0;
 import org.conductoross.conductor.sdk.Functions.Fn1;
+import org.conductoross.conductor.sdk.Functions.Fn2;
+import org.conductoross.conductor.sdk.Functions.Fn3;
+import org.conductoross.conductor.sdk.Functions.Fn4;
 import org.conductoross.conductor.sdk.Functions.Pred;
 import org.conductoross.conductor.sdk.internal.ActionCase;
 import org.conductoross.conductor.sdk.internal.CodeLoops;
@@ -256,9 +260,12 @@ public final class Conductor implements AutoCloseable {
             this.value = value;
         }
 
-        /** The body for this case; the key is compared with the value's string form. */
+        /**
+         * The body for this case. The key and the value are compared in their JSON form, as the
+         * server sees them: an enum by its name, whatever its {@code toString()}.
+         */
         public Switch<T> when(Object key, Functions.CaseBody<? extends T> body) {
-            if (cases.putIfAbsent(String.valueOf(key), body) != null) {
+            if (cases.putIfAbsent(String.valueOf(Json.plain(key)), body) != null) {
                 throw new IllegalArgumentException("case " + key + " of " + name + " is declared twice");
             }
             return this;
@@ -341,6 +348,10 @@ public final class Conductor implements AutoCloseable {
      * waiting between attempts (a DO_WHILE with a WAIT). The code is woken once, at the end. The
      * condition is a method reference to a boolean property of the result, e.g. {@code
      * JobStatus::done}, so that the server can evaluate it.
+     *
+     * <p>Returns the last result: the one the condition held for, or, when the attempts ran out,
+     * the last one, the condition still false. A check that failed is retried as a task; when the
+     * last attempt's check failed, this throws its {@link TaskFailure}.
      */
     @SuppressWarnings("unchecked")
     public static <T> T repeatUntil(Supplier<T> body, Pred<T> until, Backoff backoff) {
@@ -389,25 +400,72 @@ public final class Conductor implements AutoCloseable {
     // ------------------------------------------------------------------ other workflows
 
     /** Runs a {@code @Workflow} method as a child workflow (SUB_WORKFLOW) and waits for its result. */
-    @SuppressWarnings("unchecked")
     public static <T, A, R> R child(Fn1<T, A, R> workflow, A input) {
-        Method method = MethodRefs.resolve(workflow);
+        return child(MethodRefs.resolve(workflow), new Object[] {input});
+    }
+
+    /** Runs a {@code @Workflow} method that takes no input as a child workflow and waits for its result. */
+    public static <T, R> R child(Fn0<T, R> workflow) {
+        return child(MethodRefs.resolve(workflow), new Object[0]);
+    }
+
+    /** Runs a {@code @Workflow} method of two parameters as a child workflow and waits for its result. */
+    public static <T, A, B, R> R child(Fn2<T, A, B, R> workflow, A a, B b) {
+        return child(MethodRefs.resolve(workflow), new Object[] {a, b});
+    }
+
+    /** Runs a {@code @Workflow} method of three parameters as a child workflow and waits for its result. */
+    public static <T, A, B, C, R> R child(Fn3<T, A, B, C, R> workflow, A a, B b, C c) {
+        return child(MethodRefs.resolve(workflow), new Object[] {a, b, c});
+    }
+
+    /** Runs a {@code @Workflow} method of four parameters as a child workflow and waits for its result. */
+    public static <T, A, B, C, D, R> R child(Fn4<T, A, B, C, D, R> workflow, A a, B b, C c, D d) {
+        return child(MethodRefs.resolve(workflow), new Object[] {a, b, c, d});
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <R> R child(Method method, Object[] args) {
         WorkflowSpec spec = WorkflowSpec.forMethod(method);
         Command command = new Command(Command.Kind.SUB_WORKFLOW, spec.name);
         command.fields.put("subWorkflowParam", Map.of("name", spec.name, "version", spec.version));
-        command.input.putAll(WorkflowSpec.encodeInput(method, new Object[] {input}));
+        command.input.putAll(WorkflowSpec.startInput(method, args));
         command.resultType = method.getGenericReturnType();
         command.childMethod = method;
-        command.childInput = input;
+        command.childArgs = args;
         return (R) Engine.current().call(command);
     }
 
     /** Starts a {@code @Workflow} method as an independent execution and does not wait. */
     public static <T, A, R> void startWorkflow(Fn1<T, A, R> workflow, A input) {
-        Method method = MethodRefs.resolve(workflow);
-        WorkflowSpec spec = WorkflowSpec.forMethod(method);
-        startWorkflowCommand(spec.name, spec.version, WorkflowSpec.encodeInput(method, new Object[] {input}));
+        startWorkflow(MethodRefs.resolve(workflow), new Object[] {input});
     }
+
+    /** Starts a {@code @Workflow} method that takes no input as an independent execution and does not wait. */
+    public static <T, R> void startWorkflow(Fn0<T, R> workflow) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[0]);
+    }
+
+    /** Starts a {@code @Workflow} method of two parameters as an independent execution and does not wait. */
+    public static <T, A, B, R> void startWorkflow(Fn2<T, A, B, R> workflow, A a, B b) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[] {a, b});
+    }
+
+    /** Starts a {@code @Workflow} method of three parameters as an independent execution and does not wait. */
+    public static <T, A, B, C, R> void startWorkflow(Fn3<T, A, B, C, R> workflow, A a, B b, C c) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[] {a, b, c});
+    }
+
+    /** Starts a {@code @Workflow} method of four parameters as an independent execution and does not wait. */
+    public static <T, A, B, C, D, R> void startWorkflow(Fn4<T, A, B, C, D, R> workflow, A a, B b, C c, D d) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[] {a, b, c, d});
+    }
+
+    private static void startWorkflow(Method method, Object[] args) {
+        WorkflowSpec spec = WorkflowSpec.forMethod(method);
+        startWorkflowCommand(spec.name, spec.version, WorkflowSpec.startInput(method, args));
+    }
+
 
     /** Starts any registered workflow by name and does not wait. */
     public static void startWorkflow(String name, int version, Map<String, ?> input) {
@@ -501,7 +559,8 @@ public final class Conductor implements AutoCloseable {
         for (Class<?> type : workflows) {
             specs.addAll(WorkflowSpec.of(type));
         }
-        Registration.register(client, specs, List.of(), Conductor::continuationTimeoutSeconds, true);
+        Registration.register(client, specs, List.of(), Conductor::continuationTimeoutSeconds,
+                spec -> Workers.continuationBatch(System::getProperty, spec), true);
     }
 
     /**
@@ -511,7 +570,8 @@ public final class Conductor implements AutoCloseable {
     public static List<Map<String, Object>> definitions(Class<?> workflow) {
         List<Map<String, Object>> defs = new ArrayList<>();
         for (WorkflowSpec spec : WorkflowSpec.of(workflow)) {
-            defs.add(Registration.skeleton(spec, continuationTimeoutSeconds(spec), true));
+            defs.add(Registration.skeleton(spec, continuationTimeoutSeconds(spec),
+                    Workers.continuationBatch(System::getProperty, spec), true));
         }
         return defs;
     }
@@ -559,12 +619,55 @@ public final class Conductor implements AutoCloseable {
 
     /** Starts an execution of a {@code @Workflow} method. */
     public <T, A, R> WorkflowHandle<R> start(Fn1<T, A, R> workflow, A input) {
-        return workflow(workflow).start(input);
+        return newExecution(workflow).start(input);
     }
 
-    /** Start options: correlation id, idempotency key. */
-    public <T, A, R> StartBuilder<A, R> workflow(Fn1<T, A, R> workflow) {
+    /** Starts an execution of a {@code @Workflow} method that takes no input: {@code start(Report::daily)}. */
+    public <T, R> WorkflowHandle<R> start(Fn0<T, R> workflow) {
+        return newExecution(workflow).start();
+    }
+
+    /** Starts an execution of a {@code @Workflow} method of two parameters. */
+    public <T, A, B, R> WorkflowHandle<R> start(Fn2<T, A, B, R> workflow, A a, B b) {
+        return newExecution(workflow).start(a, b);
+    }
+
+    /** Starts an execution of a {@code @Workflow} method of three parameters. */
+    public <T, A, B, C, R> WorkflowHandle<R> start(Fn3<T, A, B, C, R> workflow, A a, B b, C c) {
+        return newExecution(workflow).start(a, b, c);
+    }
+
+    /** Starts an execution of a {@code @Workflow} method of four parameters. */
+    public <T, A, B, C, D, R> WorkflowHandle<R> start(Fn4<T, A, B, C, D, R> workflow, A a, B b, C c, D d) {
+        return newExecution(workflow).start(a, b, c, d);
+    }
+
+    /**
+     * A new execution with start options, started by {@link StartBuilder#start(Object)}: {@code
+     * newExecution(Order::process).correlationId("o-1").start(order)}.
+     */
+    public <T, A, R> StartBuilder<A, R> newExecution(Fn1<T, A, R> workflow) {
         return new StartBuilder<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** A new execution, of a workflow that takes no input, with start options; end with {@link StartBuilder#start()}. */
+    public <T, R> StartBuilder<Void, R> newExecution(Fn0<T, R> workflow) {
+        return new StartBuilder<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** A new execution, of a workflow of two parameters, with start options. */
+    public <T, A, B, R> StartBuilder2<A, B, R> newExecution(Fn2<T, A, B, R> workflow) {
+        return new StartBuilder2<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** A new execution, of a workflow of three parameters, with start options. */
+    public <T, A, B, C, R> StartBuilder3<A, B, C, R> newExecution(Fn3<T, A, B, C, R> workflow) {
+        return new StartBuilder3<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** A new execution, of a workflow of four parameters, with start options. */
+    public <T, A, B, C, D, R> StartBuilder4<A, B, C, D, R> newExecution(Fn4<T, A, B, C, D, R> workflow) {
+        return new StartBuilder4<>(this, MethodRefs.resolve(workflow));
     }
 
     /** Starts an execution and waits for its result. */
@@ -572,9 +675,53 @@ public final class Conductor implements AutoCloseable {
         return start(workflow, input).result(timeout);
     }
 
+    /** Starts an execution of a workflow that takes no input and waits for its result. */
+    public <T, R> R execute(Fn0<T, R> workflow, Duration timeout) {
+        return start(workflow).result(timeout);
+    }
+
+    /** Starts an execution of a workflow of two parameters and waits for its result. */
+    public <T, A, B, R> R execute(Fn2<T, A, B, R> workflow, A a, B b, Duration timeout) {
+        return start(workflow, a, b).result(timeout);
+    }
+
+    /** Starts an execution of a workflow of three parameters and waits for its result. */
+    public <T, A, B, C, R> R execute(Fn3<T, A, B, C, R> workflow, A a, B b, C c, Duration timeout) {
+        return start(workflow, a, b, c).result(timeout);
+    }
+
+    /** Starts an execution of a workflow of four parameters and waits for its result. */
+    public <T, A, B, C, D, R> R execute(Fn4<T, A, B, C, D, R> workflow, A a, B b, C c, D d, Duration timeout) {
+        return start(workflow, a, b, c, d).result(timeout);
+    }
+
     /** Attaches to an existing execution of a {@code @Workflow} method. */
     public <T, A, R> WorkflowHandle<R> attach(Fn1<T, A, R> workflow, String workflowId) {
-        return new WorkflowHandle<>(this, workflowId, MethodRefs.resolve(workflow).getGenericReturnType());
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method that takes no input. */
+    public <T, R> WorkflowHandle<R> attach(Fn0<T, R> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method of two parameters. */
+    public <T, A, B, R> WorkflowHandle<R> attach(Fn2<T, A, B, R> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method of three parameters. */
+    public <T, A, B, C, R> WorkflowHandle<R> attach(Fn3<T, A, B, C, R> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method of four parameters. */
+    public <T, A, B, C, D, R> WorkflowHandle<R> attach(Fn4<T, A, B, C, D, R> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    private <R> WorkflowHandle<R> attach(Method method, String workflowId) {
+        return new WorkflowHandle<>(this, workflowId, method.getGenericReturnType());
     }
 
     /**
@@ -672,8 +819,12 @@ public final class Conductor implements AutoCloseable {
         return current;
     }
 
-    /** Options for starting an execution. */
-    public static final class StartBuilder<A, R> {
+    /**
+     * The options of a new execution, which the start method of each subclass takes the workflow's
+     * arguments to start: {@link StartBuilder}, {@link StartBuilder2}, {@link StartBuilder3},
+     * {@link StartBuilder4}.
+     */
+    public abstract static class StartOptions<S extends StartOptions<S, R>, R> {
         private final Conductor conductor;
         private final Method method;
         private String correlationId;
@@ -681,44 +832,50 @@ public final class Conductor implements AutoCloseable {
         private Map<String, String> taskToDomain;
         private Integer priority;
 
-        StartBuilder(Conductor conductor, Method method) {
+        StartOptions(Conductor conductor, Method method) {
             this.conductor = conductor;
             this.method = method;
         }
 
+        @SuppressWarnings("unchecked")
+        private S self() {
+            return (S) this;
+        }
+
         /** An id of your own to find the execution by, such as an order id; not unique. */
-        public StartBuilder<A, R> correlationId(String correlationId) {
+        public S correlationId(String correlationId) {
             this.correlationId = correlationId;
-            return this;
+            return self();
         }
 
         /** A second start with the same key returns the execution the first one created. */
-        public StartBuilder<A, R> idempotencyKey(String idempotencyKey) {
+        public S idempotencyKey(String idempotencyKey) {
             this.idempotencyKey = idempotencyKey;
-            return this;
+            return self();
         }
 
         /**
          * Sends a task to workers polling in a domain, for reusing workers that already run
          * in one: {@code taskToDomain(Map.of("legacy_lookup", "team-a"))}.
          */
-        public StartBuilder<A, R> taskToDomain(Map<String, String> taskToDomain) {
+        public S taskToDomain(Map<String, String> taskToDomain) {
             this.taskToDomain = taskToDomain;
-            return this;
+            return self();
         }
 
         /** Queue priority of the execution's tasks, 0 (lowest, the default) to 99. */
-        public StartBuilder<A, R> priority(int priority) {
+        public S priority(int priority) {
             if (priority < 0 || priority > 99) {
                 throw new IllegalArgumentException("priority must be between 0 and 99");
             }
             this.priority = priority;
-            return this;
+            return self();
         }
 
-        /** Starts the execution with these options. */
-        public WorkflowHandle<R> start(A input) {
+        /** Starts the execution with these options and the workflow method's arguments. */
+        WorkflowHandle<R> startWith(Object[] args) {
             WorkflowSpec spec = WorkflowSpec.forMethod(method);
+            Map<String, Object> input = WorkflowSpec.startInput(method, args);
             // a host of this process registers in the background: a start right after it waits
             for (Workers host : conductor.started) {
                 host.awaitRegistered(spec, Duration.ofSeconds(30));
@@ -726,7 +883,7 @@ public final class Conductor implements AutoCloseable {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("name", spec.name);
             request.put("version", spec.version);
-            request.put("input", WorkflowSpec.encodeInput(method, new Object[] {input}));
+            request.put("input", input);
             if (correlationId != null) {
                 request.put("correlationId", correlationId);
             }
@@ -748,6 +905,60 @@ public final class Conductor implements AutoCloseable {
                     ? Http.post(conductor.client, "/workflow", request, String.class)
                     : Http.retrying(() -> Http.post(conductor.client, "/workflow", request, String.class));
             return new WorkflowHandle<>(conductor, id, method.getGenericReturnType());
+        }
+
+        int parameterCount() {
+            return method.getParameterCount();
+        }
+    }
+
+    /** A new execution of a workflow of one parameter, or of none. */
+    public static final class StartBuilder<A, R> extends StartOptions<StartBuilder<A, R>, R> {
+        StartBuilder(Conductor conductor, Method method) {
+            super(conductor, method);
+        }
+
+        /** Starts the execution, of a workflow that takes no input, with these options. */
+        public WorkflowHandle<R> start() {
+            return startWith(parameterCount() == 0 ? new Object[0] : new Object[] {null});
+        }
+
+        /** Starts the execution with these options. */
+        public WorkflowHandle<R> start(A input) {
+            return input == null ? start() : startWith(new Object[] {input});
+        }
+    }
+
+    /** A new execution of a workflow of two parameters. */
+    public static final class StartBuilder2<A, B, R> extends StartOptions<StartBuilder2<A, B, R>, R> {
+        StartBuilder2(Conductor conductor, Method method) {
+            super(conductor, method);
+        }
+
+        public WorkflowHandle<R> start(A a, B b) {
+            return startWith(new Object[] {a, b});
+        }
+    }
+
+    /** A new execution of a workflow of three parameters. */
+    public static final class StartBuilder3<A, B, C, R> extends StartOptions<StartBuilder3<A, B, C, R>, R> {
+        StartBuilder3(Conductor conductor, Method method) {
+            super(conductor, method);
+        }
+
+        public WorkflowHandle<R> start(A a, B b, C c) {
+            return startWith(new Object[] {a, b, c});
+        }
+    }
+
+    /** A new execution of a workflow of four parameters. */
+    public static final class StartBuilder4<A, B, C, D, R> extends StartOptions<StartBuilder4<A, B, C, D, R>, R> {
+        StartBuilder4(Conductor conductor, Method method) {
+            super(conductor, method);
+        }
+
+        public WorkflowHandle<R> start(A a, B b, C c, D d) {
+            return startWith(new Object[] {a, b, c, d});
         }
     }
 }

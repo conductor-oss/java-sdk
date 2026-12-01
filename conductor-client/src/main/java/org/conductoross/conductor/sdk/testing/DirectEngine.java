@@ -16,9 +16,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -33,8 +30,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.conductoross.conductor.sdk.Backoff;
 import org.conductoross.conductor.sdk.Functions;
@@ -47,6 +42,7 @@ import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 
 import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
+import com.netflix.conductor.sdk.workflow.task.OutputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 /**
@@ -133,7 +129,7 @@ final class DirectEngine implements Engine {
         }
         return switch (cmd.kind) {
             case SIMPLE -> decode(cmd, invokeTask(cmd, ref));
-            case SUB_WORKFLOW -> decode(cmd, Json.encodeOutput(env.runChild(cmd.childMethod, cmd.childInput)));
+            case SUB_WORKFLOW -> decode(cmd, Json.encodeOutput(child(cmd, ref)));
             case START_WORKFLOW, EVENT -> null;
             case WAIT -> {
                 if (!cmd.emptyIsEmpty) {
@@ -163,7 +159,7 @@ final class DirectEngine implements Engine {
                 if (a == null || a.failure != null) {
                     throw new TaskFailure(ref, "FAILED", a == null ? "no http stub for " + ref : a.failure);
                 }
-                yield Json.convert(parse(String.valueOf(a.value)), cmd.resultType);
+                yield Json.convert(Waits.parse(String.valueOf(a.value)), cmd.resultType);
             }
             case MCP_LIST, MCP_CALL, AGENT -> {
                 String kind = cmd.kind == Command.Kind.AGENT ? "agent:" : "mcp:";
@@ -183,7 +179,7 @@ final class DirectEngine implements Engine {
                 }
                 Object answer = a.value;
                 if (cmd.resultType != String.class && answer instanceof String text) {
-                    answer = parse(text); // a JSON answer, as the server parses it
+                    answer = Waits.parse(text); // a JSON answer, as the server parses it
                 }
                 yield Json.convert(answer, cmd.resultType);
             }
@@ -196,17 +192,28 @@ final class DirectEngine implements Engine {
         return a != null || cmd.explicitRef == null ? a : env.answers.get(kind + cmd.explicitRef);
     }
 
-    private static Object parse(String json) {
-        try {
-            return Json.MAPPER.readValue(json, Object.class);
-        } catch (Exception e) {
-            return json;
-        }
-    }
 
     private Object decode(Command cmd, Map<String, Object> output) {
-        Object v = Json.decodeOutput(output, cmd.resultType);
+        Object v = cmd.outputKey != null
+                ? Json.convert(output.get(cmd.outputKey), cmd.resultType)
+                : Json.decodeOutput(output, cmd.resultType);
         return cmd.optional ? Optional.ofNullable(v) : v;
+    }
+
+    /**
+     * Runs a child workflow to its end. One that fails reaches the parent as a server delivers it: a
+     * {@link TaskFailure} of the parent's SUB_WORKFLOW task, FAILED, with the child's reason.
+     */
+    private Object child(Command cmd, String ref) {
+        try {
+            return env.runChild(cmd.childMethod, cmd.childArgs);
+        } catch (DurableTestEnvironment.SetupError e) {
+            throw e;
+        } catch (TaskFailure | WorkflowFailedException e) {
+            throw new TaskFailure(ref, "FAILED", e.getMessage());
+        } catch (RuntimeException e) {
+            throw new TaskFailure(ref, "FAILED", e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
     }
 
     private Map<String, Object> invokeTask(Command cmd, String ref) {
@@ -238,7 +245,7 @@ final class DirectEngine implements Engine {
         method.setAccessible(true);
         for (int attempt = 0; ; attempt++) {
             try {
-                return Json.encodeOutput(method.invoke(target, args));
+                return workerOutput(method, method.invoke(target, args));
             } catch (InvocationTargetException e) {
                 Throwable c = e.getCause();
                 boolean terminal = c instanceof NonRetryableException;
@@ -252,6 +259,17 @@ final class DirectEngine implements Engine {
                 throw new IllegalStateException(e);
             }
         }
+    }
+
+    /** A task's output as its worker writes it: under its {@code @OutputParam} name, if it has one. */
+    private static Map<String, Object> workerOutput(Method method, Object result) {
+        OutputParam named = method.getAnnotatedReturnType().getAnnotation(OutputParam.class);
+        if (named != null && result != null) {
+            Map<String, Object> output = new LinkedHashMap<>();
+            output.put(named.value(), Json.plain(result));
+            return output;
+        }
+        return Json.encodeOutput(result);
     }
 
     /**
@@ -290,7 +308,9 @@ final class DirectEngine implements Engine {
         if (body == null) {
             throw new WorkflowFailedException("switch " + name + " has no case for " + key);
         }
-        return body.get();
+        Object result = body.get();
+        settleGroup(); // lanes the case started are forked inside it, as Replayer forks them
+        return result;
     }
 
     @Override
@@ -314,29 +334,14 @@ final class DirectEngine implements Engine {
         return Instant.now().plus(skipped);
     }
 
-    private static final Pattern DURATION_PART = Pattern.compile("(\\d+)\\s*([dhms])");
-    private static final DateTimeFormatter UNTIL =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z").withZone(ZoneOffset.UTC);
-
-    /** A WAIT's time passes: its {@code duration} ({@code "1d 2h 3m 4s"}), or up to its {@code until}. */
+    /** A WAIT's time passes: its {@code duration}, or up to its {@code until}. */
     private void waited(Map<String, Object> input) {
-        if (input.get("duration") instanceof String d) {
-            Matcher m = DURATION_PART.matcher(d);
-            while (m.find()) {
-                long n = Long.parseLong(m.group(1));
-                skipped = skipped.plus(switch (m.group(2)) {
-                    case "d" -> Duration.ofDays(n);
-                    case "h" -> Duration.ofHours(n);
-                    case "m" -> Duration.ofMinutes(n);
-                    default -> Duration.ofSeconds(n);
-                });
-            }
-        } else if (input.get("until") instanceof String until) {
-            Instant target = ZonedDateTime.parse(until, UNTIL).toInstant();
-            Instant now = clock();
-            if (now.isBefore(target)) {
-                skipped = skipped.plus(Duration.between(now, target));
-            }
+        Duration duration = Waits.duration(input);
+        Instant until = Waits.until(input);
+        if (duration != null) {
+            skipped = skipped.plus(duration);
+        } else if (until != null && clock().isBefore(until)) {
+            skipped = skipped.plus(Duration.between(clock(), until));
         }
     }
 
@@ -410,11 +415,9 @@ final class DirectEngine implements Engine {
         }
         ran.add(alloc("condition"));
         blockingCalls++;
-        boolean holds = condition.getAsBoolean();
-        if (!holds) {
-            skipped = skipped.plus(timeout); // nothing made it true: the whole timeout passed
-        }
-        return holds;
+        // signals and updates were applied before the code started: nothing can make it true now
+        skipped = skipped.plus(timeout);
+        return false;
     }
 
     @Override
@@ -543,9 +546,5 @@ final class DirectEngine implements Engine {
             engine.settleGroup();
             Engine.CURRENT.set(previous);
         }
-    }
-
-    static Map<String, Object> plainInput(Method method, Object input) {
-        return input == null ? new LinkedHashMap<>() : WorkflowSpec.encodeInput(method, new Object[] {input});
     }
 }

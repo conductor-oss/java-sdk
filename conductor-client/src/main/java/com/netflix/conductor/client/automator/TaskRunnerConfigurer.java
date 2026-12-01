@@ -55,7 +55,6 @@ public class TaskRunnerConfigurer {
     private final EventDispatcher<TaskRunnerEvent> eventDispatcher;
     private final MetricsCollector metricsCollector;
     private final boolean useVirtualThreads;
-    private final boolean taskUpdateV2;
     private final boolean domainFixed;
     private final String fixedDomain;
 
@@ -80,7 +79,6 @@ public class TaskRunnerConfigurer {
         this.eventDispatcher = builder.eventDispatcher;
         this.metricsCollector = builder.metricsCollector;
         this.useVirtualThreads = builder.useVirtualThreads;
-        this.taskUpdateV2 = builder.taskUpdateV2;
         this.domainFixed = builder.domainFixed;
         this.fixedDomain = builder.fixedDomain;
         builder.workers.forEach(this.workers::add);
@@ -186,7 +184,7 @@ public class TaskRunnerConfigurer {
                 pollFilters,
                 eventDispatcher,
                 useVirtualThreads,
-                taskUpdateV2,
+                false, // update-v2 only where the taskUpdateV2 property or variable says so, as before
                 domainFixed,
                 fixedDomain);
         // startWorker(worker) is executed by several threads.
@@ -221,7 +219,6 @@ public class TaskRunnerConfigurer {
         private final List<PollFilter> pollFilters = new LinkedList<>();
         private final EventDispatcher<TaskRunnerEvent> eventDispatcher = new EventDispatcher<>();
         private boolean useVirtualThreads;
-        private boolean taskUpdateV2;
         private boolean domainFixed;
         private String fixedDomain;
 
@@ -392,16 +389,6 @@ public class TaskRunnerConfigurer {
 
         public Builder withUseVirtualThreads(boolean useVirtualThreads) {
             this.useVirtualThreads = useVirtualThreads;
-            return this;
-        }
-
-        /**
-         * Completes tasks with update-v2, which hands back the worker's next task to run without
-         * another poll. Also on for every configurer when the {@code taskUpdateV2} system property
-         * or environment variable is set.
-         */
-        public Builder withTaskUpdateV2(boolean taskUpdateV2) {
-            this.taskUpdateV2 = taskUpdateV2;
             return this;
         }
 

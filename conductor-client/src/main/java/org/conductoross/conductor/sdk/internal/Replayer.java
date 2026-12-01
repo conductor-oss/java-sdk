@@ -99,6 +99,7 @@ public final class Replayer {
     /** Result of processing a continuation. */
     public static final class Outcome {
         public final Map<String, Object> output = new LinkedHashMap<>();
+        /** The condition waits still waiting, by reference name; only from a replay with no active lane. */
         public final Map<String, BooleanSupplier> pendingConditions = new LinkedHashMap<>();
     }
 
@@ -109,13 +110,14 @@ public final class Replayer {
     private final Set<String> used = new HashSet<>();
     private final Map<String, Lane> lanes = new LinkedHashMap<>();
     private final Participant driver = new Participant();
+    /** The condition waits the replay left waiting, for {@link Outcome#pendingConditions}. */
     private final Map<String, BooleanSupplier> pendingConditions = new LinkedHashMap<>();
     private int groupCounter;
     private Mode mode = Mode.REPLAY;
     private volatile boolean aborting;
     private volatile RuntimeException fatal;
-    /** Values recorded by the active continuation, for its marker. */
-    private Map<String, Object> recorded = new LinkedHashMap<>();
+    /** Values recorded by the active continuation, for its marker; those of earlier ones are in exec. */
+    private Map<String, Object> newlyRecorded = new LinkedHashMap<>();
     public Replayer(WorkflowSpec spec, Object instance, Execution exec) {
         this.spec = spec;
         this.instance = instance;
@@ -179,12 +181,12 @@ public final class Replayer {
 
     /** Runs the continuation being processed now, and builds its completion. */
     private Outcome active(String activeLane, int activeContinuation, Map<String, Object> current) {
-        recorded = new LinkedHashMap<>(); // this continuation's own
+        newlyRecorded = new LinkedHashMap<>(); // this continuation's own
         Lane lane = runSegment(activeLane, activeContinuation, Mode.ACTIVE, current);
         Outcome outcome = new Outcome();
         Map<String, Object> out = outcome.output;
         out.put("resumedWith", spec.captureVariablesOf(current));
-        out.put("recorded", recorded);
+        out.put("recorded", newlyRecorded);
         List<Map<String, Object>> fragment = lane.root;
         if (lane.state == State.DONE) {
             out.put("done", true);
@@ -416,7 +418,7 @@ public final class Replayer {
             if (!preview) {
                 return alloc(base);
             }
-            String stem = base + "_if_" + (key == null ? "preview" : key.replaceAll("[^A-Za-z0-9]", "_"));
+            String stem = base + "_if_" + key.replaceAll("[^A-Za-z0-9]", "_"); // a preview always has its case
             String ref = stem;
             // previews are drawn only when a switch is first emitted, so a name an earlier
             // fragment took is not in used; the recording has it
@@ -522,18 +524,14 @@ public final class Replayer {
         return null;
     }
 
-    /** After replay every recorded step must have been reached: the code may not have dropped one. */
-    @SuppressWarnings("unchecked")
+    /**
+     * After replay every recorded step must have been reached: the code may not have dropped one.
+     * The tasks inside a loop the server runs are reached with it: {@code repeatUntil} and
+     * {@code forEach} claim their names.
+     */
     private void assertNothingRecordedWasDropped() {
-        Set<String> inLoops = new HashSet<>();
-        for (Map<String, Object> entry : exec.entries.values()) {
-            if ("DO_WHILE".equals(entry.get("type")) && entry.get("loopOver") instanceof List<?> body) {
-                Entries.forEachEntry((List<Map<String, Object>>) body, e -> inLoops.add((String) e.get("taskReferenceName")));
-            }
-        }
         for (Map.Entry<String, Map<String, Object>> entry : exec.entries.entrySet()) {
             if (!used.contains(entry.getKey())
-                    && !inLoops.contains(entry.getKey())
                     && entry.getValue().get("metadata") instanceof Map<?, ?> metadata
                     && metadata.get("lane") != null
                     && !Boolean.TRUE.equals(metadata.get("preview"))) {
@@ -798,7 +796,7 @@ public final class Replayer {
                 error = t;
             }
             try {
-                flushSyncGroup(); // lanes it never joined still run
+                flushPendingGroup(); // lanes it never joined still run
             } catch (LaneAbort abort) {
                 return;
             } catch (Throwable t) {
@@ -841,11 +839,7 @@ public final class Replayer {
             entry.put("inputParameters", Map.of(
                     "terminationStatus", "FAILED",
                     "terminationReason", Entries.escape(String.valueOf(errorOf(t).get("message")))));
-            Map<String, Object> metadata = Entries.metadata(id);
-            String site = siteOf(t);
-            if (site != null) {
-                metadata.put("site", site);
-            }
+            Map<String, Object> metadata = Entries.metadata(id, siteOf(t));
             // the stack has unwound by now: the loops are those around the lines it was thrown from
             List<String> loops = new ArrayList<>(startedInLoops);
             for (Site frame : at) {
@@ -942,7 +936,7 @@ public final class Replayer {
             if (capture) {
                 throw new Command.Capture(cmd);
             }
-            flushSyncGroup();
+            flushPendingGroup();
             follow();
             // a name given in the code is a base like a task's: a call made again, in a loop or
             // written out again, is numbered by how many came before (x, x_2, x_3), never by the
@@ -1006,7 +1000,7 @@ public final class Replayer {
                 throw new IllegalArgumentException("the value recorded as " + ref + " (" + record.get("type")
                         + ") cannot be read back from its JSON, as a re-run must: " + e.getMessage(), e);
             }
-            recorded.put(ref, record);
+            newlyRecorded.put(ref, record);
             return readBack;
         }
 
@@ -1030,8 +1024,9 @@ public final class Replayer {
          * when it has, so a condition over something that is not recorded cannot change how many
          * passes a retry or rerun makes. The live run records each pass's outcome with its
          * continuation. The condition is evaluated either way, never skipped: it may call tasks,
-         * and a replay must reach every call the recording has. An execution recorded before
-         * passes were recorded has no value for them, and is answered by the condition as it was.
+         * and a replay must reach every call the recording has. A recording with no value for a
+         * pass, which a live run of this code always records (one written by hand, say), is
+         * answered by the condition, not held as a divergence as a missing {@code once} value is.
          */
         @Override
         public boolean loopAgain(String name, BooleanSupplier condition) {
@@ -1048,7 +1043,7 @@ public final class Replayer {
                 return again;
             }
             if (mode == Mode.ACTIVE) {
-                recorded.put(ref, Json.record(computed));
+                newlyRecorded.put(ref, Json.record(computed));
             }
             return computed;
         }
@@ -1106,7 +1101,7 @@ public final class Replayer {
         private void joinGroup(List<? extends Future<?>> branches) {
             Group g = pendingGroup;
             if (g != null && allDone(g)) {
-                flushSyncGroup();
+                flushPendingGroup();
                 g = null;
             }
             List<Lane> wanted = new ArrayList<>();
@@ -1122,15 +1117,17 @@ public final class Replayer {
                 return;
             }
             if (g != null && wanted.stream().noneMatch(g.members::contains)) {
-                flushSyncGroup();
+                flushPendingGroup();
                 g = null;
             }
             String joinRef;
             boolean whole = false;
             if (g != null) {
-                List<Lane> running = new ArrayList<>();
-                g.members.forEach(l -> unfinished(l, running));
-                whole = running.containsAll(wanted) && wanted.containsAll(running);
+                // the JOIN waits for the fork's branches by itself: the members still running. A
+                // lane a finished member left running is no branch of this fork, so the JOIN names
+                // the lanes it waits for unless they are exactly the branches
+                List<Lane> forkBranches = g.members.stream().filter(l -> l.state != State.DONE).toList();
+                whole = forkBranches.containsAll(wanted) && wanted.containsAll(forkBranches);
                 joinRef = forkGroup(g);
                 pendingGroup = null;
             } else {
@@ -1154,13 +1151,14 @@ public final class Replayer {
         }
 
         /**
-         * Runs before anything durable the code does next, and when a lane returns. Lanes that
-         * finished without pausing go inline. Lanes still running are forked with a JOIN that does
-         * not wait, so they run on their own; a later join or get waits for them with a JOIN of
-         * its own.
+         * Ends the group of {@code async} lanes started since the last durable step: runs before
+         * anything durable the code does next, when a {@code switchOn} case returns, and when a
+         * lane returns. Lanes that finished without pausing go inline. Lanes still running are
+         * forked with a JOIN that does not wait, so they run on their own; a later join or get
+         * waits for them with a JOIN of its own.
          */
         @SuppressWarnings("unchecked")
-        private void flushSyncGroup() {
+        private void flushPendingGroup() {
             Group g = pendingGroup;
             if (g == null) {
                 return;
@@ -1234,7 +1232,7 @@ public final class Replayer {
         @Override
         @SuppressWarnings("unchecked")
         public <I, R> List<R> fanOut(String name, List<I> items, Function<I, R> fn) {
-            flushSyncGroup();
+            flushPendingGroup();
             follow();
             Group g = new Group(++groupCounter, name);
             g.loops = loopsHere();
@@ -1253,7 +1251,7 @@ public final class Replayer {
 
         @Override
         public boolean awaitCondition(BooleanSupplier condition, Duration timeout) {
-            flushSyncGroup();
+            flushPendingGroup();
             follow();
             if (condition.getAsBoolean()) {
                 return true;
@@ -1274,10 +1272,9 @@ public final class Replayer {
             Command wait = new Command(Command.Kind.WAIT, ref);
             wait.input.put("duration", Entries.duration(timeout));
             emit(Entries.continuation(Entries.of(wait, ref, id), counter + 1));
-            pendingConditions.put(ref, condition);
+            // (pendingConditions is for a replay that runs no continuation: not this one)
             pause(this);
             // a lane kept parked continues here once the wait ended, as a replay of it would
-            pendingConditions.remove(ref);
             return condition.getAsBoolean();
         }
 
@@ -1289,7 +1286,7 @@ public final class Replayer {
         @Override
         @SuppressWarnings("unchecked")
         public Object switchOn(String name, Object value, Map<String, Supplier<?>> cases, Supplier<?> otherwise) {
-            flushSyncGroup();
+            flushPendingGroup();
             follow();
             String ref = alloc(name);
             Object plain = Json.plain(value);
@@ -1301,9 +1298,9 @@ public final class Replayer {
                     ? recordedCase(ref, entry, key, cases, otherwise)
                     : cases.containsKey(key) ? cases.get(key) : otherwise;
             if (body == null) {
-                if (mode == Mode.ACTIVE && !exec.entries.containsKey(ref)) {
+                if (mode == Mode.ACTIVE && entry == null) {
                     // the decision is still drawn, with what every case would call
-                    Map<String, Object> sw = switchEntry(ref, key, cases.keySet());
+                    Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), Entries.site());
                     drawUntaken(sw, key, cases, null);
                     emit(sw);
                 }
@@ -1316,7 +1313,7 @@ public final class Replayer {
                 if (mode != Mode.ACTIVE) {
                     throw diverged("the code switches as " + ref + " (" + Entries.site() + ") but the recorded execution has no such switch");
                 }
-                Map<String, Object> sw = switchEntry(ref, key, cases.keySet());
+                Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), Entries.site());
                 Map<String, List<Map<String, Object>>> decisionCases = (Map<String, List<Map<String, Object>>>) sw.get("decisionCases");
                 List<Map<String, Object>> defaultCase = (List<Map<String, Object>>) sw.get("defaultCase");
                 emit(sw);
@@ -1327,7 +1324,11 @@ public final class Replayer {
             }
             int insideBefore = inside.size();
             try {
-                return body.get();
+                Object result = body.get();
+                // lanes the case started and left running are forked inside it, where it started
+                // them, not wherever the code's next call is
+                flushPendingGroup();
+                return result;
             } finally {
                 while (inside.size() > insideBefore) {
                     leave(inside.remove(inside.size() - 1)); // ifs and switches in the body end with it
@@ -1643,7 +1644,7 @@ public final class Replayer {
                     return;
                 }
                 if (mode != Mode.ACTIVE) {
-                    return;
+                    return; // a recording without it, as in enter
                 }
                 Map<String, Object> sw = branchEntry(b, ref, p.arm());
                 tagLoops(sw, loopsAt(sites, depth, b.line()));
@@ -1708,7 +1709,9 @@ public final class Replayer {
                 return;
             }
             if (mode != Mode.ACTIVE) {
-                return; // recorded by a build that did not draw it: the calls go where they went
+                // a recording without the switch, which a live run of this code always draws (one
+                // written by hand, say): the calls are where the recording has them
+                return;
             }
             Map<String, Object> sw = branchEntry(in.branch, in.ref, in.arm);
             tagLoops(sw, loopsAt(sites, in.depth, in.branch.line()));
@@ -1738,7 +1741,6 @@ public final class Replayer {
             }
         }
 
-        @SuppressWarnings("unchecked")
         private Map<String, Object> branchEntry(CodeReader.Branch b, String ref, CodeReader.Arm taken) {
             Set<String> keys = new LinkedHashSet<>();
             for (CodeReader.Arm arm : b.arms()) {
@@ -1746,13 +1748,12 @@ public final class Replayer {
                     keys.add(arm.key());
                 }
             }
-            Map<String, Object> sw = switchEntry(ref, taken.key(), keys);
+            Map<String, Object> sw = switchEntry(ref, taken.key(), keys, b.site());
             for (CodeReader.Arm arm : b.arms()) {
                 if (arm != taken) {
                     caseList(sw, arm).addAll(previewOf(arm.steps(), arm.key()));
                 }
             }
-            ((Map<String, Object>) sw.get("metadata")).put("site", b.site());
             return sw;
         }
 
@@ -1763,17 +1764,18 @@ public final class Replayer {
                     : ((Map<String, List<Map<String, Object>>>) sw.get("decisionCases")).get(arm.key());
         }
 
-        private Map<String, Object> switchEntry(String ref, String key, Set<String> caseKeys) {
+        /** A SWITCH that took {@code key}, with an empty list per case, drawn at {@code site}. */
+        private Map<String, Object> switchEntry(String ref, String key, Set<String> caseKeys, String site) {
             Map<String, List<Map<String, Object>>> decisionCases = new LinkedHashMap<>();
             for (String k : caseKeys) {
                 decisionCases.put(k, new ArrayList<>());
             }
-            return switchTask(ref, key, decisionCases, new ArrayList<>(), Entries.metadata(id));
+            return switchTask(ref, key, decisionCases, new ArrayList<>(), Entries.metadata(id, site));
         }
 
         @Override
         public Object repeatUntil(Supplier<?> loopBody, Functions.Pred<?> condition, Backoff backoff) {
-            flushSyncGroup();
+            flushPendingGroup();
             Command check;
             capture = true;
             try {
@@ -1826,7 +1828,7 @@ public final class Replayer {
          */
         @Override
         public List<Object> forEach(String name, List<?> items, Command task, String itemParameter) {
-            flushSyncGroup();
+            flushPendingGroup();
             follow();
             if (items.isEmpty()) {
                 return new ArrayList<>();
@@ -1838,14 +1840,19 @@ public final class Replayer {
                 if (mode != Mode.ACTIVE) {
                     throw diverged("the code iterates " + task.name + " as " + loopRef + " but the recorded execution has no such loop");
                 }
-                task.rawInput.put(itemParameter, "${" + loopRef + ".output.loopItem}");
+                Map<String, Object> each = Entries.of(task, taskRef, id);
+                // each iteration's task reads its item from the loop: an expression for the server
+                // to evaluate, so placed as it is, not escaped as data is
+                @SuppressWarnings("unchecked")
+                Map<String, Object> eachInput = (Map<String, Object>) each.get("inputParameters");
+                eachInput.put(itemParameter, "${" + loopRef + ".output.loopItem}");
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("name", loopRef);
                 entry.put("taskReferenceName", loopRef);
                 entry.put("type", "DO_WHILE");
                 entry.put("inputParameters", Map.of("_items", Entries.escape(Json.plain(items))));
                 entry.put("loopCondition", "true");
-                entry.put("loopOver", List.of(Entries.of(task, taskRef, id)));
+                entry.put("loopOver", List.of(each));
                 entry.put("metadata", Entries.metadata(id));
                 emit(Entries.continuation(entry, counter + 1));
             }
@@ -1933,11 +1940,16 @@ public final class Replayer {
             this.lane = lane;
         }
 
-        /** Waits for the lane (a JOIN); what the lane threw comes wrapped, as Future requires. */
+        /**
+         * Waits for the lane (a JOIN, drawn where the code waits, as {@code join} draws it); what
+         * the lane threw comes wrapped, as Future requires.
+         */
         @Override
         @SuppressWarnings("unchecked")
         public T get() throws ExecutionException {
-            ((Lane) Engine.current()).joinGroup(List.of(this));
+            Lane waiting = (Lane) Engine.current();
+            waiting.follow();
+            waiting.joinGroup(List.of(this));
             if (lane.error != null) {
                 throw new ExecutionException(lane.error);
             }

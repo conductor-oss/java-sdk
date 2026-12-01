@@ -301,7 +301,7 @@ public class Bench {
         LedgerInput input = new LedgerInput(key, 1 + Math.floorMod(key.hashCode(), 4));
         history.invoke(process, "start", key, null);
         try {
-            WorkflowHandle<LedgerResult> handle = conductor.workflow(LedgerWorkflow::run)
+            WorkflowHandle<LedgerResult> handle = conductor.newExecution(LedgerWorkflow::run)
                     .idempotencyKey(key).correlationId(key).start(input);
             history.ok(process, "start", key, handle.workflowId());
             if (handle.workflowId() == null || handle.workflowId().isBlank()) {

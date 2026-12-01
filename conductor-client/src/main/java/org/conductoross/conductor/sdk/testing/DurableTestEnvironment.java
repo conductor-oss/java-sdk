@@ -25,7 +25,11 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.conductoross.conductor.sdk.Conductor;
+import org.conductoross.conductor.sdk.Functions.Fn0;
 import org.conductoross.conductor.sdk.Functions.Fn1;
+import org.conductoross.conductor.sdk.Functions.Fn2;
+import org.conductoross.conductor.sdk.Functions.Fn3;
+import org.conductoross.conductor.sdk.Functions.Fn4;
 import org.conductoross.conductor.sdk.Workers;
 import org.conductoross.conductor.sdk.WorkflowHandle;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
@@ -60,8 +64,9 @@ import com.netflix.conductor.client.http.ConductorClient;
  */
 public final class DurableTestEnvironment implements AutoCloseable {
 
-    final Map<String, Answer> answers = new HashMap<>();
-    private final Map<String, TaskStub> taskStubs = new HashMap<>();
+    // written by the test, read on the in-memory server's thread
+    final Map<String, Answer> answers = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, TaskStub> taskStubs = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Class<?>, Supplier<?>> factories = new LinkedHashMap<>();
     private final List<Object> taskObjects = new ArrayList<>();
     private final List<Class<?>> workflowTypes = new ArrayList<>();
@@ -70,6 +75,10 @@ public final class DurableTestEnvironment implements AutoCloseable {
     private InMemoryServer server;
     private Conductor conductor;
     private Workers host;
+    /** Whether the hosts run: started on first use, stopped by close or by another environment starting. */
+    private volatile boolean running;
+    private int hostCount = 1;
+    private final List<Host> hostList = new ArrayList<>();
     private Duration resultTimeout = Duration.ofSeconds(60);
 
     private DurableTestEnvironment(boolean realPath) {
@@ -103,6 +112,201 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return new DurableTestEnvironment(true);
     }
 
+    /**
+     * Hosts the workflows and tasks on {@code count} hosts instead of one, as {@code count} worker
+     * processes would: each its own {@code Workers}, with its own client, worker id ({@code
+     * host-0}, {@code host-1}, ...) and executions kept in memory. For tests of failover and chaos,
+     * with {@link #host(int)} and {@link #chaos(long)}. {@link #inMemoryServer()} only; before the
+     * first start.
+     */
+    public DurableTestEnvironment hosts(int count) {
+        if (count < 1) {
+            throw new IllegalArgumentException("at least one host");
+        }
+        if (running) {
+            throw new SetupError("hosts(...) is set before the first start");
+        }
+        server(); // in-memory server only
+        hostCount = count;
+        return this;
+    }
+
+    /** One of the {@link #hosts(int)}, from 0, to kill, start again, cut off or heal. */
+    public Host host(int index) {
+        if (hostCount < 2) {
+            throw new SetupError("host(...) needs two hosts or more: env.hosts(3)");
+        }
+        hosted();
+        return hostList.get(index);
+    }
+
+    /** Every host, see {@link #hosts(int)}; empty with a single host. */
+    public List<Host> allHosts() {
+        hosted();
+        return List.copyOf(hostList);
+    }
+
+    /** The hosts as they are, without starting anything: for the chaos thread. */
+    List<Host> currentHosts() {
+        return List.copyOf(hostList);
+    }
+
+    private final List<Chaos> chaosRuns = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /**
+     * Random faults on the {@link #hosts(int)} while executions run, from a seed: see {@link
+     * Chaos}. Needs at least two hosts: one always stays up. Closing the environment stops it.
+     */
+    public Chaos chaos(long seed) {
+        if (hostCount < 2) {
+            throw new SetupError("chaos needs at least two hosts: env.hosts(3)");
+        }
+        hosted();
+        Chaos chaos = new Chaos(this, seed);
+        chaosRuns.add(chaos);
+        return chaos;
+    }
+
+    /**
+     * A host of the in-memory server, as a worker process: it can die and come back as a new
+     * process, or be cut off from the server and reconnect. Safe to use from several threads.
+     */
+    public final class Host {
+        /** One run of the host's process: what a start makes and a kill ends. */
+        private record Process(String key, Conductor client, Workers workers) {
+            void closeLater() {
+                Thread.startVirtualThread(() -> {
+                    workers.close();
+                    client.close();
+                    client.client().shutdown();
+                });
+            }
+        }
+
+        private final int index;
+        private final java.util.concurrent.atomic.AtomicInteger starts = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicReference<Process> process =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        /** The key of the process cut off, while it is. */
+        private final java.util.concurrent.atomic.AtomicReference<String> cutOff =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        Host(int index) {
+            this.index = index;
+        }
+
+        /** {@code host-<index>}: its worker id. */
+        public String name() {
+            return "host-" + index;
+        }
+
+        public boolean up() {
+            return process.get() != null;
+        }
+
+        public boolean partitioned() {
+            return cutOff.get() != null;
+        }
+
+        /**
+         * Kills it, as a process that died: what it kept in memory is gone, what it sends from now on
+         * fails, and what it had taken and not answered is offered to the others at once, as when its
+         * leases time out.
+         */
+        public void kill() {
+            Process p = process.getAndSet(null);
+            if (p == null) {
+                return;
+            }
+            cutOff.compareAndSet(p.key(), null);
+            server.kill(p.key());
+            p.closeLater();
+        }
+
+        /** Starts it again, as a new process: it keeps nothing of the one before. */
+        public void start() {
+            if (process.get() != null) {
+                return;
+            }
+            String key = name() + "." + starts.incrementAndGet();
+            Conductor client = Conductor.of(ConductorClient.builder().basePath(server.url(key)).build());
+            Process p = new Process(key, client, newWorkers(client, name()).start());
+            if (!process.compareAndSet(null, p)) {
+                p.closeLater(); // started meanwhile by another thread
+            }
+        }
+
+        /**
+         * Cuts it off from the server while it keeps running: its polls find nothing, and what it
+         * sends waits until {@link #heal()}, then arrives late. Its leases run out meanwhile, so
+         * another host may take over what it held, and its late answers are refused.
+         */
+        public void partition() {
+            Process p = process.get();
+            if (p != null && cutOff.compareAndSet(null, p.key())) {
+                server.fault(p.key(), InMemoryServer.Fault.PARTITION);
+            }
+        }
+
+        /** Reconnects it: what it sent while cut off goes through now. */
+        public void heal() {
+            String key = cutOff.getAndSet(null);
+            if (key != null) {
+                server.heal(key);
+            }
+        }
+
+        /** Stops it with the environment: no fault, and the server's threads may be stopping too. */
+        void stop() {
+            heal();
+            Process p = process.getAndSet(null);
+            if (p != null) {
+                p.closeLater();
+            }
+        }
+    }
+
+    /** A host of this environment's workflows and tasks, not started. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Workers newWorkers(Conductor client, String workerId) {
+        Workers w = client.tasks(taskObjects.toArray());
+        for (Class<?> type : workflowTypes) {
+            Supplier factory = factories.get(type);
+            if (factory != null) {
+                w.workflows((Class) type, factory);
+            } else {
+                w.workflows(type);
+            }
+        }
+        w.settings(this::settingOf);
+        if (workerId != null) {
+            w.workerId(workerId);
+        }
+        return w;
+    }
+
+    /** Waits until the hosts registered every workflow: a start before then finds no definition. */
+    private void awaitDefinitions(InMemoryServer s) {
+        List<String> names = new ArrayList<>();
+        for (Class<?> type : workflowTypes) {
+            for (WorkflowSpec spec : WorkflowSpec.of(type)) {
+                names.add(spec.name);
+            }
+        }
+        long until = System.currentTimeMillis() + 30_000;
+        while (!s.call(() -> s.engine.defs.keySet().containsAll(names))) {
+            if (System.currentTimeMillis() > until) {
+                throw new IllegalStateException("the hosts did not register " + names + " within 30 s");
+            }
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
     /** A worker setting for {@link #inMemoryServer()}, as {@code Workers.settings} reads it. */
     public DurableTestEnvironment setting(String key, String value) {
         settings.put(key, value);
@@ -134,9 +338,10 @@ public final class DurableTestEnvironment implements AutoCloseable {
     }
 
     /**
-     * A client of the in-memory server, with the workflows and tasks of this environment hosted:
-     * for what the test API does not cover, such as {@code attach} or several clients. {@link
-     * #inMemoryServer()} only.
+     * A client of the in-memory server, with this environment's workflows and tasks hosted (by it,
+     * or with {@link #hosts(int)} by the hosts): for what the test API does not cover, such as
+     * {@code attach}. {@link #inMemoryServer()} only. Another environment starting stops it, as
+     * it stops this one's hosts.
      */
     public Conductor conductor() {
         hosted();
@@ -151,7 +356,6 @@ public final class DurableTestEnvironment implements AutoCloseable {
             server = InMemoryServer.start(this);
         } else if (server.stopped()) {
             server.startThreads(); // on a new port: the client is made again
-            closeClient();
         }
         return server;
     }
@@ -171,14 +375,17 @@ public final class DurableTestEnvironment implements AutoCloseable {
         }
     }
 
-    <A, R> WorkflowHandle<R> attach(Fn1<?, A, R> workflow, String workflowId) {
-        hosted();
-        return attachTyped(conductor, workflow, workflowId);
-    }
-
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static <R> WorkflowHandle<R> attachTyped(Conductor conductor, Fn1 workflow, String workflowId) {
-        return conductor.attach(workflow, workflowId);
+    <R> WorkflowHandle<R> attach(java.io.Serializable workflow, String workflowId) {
+        hosted();
+        return switch (workflow) {
+            case Fn0 f -> conductor.attach(f, workflowId);
+            case Fn1 f -> conductor.attach(f, workflowId);
+            case Fn2 f -> conductor.attach(f, workflowId);
+            case Fn3 f -> conductor.attach(f, workflowId);
+            case Fn4 f -> conductor.attach(f, workflowId);
+            default -> throw new IllegalArgumentException("not a workflow method reference: " + workflow);
+        };
     }
 
     boolean realPath() {
@@ -189,10 +396,9 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return resultTimeout;
     }
 
-    /** Starts the host on first use: the workflows and task objects registered so far. */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private Workers hosted() {
-        if (host == null) {
+    /** Starts the hosts on first use: the workflows and task objects registered so far. */
+    private DurableTestEnvironment hosted() {
+        if (!running) {
             // the hosts of environments a test left open stop: each polls and ticks for nothing
             for (DurableTestEnvironment other : HOSTING) {
                 if (other != this) {
@@ -200,27 +406,30 @@ public final class DurableTestEnvironment implements AutoCloseable {
                 }
             }
             InMemoryServer s = server();
-            s.resume();
             if (conductor == null) {
                 conductor = Conductor.of(ConductorClient.builder().basePath(s.url()).build());
                 generation++;
             }
-            Workers w = conductor.tasks(taskObjects.toArray());
-            for (Class<?> type : workflowTypes) {
-                Supplier factory = factories.get(type);
-                if (factory != null) {
-                    w.workflows((Class) type, factory);
-                } else {
-                    w.workflows(type);
+            if (hostCount == 1) {
+                host = newWorkers(conductor, null).start();
+            } else {
+                // the test's client hosts nothing: each host is a process of its own
+                if (hostList.isEmpty()) {
+                    for (int i = 0; i < hostCount; i++) {
+                        hostList.add(new Host(i));
+                    }
                 }
+                for (Host h : hostList) {
+                    h.start();
+                }
+                awaitDefinitions(s);
             }
-            w.settings(this::settingOf);
-            host = w.start();
+            running = true;
             HOSTING.add(this);
             // now() in the code reads the server's clock, which skips the time timers would take
             Replayer.clock(() -> Instant.ofEpochMilli(s.now()));
         }
-        return host;
+        return this;
     }
 
     /** The environments whose host runs now. */
@@ -234,16 +443,28 @@ public final class DurableTestEnvironment implements AutoCloseable {
      */
     private void suspend() {
         HOSTING.remove(this);
+        for (Chaos chaos : chaosRuns) {
+            chaos.stop();
+        }
         Replayer.clock(null);
+        running = false;
         Workers stopped = host;
         host = null;
         if (stopped != null) {
             Thread.startVirtualThread(stopped::close);
         }
+        for (Host h : hostList) {
+            h.stop();
+        }
         closeClient();
         if (server != null) {
             server.stopThreads();
         }
+    }
+
+    /** The server as it is, for reading what it holds: a stopped one is not started again. */
+    InMemoryServer serverAsIs() {
+        return server != null ? server : server();
     }
 
     /** The host runs: started again if another environment stopped it. */
@@ -303,6 +524,9 @@ public final class DurableTestEnvironment implements AutoCloseable {
      * env.task("charge_2").terminal("card declined");
      * env.task("quote").answer(input -> Map.of("price", (int) input.get("qty") * 10));
      * }</pre>
+     *
+     * On {@link #inMemoryServer()} a stub answers on the server's one thread: keep it quick, and do
+     * not wait in it for the workflow.
      */
     public TaskStub task(String nameOrRef) {
         return taskStubs.computeIfAbsent(nameOrRef, TaskStub::new);
@@ -353,29 +577,71 @@ public final class DurableTestEnvironment implements AutoCloseable {
     }
 
     public <T, A, R> TestRun<R> start(Fn1<T, A, R> workflow, A input) {
+        return startRun(workflow, new Object[] {input});
+    }
+
+    /** Starts a workflow that takes no input: {@code env.start(Report::daily)}. */
+    public <T, R> TestRun<R> start(Fn0<T, R> workflow) {
+        return startRun(workflow, new Object[0]);
+    }
+
+    /** Starts a workflow of two parameters: {@code env.start(Transfer::run, from, to)}. */
+    public <T, A, B, R> TestRun<R> start(Fn2<T, A, B, R> workflow, A a, B b) {
+        return startRun(workflow, new Object[] {a, b});
+    }
+
+    /** Starts a workflow of three parameters. */
+    public <T, A, B, C, R> TestRun<R> start(Fn3<T, A, B, C, R> workflow, A a, B b, C c) {
+        return startRun(workflow, new Object[] {a, b, c});
+    }
+
+    /** Starts a workflow of four parameters. */
+    public <T, A, B, C, D, R> TestRun<R> start(Fn4<T, A, B, C, D, R> workflow, A a, B b, C c, D d) {
+        return startRun(workflow, new Object[] {a, b, c, d});
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private <R> TestRun<R> startRun(java.io.Serializable workflow, Object[] args) {
         Method method = MethodRefs.resolve(workflow);
+        Class<?> type = MethodRefs.receiver(workflow); // the class started, which may inherit the method
+        WorkflowSpec.startInput(method, args); // as a client checks the arguments, on both engines
         if (realPath) {
-            if (!workflowTypes.contains(method.getDeclaringClass())) {
-                workflows(method.getDeclaringClass());
-                if (host != null) {
-                    throw new SetupError(method.getDeclaringClass().getSimpleName()
+            if (!workflowTypes.contains(type)) {
+                if (running) {
+                    throw new SetupError(type.getSimpleName()
                             + " was not listed with env.workflows(...) before the first start");
                 }
+                workflows(type);
             }
-            WorkflowHandle<R> handle = hosted() == null ? null : conductor.start(workflow, input);
-            return new TestRun<>(this, method, input, handle, workflow);
+            hosted();
+            WorkflowHandle<R> handle = switch (workflow) {
+                case Fn0 f -> conductor.start(f);
+                case Fn1 f -> conductor.start(f, args[0]);
+                case Fn2 f -> conductor.start(f, args[0], args[1]);
+                case Fn3 f -> conductor.start(f, args[0], args[1], args[2]);
+                case Fn4 f -> conductor.start(f, args[0], args[1], args[2], args[3]);
+                default -> throw new IllegalArgumentException("not a workflow method reference: " + workflow);
+            };
+            return new TestRun<>(this, type, method, args, handle, workflow);
         }
-        return new TestRun<>(this, method, input, null, null);
+        return new TestRun<>(this, type, method, args, null, null);
     }
 
     @Override
     public void close() {
+        for (Chaos chaos : chaosRuns) {
+            chaos.stop();
+        }
         if (HOSTING.remove(this)) {
             Replayer.clock(null);
         }
+        running = false;
         if (host != null) {
             host.close();
             host = null;
+        }
+        for (Host h : hostList) {
+            h.stop();
         }
         closeClient();
         if (server != null) {
@@ -390,10 +656,10 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return factory != null ? factory.get() : spec.newInstance();
     }
 
-    Object runChild(Method childMethod, Object input) {
+    Object runChild(Method childMethod, Object[] args) {
         WorkflowSpec spec = WorkflowSpec.forMethod(childMethod);
         DirectEngine engine = new DirectEngine(this, "child-" + UUID.randomUUID());
-        return DirectEngine.runWorkflow(spec, newInstance(spec), DirectEngine.plainInput(childMethod, input), engine);
+        return DirectEngine.runWorkflow(spec, newInstance(spec), WorkflowSpec.startInput(childMethod, args), engine);
     }
 
     Object taskObjectFor(Class<?> type) {
@@ -442,7 +708,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
     /** How a task's worker answers, in a test: see {@link #task(String)}. */
     public final class TaskStub {
         private final String nameOrRef;
-        private Function<Map<String, Object>, Object> answer;
+        private volatile Function<Map<String, Object>, Object> answer;
 
         TaskStub(String nameOrRef) {
             this.nameOrRef = nameOrRef;
@@ -450,7 +716,9 @@ public final class DurableTestEnvironment implements AutoCloseable {
 
         /**
          * The worker's output, for every call: a map is the output, an object's properties are, and
-         * any other value is its {@code result}, as for a Java worker's return value.
+         * any other value is its {@code result}, as for a Java worker's return value. For a task
+         * method whose result is named with {@code @OutputParam("hosts")}, the worker's output is
+         * {@code {"hosts": ...}}: respond with that map.
          */
         public DurableTestEnvironment respond(Object output) {
             answer = input -> output;

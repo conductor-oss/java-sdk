@@ -50,6 +50,9 @@ run {
     ex13_agent            : 'AgentCalls',
     ex14_agent_harness    : 'AgentHarness',
     ex15_strict_determinism: 'StrictDeterminism',
+    ex16_unit_testing     : 'OrderFulfilment',
+    ex17_remote_workers   : 'Checkout',
+    ex18_chaos_testing    : 'TripBooking',
 ].each { example, mainClassName ->
     tasks.register(example, JavaExec) {
         group = 'examples'

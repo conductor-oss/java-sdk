@@ -22,6 +22,10 @@ public final class Backoff {
     private final Duration max;
     private final int attempts;
 
+    /**
+     * @param max the longest wait; null for the default: the interval while waits do not grow,
+     *     else a day
+     */
     private Backoff(Duration interval, double factor, Duration max, int attempts) {
         this.interval = interval;
         this.factor = factor;
@@ -29,18 +33,22 @@ public final class Backoff {
         this.attempts = attempts;
     }
 
+    /** Checks every {@code interval}, 10 times; see {@link #factor}, {@link #max} and {@link #attempts}. */
     public static Backoff every(Duration interval) {
-        return new Backoff(interval, 1.0, interval, 10);
+        return new Backoff(interval, 1.0, null, 10);
     }
 
+    /** Each wait {@code factor} times the one before (1 by default), up to {@link #max}. */
     public Backoff factor(double factor) {
-        return new Backoff(interval, factor, factor > 1.0 && max.equals(interval) ? Duration.ofDays(1) : max, attempts);
+        return new Backoff(interval, factor, max, attempts);
     }
 
+    /** The longest wait: by default the interval, or a day once {@link #factor} makes waits grow. */
     public Backoff max(Duration max) {
         return new Backoff(interval, factor, max, attempts);
     }
 
+    /** How many checks at most (10 by default); then the last result is returned, the condition false. */
     public Backoff attempts(int attempts) {
         return new Backoff(interval, factor, max, attempts);
     }
@@ -54,7 +62,7 @@ public final class Backoff {
     }
 
     public Duration max() {
-        return max;
+        return max != null ? max : factor > 1.0 ? Duration.ofDays(1) : interval;
     }
 
     public int attempts() {
@@ -64,6 +72,6 @@ public final class Backoff {
     /** The wait before check number {@code iteration}, counting from 1. */
     public Duration delay(int iteration) {
         double seconds = interval.toSeconds() * Math.pow(factor, Math.max(0, iteration - 1));
-        return Duration.ofSeconds(Math.max(1, Math.min(Math.round(seconds), max.toSeconds())));
+        return Duration.ofSeconds(Math.max(1, Math.min(Math.round(seconds), max().toSeconds())));
     }
 }

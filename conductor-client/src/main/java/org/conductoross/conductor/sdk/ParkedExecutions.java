@@ -80,6 +80,10 @@ final class ParkedExecutions {
      * that makes more than {@code max} of its code type, the ones idle longest are closed.
      */
     void park(String codeType, String workflowId, Replayer replayer, String stamp, long idleMillis, int max) {
+        if (closed) {
+            replayer.close(); // the host stopped while this continuation ran: nothing will wake it
+            return;
+        }
         Map<String, Parked> held = byCodeType.computeIfAbsent(codeType, k -> new ConcurrentHashMap<>());
         Parked replaced = held.put(workflowId,
                 new Parked(replayer, stamp, clock.getAsLong() + idleMillis, parks.incrementAndGet()));
@@ -119,8 +123,12 @@ final class ParkedExecutions {
         }));
     }
 
-    /** Closes every execution held: the process stops hosting. */
+    /** Set by {@link #closeAll}: from then on nothing is kept. */
+    private volatile boolean closed;
+
+    /** Closes every execution held, and every one parked from now on: the process stops hosting. */
     void closeAll() {
+        closed = true;
         byCodeType.values().forEach(held -> held.forEach((workflowId, p) -> {
             if (held.remove(workflowId, p)) {
                 p.replayer().close();

@@ -17,12 +17,15 @@ import java.lang.invoke.MethodType;
 import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
+import java.lang.reflect.RecordComponent;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.objectweb.asm.Handle;
 
 import com.netflix.conductor.sdk.workflow.task.InputParam;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * Resolves a serializable method reference to the {@link Method} it names. The JVM gives every
@@ -38,6 +41,26 @@ public final class MethodRefs {
 
     public static Method resolve(Serializable ref) {
         return CACHE.computeIfAbsent(ref.getClass(), c -> doResolve(ref));
+    }
+
+    /**
+     * The class a method reference such as {@code Impl::run} names: {@code Impl}, also when {@code
+     * run} is declared in a superclass. The method's own class for anything else.
+     */
+    public static Class<?> receiver(Serializable ref) {
+        Method method = resolve(ref);
+        try {
+            SerializedLambda lambda = serialized(ref);
+            MethodType instantiated = MethodType.fromMethodDescriptorString(
+                    lambda.getInstantiatedMethodType(), ref.getClass().getClassLoader());
+            if (instantiated.parameterCount() > 0
+                    && method.getDeclaringClass().isAssignableFrom(instantiated.parameterType(0))) {
+                return instantiated.parameterType(0);
+            }
+        } catch (RuntimeException e) {
+            // a type that cannot be loaded here: the method's own class
+        }
+        return method.getDeclaringClass();
     }
 
     /** The compiled method behind a serializable lambda or method reference. */
@@ -124,6 +147,19 @@ public final class MethodRefs {
 
     /** The property a boolean accessor reads: {@code done()}, {@code isDone()} and {@code getDone()} all read {@code done}. */
     public static String propertyName(Method accessor) {
+        JsonProperty named = accessor.getAnnotation(JsonProperty.class);
+        if (named != null && !named.value().isEmpty()) {
+            return named.value();
+        }
+        if (accessor.getDeclaringClass().isRecord()) {
+            // a record's property is its component's name, as Jackson writes it: isDone stays isDone
+            for (RecordComponent c : accessor.getDeclaringClass().getRecordComponents()) {
+                if (c.getAccessor().equals(accessor)) {
+                    JsonProperty onComponent = c.getAnnotation(JsonProperty.class);
+                    return onComponent != null && !onComponent.value().isEmpty() ? onComponent.value() : c.getName();
+                }
+            }
+        }
         String n = accessor.getName();
         if (n.startsWith("is") && n.length() > 2 && Character.isUpperCase(n.charAt(2))) {
             return Character.toLowerCase(n.charAt(2)) + n.substring(3);

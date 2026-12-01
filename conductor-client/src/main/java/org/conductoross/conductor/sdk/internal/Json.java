@@ -207,7 +207,7 @@ public final class Json {
         return common == null ? MAPPER.getTypeFactory().constructType(Object.class) : common;
     }
 
-    public static Class<?> raw(Type type) {
+    private static Class<?> raw(Type type) {
         if (type instanceof Class<?> c) {
             return c;
         }

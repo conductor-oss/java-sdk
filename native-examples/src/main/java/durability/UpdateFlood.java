@@ -57,7 +57,7 @@ public final class UpdateFlood {
 
         String key = "flood-" + Long.toString(System.currentTimeMillis(), 36);
         WorkflowHandle<LedgerResult> run =
-                conductor.workflow(LedgerWorkflow::run).idempotencyKey(key).start(new LedgerInput(key, 1));
+                conductor.newExecution(LedgerWorkflow::run).idempotencyKey(key).start(new LedgerInput(key, 1));
         System.out.println("execution " + run.workflowId() + ": " + updates + " updates from " + threads + " threads");
 
         Set<Integer> returned = ConcurrentHashMap.newKeySet();

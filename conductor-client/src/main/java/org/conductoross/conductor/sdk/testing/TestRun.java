@@ -39,14 +39,23 @@ import org.conductoross.conductor.sdk.internal.Replayer;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 
 /**
- * An in-memory execution. Signals sent before {@link #result()} are delivered before the workflow
- * code starts; {@link #result()} runs the code to the end.
+ * An execution a test started with {@link DurableTestEnvironment#start}.
+ *
+ * <p>In memory ({@link DurableTestEnvironment#inMemory()}) nothing runs until the run is read:
+ * {@link #result()}, or any of {@link #ran}, {@link #tasks}, {@link #inputOf}, {@link #ranTasks}
+ * or {@link #describe}, runs the code to its end. Signals sent before that are applied before the
+ * code starts. On the in-memory server ({@link DurableTestEnvironment#inMemoryServer()}) the
+ * execution runs as soon as it is started, and signals and updates go to it as a client sends
+ * them.
  */
 public final class TestRun<R> {
 
     private final DurableTestEnvironment env;
+    /** The workflow class started, which may inherit {@link #method}. */
+    private final Class<?> type;
     private final Method method;
-    private final Object input;
+    /** The workflow method's arguments. */
+    private final Object[] args;
     private final List<Object[]> signals = new ArrayList<>();
     private DirectEngine engine;
     private Object instance;
@@ -54,14 +63,19 @@ public final class TestRun<R> {
     private RuntimeException failure;
     /** The execution on the in-memory server; null in memory. */
     private WorkflowHandle<R> handle;
-    private final Fn1<?, ?, R> workflow;
+    /** The method reference started: a {@code Fn0} to {@code Fn4}, by the workflow method's arity. */
+    private final java.io.Serializable workflow;
     private int generation;
     private boolean finished;
+    /** In memory: the run's id, from the start. */
+    private final String testId = "test-" + UUID.randomUUID();
 
-    TestRun(DurableTestEnvironment env, Method method, Object input, WorkflowHandle<R> handle, Fn1<?, ?, R> workflow) {
+    TestRun(DurableTestEnvironment env, Class<?> type, Method method, Object[] args, WorkflowHandle<R> handle,
+            java.io.Serializable workflow) {
         this.env = env;
+        this.type = type;
         this.method = method;
-        this.input = input;
+        this.args = args;
         this.handle = handle;
         this.workflow = workflow;
         this.generation = env.realPath() ? env.generation() : 0;
@@ -79,12 +93,31 @@ public final class TestRun<R> {
 
     /** The execution's id: on the in-memory server, the server's; in memory, a test id. */
     public String workflowId() {
-        return handle != null ? handle.workflowId() : engineId();
+        return handle != null ? handle.workflowId() : testId;
     }
 
-    private String engineId() {
-        run();
-        return engine.workflowId();
+    /**
+     * Ends the execution now, as TERMINATED with {@code reason}; {@link #result()} then throws
+     * {@link WorkflowFailedException}. In memory, a run terminated before it was read never runs.
+     */
+    public TestRun<R> terminate(String reason) {
+        if (handle != null) {
+            handle().terminate(reason);
+        } else if (engine == null) {
+            terminated = reason;
+        }
+        return this;
+    }
+
+    /** In memory, the reason a run was terminated before it ran; null when it was not. */
+    private String terminated;
+
+    /** In memory, a signal can only come before the run: the code is run once, to its end. */
+    private void beforeTheRun() {
+        if (engine != null) {
+            throw new IllegalStateException("in memory the run has already been run to its end;"
+                    + " send signals before result(), ran(...) or the other reads");
+        }
     }
 
     /**
@@ -96,6 +129,7 @@ public final class TestRun<R> {
             handle().signal(handler, argument);
             return this;
         }
+        beforeTheRun();
         signals.add(new Object[] {MethodRefs.resolve(handler), argument});
         return this;
     }
@@ -105,6 +139,7 @@ public final class TestRun<R> {
             handle().signal(handler);
             return this;
         }
+        beforeTheRun();
         signals.add(new Object[] {MethodRefs.resolve(handler), null});
         return this;
     }
@@ -114,16 +149,49 @@ public final class TestRun<R> {
      * before the run (or after it, on the finished instance); on the in-memory server, as a client
      * sends one, through the execution's handler lane.
      */
-    @SuppressWarnings("unchecked")
     public <T, A, V> V update(Fn1<T, A, V> handler, A argument) {
+        return handle != null ? handle().update(handler, argument) : updateInMemory(handler, argument);
+    }
+
+    /** Sends an update to a handler that takes no argument and returns its value. */
+    public <T, V> V update(Fn0<T, V> handler) {
+        return handle != null ? handle().update(handler) : updateInMemory(handler, null);
+    }
+
+    /** Sends an update to a handler that returns nothing. */
+    public <T, A> TestRun<R> update(Proc1<T, A> handler, A argument) {
         if (handle != null) {
-            return handle().update(handler, argument);
+            handle().update(handler, argument);
+        } else {
+            updateInMemory(handler, argument);
         }
+        return this;
+    }
+
+    /** Sends an update to a handler that takes no argument and returns nothing. */
+    public <T> TestRun<R> update(Proc0<T> handler) {
+        if (handle != null) {
+            handle().update(handler);
+        } else {
+            updateInMemory(handler, null);
+        }
+        return this;
+    }
+
+    @SuppressWarnings("unchecked")
+    private <V> V updateInMemory(java.io.Serializable handler, Object argument) {
         Method m = MethodRefs.resolve(handler);
         if (m.getAnnotation(Update.class) == null) {
             throw new IllegalArgumentException(m.getName() + " is not an @Update handler");
         }
-        return (V) Replayer.invokeHandler(instance(), m, Json.plain(argument));
+        Object value;
+        try {
+            value = Replayer.invokeHandler(instance(), m, Json.plain(argument));
+        } catch (RuntimeException e) {
+            // what a client gets from the handler lane's reply
+            throw new IllegalStateException("handler failed: " + e, e);
+        }
+        return m.getReturnType() == void.class ? null : (V) Json.convert(Json.plain(value), m.getGenericReturnType());
     }
 
     /**
@@ -163,9 +231,14 @@ public final class TestRun<R> {
             awaitServer();
             return;
         }
+        if (engine == null && terminated != null) {
+            engine = new DirectEngine(env, testId); // nothing ran
+            failure = new WorkflowFailedException(terminated);
+            return;
+        }
         if (engine == null) {
-            WorkflowSpec spec = WorkflowSpec.forMethod(method);
-            engine = new DirectEngine(env, "test-" + UUID.randomUUID());
+            WorkflowSpec spec = WorkflowSpec.forMethod(type, method);
+            engine = new DirectEngine(env, testId);
             Object target = instance();
             for (Object[] s : signals) {
                 Method handler = (Method) s[0];
@@ -175,7 +248,7 @@ public final class TestRun<R> {
                 Replayer.invokeHandler(target, handler, Json.plain(s[1]));
             }
             try {
-                Object value = DirectEngine.runWorkflow(spec, target, DirectEngine.plainInput(method, input), engine);
+                Object value = DirectEngine.runWorkflow(spec, target, WorkflowSpec.startInput(method, args), engine);
                 result = (R) Json.decodeOutput(Json.encodeOutput(value), method.getGenericReturnType());
             } catch (TaskFailure | WorkflowFailedException e) {
                 failure = new WorkflowFailedException(e.getMessage());
@@ -239,7 +312,7 @@ public final class TestRun<R> {
 
     /** On the in-memory server: the execution's tasks, in the order they were scheduled. */
     private List<ServerEngine.Row> serverRows() {
-        InMemoryServer server = env.server();
+        InMemoryServer server = env.serverAsIs();
         return server.call(() -> {
             List<ServerEngine.Row> rows = new ArrayList<>(server.engine.runs.get(handle.workflowId()).rows);
             rows.sort((a, b) -> Integer.compare(a.seq, b.seq));
@@ -277,7 +350,7 @@ public final class TestRun<R> {
             }
             return sb.toString();
         }
-        return env.server().describe(handle.workflowId());
+        return env.serverAsIs().describe(handle.workflowId());
     }
 
     /** Whether a server step with this reference name ran (or was attempted). */
@@ -311,12 +384,16 @@ public final class TestRun<R> {
     }
 
     /**
-     * All reference names, in the order the in-memory engine ran them. It runs each lane started
-     * with {@code async} to its end, one after another, and lists the fork and its join after them
-     * ({@code [ta, tb, fork, fork_join]}); a server lists the fork first, and orders the lanes'
-     * tasks as they happen to run. A server also adds a JOIN {@code <fork>_wait} when the code
-     * joins a lane that is still running after its fork has moved on, which depends on timing and
-     * is not listed here.
+     * All reference names, in the order they ran.
+     *
+     * <p>In memory: each lane started with {@code async} runs to its end, one after another, and
+     * the fork and its join are listed after them ({@code [ta, tb, fork, fork_join]}); the names
+     * {@code once}, {@code now} and {@code random} recorded are listed too.
+     *
+     * <p>On the in-memory server: every task the server scheduled, by when: the fork before its
+     * lanes, lanes' tasks as they happened to run, a JOIN {@code <fork>_wait} when the code joined a
+     * lane still running, a loop's passes ({@code poll_check__2}), a {@code throw} task where the
+     * code threw, and tasks scheduled and then canceled; no recorded names.
      */
     public List<String> ranTasks() {
         run();
@@ -325,7 +402,7 @@ public final class TestRun<R> {
 
     private Object instance() {
         if (instance == null) {
-            instance = env.newInstance(WorkflowSpec.forMethod(method));
+            instance = env.newInstance(WorkflowSpec.forMethod(type, method));
         }
         return instance;
     }

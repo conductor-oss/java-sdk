@@ -12,10 +12,8 @@
  */
 package org.conductoross.conductor.sdk.testing;
 
+import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -55,9 +53,6 @@ final class ServerEngine {
             "\\$\\.([A-Za-z0-9_]+)\\['([^']+)'] != true && \\$\\.([A-Za-z0-9_]+)\\['iteration'] < (\\d+)");
     private static final Pattern BACKOFF = Pattern.compile(
             "Math\\.round\\(([0-9.]+) \\* Math\\.pow\\(([0-9.]+), i - 1\\)\\); return Math\\.max\\(1, Math\\.min\\(s, ([0-9.]+)\\)\\)");
-    private static final Pattern DURATION_PART = Pattern.compile("(\\d+)\\s*([dhms])");
-    private static final DateTimeFormatter UNTIL =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z").withZone(ZoneOffset.UTC);
     private static final Set<String> TERMINAL = Set.of(
             "COMPLETED", "COMPLETED_WITH_ERRORS", "SKIPPED", "FAILED", "FAILED_WITH_TERMINAL_ERROR", "TIMED_OUT", "CANCELED");
     private static final Set<String> SUCCESS = Set.of("COMPLETED", "COMPLETED_WITH_ERRORS", "SKIPPED");
@@ -200,7 +195,7 @@ final class ServerEngine {
         int seq;
 
         boolean terminal() {
-            return !"RUNNING".equals(status) && !"PAUSED".equals(status);
+            return !"RUNNING".equals(status);
         }
 
         Row latest(String ref) {
@@ -473,7 +468,7 @@ final class ServerEngine {
         Map<String, Object> e = row.entry;
         switch (type(e)) {
             case "SIMPLE" -> {
-                DurableTestEnvironment.TaskStub stub = env.taskStub(row.ref, null, row.name);
+                DurableTestEnvironment.TaskStub stub = stubFor(row);
                 if (stub != null) {
                     start(row);
                     try {
@@ -536,7 +531,7 @@ final class ServerEngine {
                     end(run, row, "FAILED", null, a == null ? missing("http stub", "env.http(\"" + row.name + "\")", row) : a.failure);
                 } else {
                     Map<String, Object> response = new LinkedHashMap<>();
-                    response.put("body", parse(String.valueOf(a.value)));
+                    response.put("body", Waits.parse(String.valueOf(a.value)));
                     response.put("statusCode", 200);
                     response.put("headers", Map.of());
                     response.put("reasonPhrase", "OK");
@@ -551,7 +546,7 @@ final class ServerEngine {
                 } else {
                     Object result = a.value;
                     if (Boolean.TRUE.equals(row.input.get("jsonOutput")) && result instanceof String text) {
-                        result = parse(text);
+                        result = Waits.parse(text);
                     }
                     Map<String, Object> out = new LinkedHashMap<>();
                     out.put("result", result);
@@ -665,24 +660,12 @@ final class ServerEngine {
 
     /** When a WAIT ends by itself: after its {@code duration}, or at its {@code until}; null when it never does. */
     private Long waitDue(Map<String, Object> input) {
-        if (input.get("duration") instanceof String d) {
-            long millis = 0;
-            Matcher m = DURATION_PART.matcher(d);
-            while (m.find()) {
-                long n = Long.parseLong(m.group(1));
-                millis += switch (m.group(2)) {
-                    case "d" -> n * 86_400_000L;
-                    case "h" -> n * 3_600_000L;
-                    case "m" -> n * 60_000L;
-                    default -> n * 1000L;
-                };
-            }
-            return server.now() + millis;
+        Duration duration = Waits.duration(input);
+        if (duration != null) {
+            return server.now() + duration.toMillis();
         }
-        if (input.get("until") instanceof String until) {
-            return ZonedDateTime.parse(until, UNTIL).toInstant().toEpochMilli();
-        }
-        return null;
+        Instant until = Waits.until(input);
+        return until == null ? null : until.toEpochMilli();
     }
 
     /**
@@ -739,7 +722,7 @@ final class ServerEngine {
         add(run, next);
         long delay = retryDelayMillis(def, failed.retryCount);
         String suffix = suffixOf(failed);
-        if ("SIMPLE".equals(type(next.entry)) && env.taskStub(next.ref, null, next.name) == null) {
+        if ("SIMPLE".equals(type(next.entry)) && stubFor(next) == null) {
             String domain = run.taskToDomain.getOrDefault(next.name, run.taskToDomain.get("*"));
             next.queue = domain == null ? next.name : domain + ":" + next.name;
             server.push(next.queue, next.taskId, delay);
@@ -918,13 +901,23 @@ final class ServerEngine {
         }
     }
 
-    private List<Row> latestAttempts(Run run) {
-        return new ArrayList<>(run.latest.values());
+    /**
+     * The stub for a task, as the in-memory engine finds it: given for its numbered reference name
+     * ({@code charge_eu_2}), else for the reference name in the code ({@code charge_eu}), else for
+     * its name. A loop's pass ({@code __3}) is not part of either.
+     */
+    private DurableTestEnvironment.TaskStub stubFor(Row row) {
+        String ref = row.ref;
+        int pass = ref.indexOf("__");
+        if (pass >= 0) {
+            ref = ref.substring(0, pass);
+        }
+        return env.taskStub(ref, ref.replaceFirst("_\\d+$", ""), row.name);
     }
 
     /** Offers the execution's slot, as {@code NativeContinuationService.repairAndWake}. */
     private void repairAndWake(Run run) {
-        List<Row> latest = latestAttempts(run);
+        List<Row> latest = new ArrayList<>(run.latest.values()); // the latest attempt of each task
         releaseOrphans(run, latest);
         String holder = holder(run, latest);
         if (holder != null) {
@@ -1094,7 +1087,6 @@ final class ServerEngine {
         events.add(new Event(server.now(), "lease", run.id, messageId, queue, workerId));
         Map<String, Object> task = synthetic ? syntheticTask(run, marker, lane, messageId, workerId) : taskJson(run, row);
         Map<String, Object> handedOut = marker.json();
-        handedOut.put("leased", true);
         handedOut.put("variables", copy(run.variables));
         if (run.stamp != null) {
             handedOut.put("stamp", run.stamp);
@@ -1252,6 +1244,7 @@ final class ServerEngine {
         String reason = null;
         Row cause = null;
         boolean deferred = false;
+        boolean rejected = false;
         boolean waitsForHandlers = false;
         long retryDelay = 0;
         if (!"COMPLETED".equals(status)) {
@@ -1291,6 +1284,8 @@ final class ServerEngine {
                     }
                 }
             } catch (Rejected e) {
+                rejected = true;
+                problems.add("a completion was rejected (" + e.reason + "): " + e.getMessage());
                 run.pinnedTo = null;
                 run.stamp = null;
                 marker.endTime = endTimeNow(run);
@@ -1304,8 +1299,8 @@ final class ServerEngine {
                 }
             }
         }
-        events.add(new Event(server.now(), deferred ? "deferred" : "applied", run.id, messageId, null,
-                (String) result.get("workerId")));
+        events.add(new Event(server.now(), rejected ? "rejected" : deferred ? "deferred" : "applied", run.id,
+                messageId, null, (String) result.get("workerId")));
         server.remove(ackQueue, messageId);
         if (ackPinned != null) {
             server.remove(ackPinned, messageId);
@@ -1320,9 +1315,13 @@ final class ServerEngine {
         decide(run);
     }
 
+    /** A completion the server refuses to apply (02-protocol.md §8), with the spec's reason name. */
     private static final class Rejected extends RuntimeException {
+        final String reason;
+
         Rejected(String reason, String message) {
             super(message);
+            this.reason = reason;
         }
     }
 
@@ -1405,17 +1404,12 @@ final class ServerEngine {
             List<Map<String, Object>> run = new ArrayList<>(fragment.subList(start, i));
             String anchor = after(run.get(0));
             if (anchor == null && start == 0 && awaited != null) {
-                anchor = refOfAwaited(awaited);
+                anchor = ref(awaited.entry);
             }
             runs.add(new Object[] {anchor, run});
             start = i;
         }
         return runs;
-    }
-
-    /** The awaited task's entry name: a loop's tasks carry their pass in their reference name. */
-    private static String refOfAwaited(Row awaited) {
-        return ref(awaited.entry);
     }
 
     private static String after(Map<String, Object> e) {
@@ -1472,7 +1466,8 @@ final class ServerEngine {
         if (holder.members.isEmpty()) {
             return;
         }
-        List<Map<String, Object>> items = out.get("batch") instanceof List<?> l ? copy(castList(l)) : List.of();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = out.get("batch") instanceof List<?> l ? copy((List<Map<String, Object>>) l) : List.of();
         List<String> left = new ArrayList<>(holder.members);
         for (Map<String, Object> item : items) {
             String taskId = String.valueOf(item.get("taskId"));
@@ -1505,6 +1500,7 @@ final class ServerEngine {
                     return;
                 }
             } catch (Rejected e) {
+                problems.add("a completion was rejected (" + e.reason + "): " + e.getMessage());
                 member.endTime = endTimeNow(run);
                 member.leased = false;
                 member.done = true;
@@ -1527,10 +1523,6 @@ final class ServerEngine {
         releaseMembers(run, holderRow.taskId, holder);
     }
 
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> castList(List<?> l) {
-        return (List<Map<String, Object>>) l;
-    }
 
     @SuppressWarnings("unchecked")
     private void pin(Run run, Map<String, Object> out) {
@@ -1618,6 +1610,15 @@ final class ServerEngine {
     }
 
     // ------------------------------------------------------------------ ending
+
+    /** {@code DELETE /workflow/{id}}: the execution ends now, TERMINATED, its pending tasks canceled. */
+    void terminate(String workflowId, String reason) {
+        Run run = runs.get(workflowId);
+        if (run == null) {
+            throw new HttpError(404, "no execution " + workflowId);
+        }
+        endRun(run, "TERMINATED", reason, null);
+    }
 
     /** Whether the code returned and everything it appended has run (as {@code NativeDriver.isComplete}). */
     private boolean isComplete(Run run) {
@@ -1845,7 +1846,7 @@ final class ServerEngine {
     private static List<List<Map<String, Object>>> children(Map<String, Object> e) {
         List<List<Map<String, Object>>> lists = new ArrayList<>();
         switch (type(e)) {
-            case "SWITCH", "DECISION" -> {
+            case "SWITCH" -> {
                 if (e.get("decisionCases") instanceof Map<?, ?> cases) {
                     for (Object c : cases.values()) {
                         lists.add((List<Map<String, Object>>) c);
@@ -1971,13 +1972,6 @@ final class ServerEngine {
         return i < 0 ? "" : row.ref.substring(i);
     }
 
-    private static Object parse(String json) {
-        try {
-            return Json.MAPPER.readValue(json, Object.class);
-        } catch (Exception e) {
-            return json;
-        }
-    }
 
     private static String messageOf(Throwable t) {
         return t.getMessage() == null ? t.toString() : t.getMessage();

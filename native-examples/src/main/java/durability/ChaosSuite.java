@@ -38,12 +38,22 @@ public interface ChaosSuite {
 
     record Case(String id, Callable<String> run) {}
 
-    /** The suites by name: {@code branches} and {@code conformance}. */
+    /**
+     * The suites by name: {@code branches}, {@code conformance}, or the name of any class that
+     * implements this interface, such as {@code examples.ex18_chaos_testing.TripBookingChaos}.
+     */
     static ChaosSuite named(String name) {
         return switch (name) {
             case "branches" -> new branches.BranchesChaos();
             case "conformance" -> new conformance.ConformanceChaos();
-            default -> throw new IllegalArgumentException("no chaos suite named " + name + "; there are branches, conformance");
+            default -> {
+                try {
+                    yield (ChaosSuite) Class.forName(name).getDeclaredConstructor().newInstance();
+                } catch (ReflectiveOperationException | ClassCastException e) {
+                    throw new IllegalArgumentException("no chaos suite named " + name
+                            + "; there are branches, conformance, or the name of a ChaosSuite class", e);
+                }
+            }
         };
     }
 }

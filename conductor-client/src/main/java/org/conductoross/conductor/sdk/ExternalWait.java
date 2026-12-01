@@ -24,6 +24,11 @@ import org.conductoross.conductor.sdk.internal.Entries;
  * a JSON body, which becomes the result: {@code external("delivered").await(Delivery.class,
  * Duration.ofDays(1))}. Like {@link HumanCall#await}, the result type and the timeout are given
  * when waiting.
+ *
+ * <p>The body must have at least one field: the timeout ends the wait with no output, so an empty
+ * body reads as the timeout ({@code Optional.empty()}). The reference name is the one given here
+ * the first time; a wait made again with the same name in one execution is {@code delivered_2},
+ * then {@code delivered_3}, as the execution's tasks show.
  */
 public final class ExternalWait {
 

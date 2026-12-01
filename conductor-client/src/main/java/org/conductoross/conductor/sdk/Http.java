@@ -84,9 +84,16 @@ final class Http {
         }
     }
 
-    /** The server refused the request (4xx): repeating it will not help. */
+    /**
+     * The server refused the request (4xx): repeating it will not help. Not a timeout (408), a
+     * request too early (425) or too many requests (429): those are worth another try.
+     */
     static boolean isRefusal(RuntimeException e) {
-        return e instanceof ApiException api && api.getStatusCode() >= 400 && api.getStatusCode() < 500;
+        if (!(e instanceof ApiException api)) {
+            return false;
+        }
+        int status = api.getStatusCode();
+        return status >= 400 && status < 500 && status != 408 && status != 425 && status != 429;
     }
 
     private static <T> TypeReference<T> ref(Class<T> type) {

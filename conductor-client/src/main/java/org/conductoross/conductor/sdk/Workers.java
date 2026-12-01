@@ -58,13 +58,14 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
  * {@link AnnotatedWorkerExecutor} runs them: thread count, polling interval, poll timeout, poller
  * count and domain from {@code conductor.worker.<task>.<setting>}, else {@code
  * conductor.worker.all.<setting>} (read like the workflow settings below), else the annotation; a
- * task whose thread count none of them sets gets 8 threads. Each workflow runs on a {@link
+ * task whose thread count none of them sets gets 1 thread. Each workflow runs on a {@link
  * com.netflix.conductor.client.automator.TaskRunner} too, as the worker of its code type: a
  * continuation arrives as the task the code paused on, carrying its continuation marker, and is
  * processed by re-running the workflow method against the execution's recorded tasks, so any host
- * of the same code can process any continuation. Continuations of one execution are processed one
- * at a time, each completed with a plain task update: the next one comes from the code type's
- * poll, which is always outstanding.
+ * of the same code can process any continuation. One offer of an execution is processed at a time:
+ * a continuation, with those the server offered with it ({@code continuationBatch}) run after it on
+ * the lanes kept here; each offer is completed with a plain task update, and the next one comes
+ * from the code type's poll, which is always outstanding.
  *
  * <p>An execution's code stays in memory between its continuations ({@link ParkedExecutions}):
  * its lanes are left parked where they paused, and the next continuation wakes its lane with the
@@ -270,6 +271,11 @@ public final class Workers implements AutoCloseable {
             LOGGER.error(message);
             throw new NonDeterminismException(message);
         }
+        // settings and definitions that are wrong fail here, not as registration retried forever
+        // or a continuation that fails each time it runs
+        for (Map.Entry<String, WorkflowSpec> e : specsByCodeType.entrySet()) {
+            resolved.put(e.getKey(), resolve(e.getValue()));
+        }
         running = true;
         registrar = Thread.ofVirtual().name("conductor-register").start(this::registerUntilDone);
         int tasks = 0;
@@ -297,7 +303,7 @@ public final class Workers implements AutoCloseable {
             int pollingInterval = setting(spec, "pollingInterval", annotation.pollingInterval());
             BooleanSupplier paused = () -> Boolean.parseBoolean(setting(spec, "paused"));
             codeWorkers.add(new CodeWorker(codeType, pollingInterval, paused));
-            if (parkMillis(spec) > 0) {
+            if (resolved.get(codeType).parkMillis() > 0) {
                 // its own queue is polled only while it holds an execution of this workflow: the
                 // server offers there only what is pinned here, and a queue nobody polls reads as
                 // a worker that is gone, so nothing waits on it
@@ -407,7 +413,8 @@ public final class Workers implements AutoCloseable {
         // after the pollers: nothing runs a continuation now. Their next ones replay elsewhere
         if (pinDomain != null && !closed) {
             LOGGER.info("Executions kept in memory as {}: {} continuations continued without a replay, {} replayed,"
-                    + " {} executions dropped while held", pinDomain, parked.continued, parked.replayed, parked.dropped);
+                    + " {} run with the one offered before them, {} executions dropped while held", pinDomain,
+                    parked.continued, parked.replayed, parked.batched, parked.dropped);
         }
         closed = true;
         parked.closeAll();
@@ -507,6 +514,45 @@ public final class Workers implements AutoCloseable {
     static int continuationBatch(Function<String, String> settings, WorkflowSpec spec) {
         String value = setting(settings, "conductor.workflow", spec.name, "continuationBatch");
         return Math.max(1, value == null ? CONTINUATION_BATCH : Integer.parseInt(value));
+    }
+
+    /** A workflow's settings, read and checked once, when the host starts. */
+    record Settings(long parkMillis, int maxParked) {}
+
+    /** The settings of each hosted code type, as {@link #start()} read them. */
+    private final Map<String, Settings> resolved = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Reads every setting of a workflow and the parts of its definition built from its code,
+     * failing with what is wrong: each is a fault no retry fixes.
+     */
+    private Settings resolve(WorkflowSpec spec) {
+        try {
+            Workflow annotation = spec.method.getAnnotation(Workflow.class);
+            positive(spec, "threadCount", setting(spec, "threadCount", annotation.threadCount()));
+            notNegative(spec, "pollTimeout", setting(spec, "pollTimeout", annotation.pollTimeout()));
+            notNegative(spec, "pollingInterval", setting(spec, "pollingInterval", annotation.pollingInterval()));
+            positive(spec, "continuationBatch", continuationBatch(settings, spec));
+            continuationTimeoutSeconds(spec);
+            Registration.inputParameters(spec);
+            Registration.scheduleInputs(spec);
+            return new Settings(parkMillis(spec), positive(spec, "maxParked", setting(spec, "maxParked", 1000)));
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("workflow " + spec.name + " cannot be hosted: " + e.getMessage(), e);
+        }
+    }
+
+    private static void notNegative(WorkflowSpec spec, String key, int value) {
+        if (value < 0) {
+            throw new IllegalArgumentException("conductor.workflow." + spec.name + "." + key + " must not be negative, is " + value);
+        }
+    }
+
+    private static int positive(WorkflowSpec spec, String key, int value) {
+        if (value <= 0) {
+            throw new IllegalArgumentException("conductor.workflow." + spec.name + "." + key + " must be above 0, is " + value);
+        }
+        return value;
     }
 
     /** A workflow's continuation lease in seconds: an hour in dev mode. */
@@ -647,7 +693,7 @@ public final class Workers implements AutoCloseable {
                 List<Object> defined = new ArrayList<>(taskObjects);
                 defined.addAll(definedTaskObjects);
                 Registration.register(conductor.client(), specsByCodeType.values(), defined,
-                        this::continuationTimeoutSeconds, discovery);
+                        this::continuationTimeoutSeconds, spec -> continuationBatch(settings, spec), discovery);
                 registered = true;
                 LOGGER.info("Registered the definitions of {} after {} attempt(s)", specsByCodeType.keySet(), attempt);
                 return;
@@ -742,7 +788,8 @@ public final class Workers implements AutoCloseable {
             }
             // A server that pins executions hands out the variables with the continuation; only
             // then is the code kept in memory, since only then does its next continuation come here
-            long keepMillis = spec == null || pinDomain == null || marker.getVariables() == null ? 0 : parkMillis(spec);
+            Settings resolvedSettings = resolved.get(codeType);
+            long keepMillis = pinDomain == null || marker.getVariables() == null ? 0 : resolvedSettings.parkMillis();
             Replayer.Outcome outcome = null;
             ParkedExecutions.Parked held = parked.take(codeType, workflowId);
             if (held != null) {
@@ -783,14 +830,18 @@ public final class Workers implements AutoCloseable {
             if (!"main".equals(lane)) {
                 outcome.output.remove("error"); // the server reads what the main lane raised only
             }
-            boolean intact = continueMembers(task, replayer, outcome.output);
+            // the code raised: the server fails the run with this completion, and nothing after it
+            // applies, so neither the offer's other continuations nor the lanes are kept
+            boolean raised = "main".equals(lane) && Boolean.TRUE.equals(outcome.output.get("done"))
+                    && outcome.output.get("error") != null;
+            boolean intact = !raised && continueMembers(task, replayer, outcome.output);
             if (keepMillis > 0 && intact && replayer.hasPausedLanes()) {
                 // the completion says so: the server pins the execution to this process and hands
                 // the stamp back with its next continuation
                 String stamp = pinDomain + "." + stamps.incrementAndGet();
                 outcome.output.put("pin", Map.of("domain", pinDomain, "stamp", stamp));
                 replayer.forgetHistory();
-                parked.park(codeType, workflowId, replayer, stamp, keepMillis, setting(spec, "maxParked", 1000));
+                parked.park(codeType, workflowId, replayer, stamp, keepMillis, resolvedSettings.maxParked());
             } else {
                 replayer.close();
             }
@@ -858,6 +909,9 @@ public final class Workers implements AutoCloseable {
                 variables = (Map<String, Object>) out.get("variables");
                 if ("main".equals(lane) && Boolean.TRUE.equals(out.get("done"))) {
                     ending.add(task.getTaskId()); // the update that applies it is this task's
+                    if (out.get("error") != null) {
+                        return false; // the run fails with it: nothing after it applies, nothing is kept
+                    }
                 }
             }
             return true;
@@ -946,10 +1000,8 @@ public final class Workers implements AutoCloseable {
         }
         Map<String, Object> vars = spec.captureVariables(instance);
         Map<String, Object> output = new LinkedHashMap<>();
+        // applied as sent: one continuation runs at a time, so nothing else changed them
         output.put("variables", vars);
-        // what this handler started from, kept on the marker for replay; the server applies the
-        // variables as sent (one continuation runs at a time, so nothing else changed them)
-        output.put("resumedWith", spec.captureVariablesOf(exec.variables));
         output.put("replies", pruneReplies(replies, System.currentTimeMillis()));
         output.put("releases", releases(spec, exec, vars));
         return result(task, TaskResult.Status.COMPLETED, output, null);
@@ -1021,7 +1073,10 @@ public final class Workers implements AutoCloseable {
     }
 
     private TaskResult result(Task task, TaskResult.Status status, Map<String, Object> output, String reason) {
-        TaskResult result = new TaskResult(task);
+        // a result of its own: none of the awaited task's fields (its reason, its callback) is the code's
+        TaskResult result = new TaskResult();
+        result.setWorkflowInstanceId(task.getWorkflowInstanceId());
+        result.setTaskId(task.getTaskId());
         result.setStatus(status);
         result.setWorkerId(workerId);
         result.setOutputData(new LinkedHashMap<>(output));

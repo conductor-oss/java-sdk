@@ -36,6 +36,18 @@ public final class Functions {
         R apply(T target, A a);
     }
 
+    public interface Fn2<T, A, B, R> extends Serializable {
+        R apply(T target, A a, B b);
+    }
+
+    public interface Fn3<T, A, B, C, R> extends Serializable {
+        R apply(T target, A a, B b, C c);
+    }
+
+    public interface Fn4<T, A, B, C, D, R> extends Serializable {
+        R apply(T target, A a, B b, C c, D d);
+    }
+
     /** A task method of a stub, by bound reference, such as {@code tasks::labelItem}. */
     public interface TaskOf<A, R> extends Serializable {
         R apply(A a);

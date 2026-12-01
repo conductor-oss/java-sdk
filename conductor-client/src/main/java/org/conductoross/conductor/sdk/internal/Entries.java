@@ -36,13 +36,13 @@ public final class Entries {
         e.put("name", c.name);
         e.put("taskReferenceName", ref);
         e.put("type", type(c.kind));
-        Map<String, Object> input = escape(c.input);
-        input.putAll(c.rawInput);
-        e.put("inputParameters", input);
+        e.put("inputParameters", escape(c.input));
         e.putAll(c.fields);
         // Optional, so that once its retries are exhausted a failure continues to the lane's next
         // continuation, where the code receives it as TaskFailure, instead of failing the
-        // workflow. In native workflows the task keeps its real status (FAILED, TIMED_OUT).
+        // workflow. The server then completes the task with errors (COMPLETED_WITH_ERRORS) and
+        // keeps how it really ended (FAILED, TIMED_OUT) in its output's conductor.failedStatus,
+        // which Execution.TaskView reads back as its status.
         e.putIfAbsent("optional", true);
         e.put("metadata", metadata(lane, site));
         return e;
@@ -73,6 +73,42 @@ public final class Entries {
         return entry;
     }
 
+    /** A retry count as the developer gave it: 0 is no retries. */
+    public static int retryCount(int count) {
+        if (count < 0) {
+            throw new IllegalArgumentException("retries must be 0 or more, not " + count);
+        }
+        return count;
+    }
+
+    /**
+     * A retry count for an AI step (LLM, MCP, agent). The server retries one at least once: it
+     * turns a count below 1 into 3 retries ({@code AIModelTaskMapper}), so such a count is refused
+     * here rather than silently changed there.
+     */
+    public static int aiRetryCount(int count) {
+        if (count < 1) {
+            throw new IllegalArgumentException("retries of an AI call must be 1 or more, not " + count
+                    + ": the server retries a failed AI task at least once and would retry it 3 times instead");
+        }
+        return count;
+    }
+
+    /**
+     * A retry delay in the server's whole seconds, rounded up so that no retry comes sooner than
+     * asked; zero retries at once.
+     */
+    public static long retryDelaySeconds(Duration delay) {
+        if (delay == null || delay.isNegative()) {
+            throw new IllegalArgumentException("the retry delay must be zero or more, not " + delay);
+        }
+        long seconds = delay.toSeconds() + (delay.getNano() == 0 ? 0 : 1);
+        if (seconds > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("the retry delay is too long: " + delay);
+        }
+        return seconds;
+    }
+
     /**
      * An inline task definition with a retry policy, for server steps such as HTTP and LLM calls
      * that have no registered definition: retried like any Conductor task, with exponential
@@ -96,7 +132,7 @@ public final class Entries {
         return Math.max(1, d.toSeconds()) + "s";
     }
 
-    public static String type(Command.Kind kind) {
+    private static String type(Command.Kind kind) {
         return switch (kind) {
             case LLM -> "LLM_CHAT_COMPLETE";
             case MCP_LIST -> "LIST_MCP_TOOLS";

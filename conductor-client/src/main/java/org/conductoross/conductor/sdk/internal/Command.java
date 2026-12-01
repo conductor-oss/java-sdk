@@ -57,15 +57,13 @@ public final class Command {
     public boolean httpBody;
     /** The result is this key of the task output rather than the whole output. */
     public String outputKey;
-    /** Input values that are server expressions, placed without escaping. */
-    public final Map<String, Object> rawInput = new LinkedHashMap<>();
 
     /** For the in-memory engine: the worker method and arguments, when known. */
     public Method method;
     public Object[] args;
-    /** For the in-memory engine: the child workflow method. */
+    /** For the in-memory engine: the child workflow method and its arguments. */
     public Method childMethod;
-    public Object childInput;
+    public Object[] childArgs;
 
     public Command(Kind kind, String name) {
         this.kind = kind;
@@ -75,14 +73,14 @@ public final class Command {
     /**
      * A copy to send: a builder keeps its command as a template and sends a copy per call, so a
      * builder used twice sends what it was given each time, not what an earlier call left behind.
-     * Maps one level down (an HTTP request, headers) are copied too.
+     * Maps are copied at every depth (an HTTP request, its headers); lists and other values are
+     * shared.
      */
     public Command copy() {
         Command c = new Command(kind, name);
         c.explicitRef = explicitRef;
         input.forEach((k, v) -> c.input.put(k, copied(v)));
         fields.forEach((k, v) -> c.fields.put(k, copied(v)));
-        rawInput.forEach((k, v) -> c.rawInput.put(k, copied(v)));
         c.resultType = resultType;
         c.timeoutIsEmpty = timeoutIsEmpty;
         c.emptyIsEmpty = emptyIsEmpty;
@@ -92,7 +90,7 @@ public final class Command {
         c.method = method;
         c.args = args;
         c.childMethod = childMethod;
-        c.childInput = childInput;
+        c.childArgs = childArgs;
         return c;
     }
 

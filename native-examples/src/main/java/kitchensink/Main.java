@@ -121,7 +121,7 @@ public class Main {
         // the same run is off for now: the server does not support idempotency keys yet, so the
         // second start would create another execution that nothing drives to its end.
         WorkflowHandle<KitchenSinkResult> run =
-                conductor.workflow(KitchenSinkWorkflow::kitchenSink).idempotencyKey("kitchensink-" + key).correlationId(key).priority(5).start(input);
+                conductor.newExecution(KitchenSinkWorkflow::kitchenSink).idempotencyKey("kitchensink-" + key).correlationId(key).priority(5).start(input);
         System.out.println("started " + run.workflowId());
 
         // Handlers by method reference: an update with a reply, a query, a signal.

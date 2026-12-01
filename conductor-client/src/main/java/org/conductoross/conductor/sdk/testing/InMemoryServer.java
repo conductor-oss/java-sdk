@@ -27,8 +27,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -80,10 +82,10 @@ final class InMemoryServer implements AutoCloseable {
     /** Requests the server has no route for: what a test would need that is not served. */
     final List<String> unserved = new ArrayList<>();
     /** Fetches of an execution with its tasks ({@code GET /workflow/{id}}): what a replay reads. */
-    final Map<String, AtomicInteger> fetches = new java.util.concurrent.ConcurrentHashMap<>();
+    final Map<String, AtomicInteger> fetches = new ConcurrentHashMap<>();
     /** Faults on the workers whose id starts with the key, and the gate their held requests wait on. */
-    private final Map<String, Fault> faults = new java.util.concurrent.ConcurrentHashMap<>();
-    private final Map<String, CompletableFuture<Void>> gates = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Fault> faults = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<Void>> gates = new ConcurrentHashMap<>();
 
     /** A fault on a worker, as the server sees it. */
     enum Fault {
@@ -93,49 +95,86 @@ final class InMemoryServer implements AutoCloseable {
         HOLD_CONTINUATIONS
     }
 
-    /** Puts a fault on the workers whose id starts with {@code workerIdPrefix}. */
-    void fault(String workerIdPrefix, Fault fault) {
-        gates.computeIfAbsent(workerIdPrefix, k -> new CompletableFuture<>());
-        faults.put(workerIdPrefix, fault);
+    /**
+     * Puts a fault on a host ({@link #url(String)}'s name), or on the workers whose id starts with
+     * {@code key}.
+     */
+    void fault(String key, Fault fault) {
+        gates.computeIfAbsent(key, k -> new CompletableFuture<>());
+        faults.put(key, fault);
         if (fault == Fault.PARTITION) {
             call(() -> {
-                // its polls open now are cut off with it: nothing more is handed to it
-                for (Iterator<Waiter> it = waiters.iterator(); it.hasNext(); ) {
-                    Waiter w = it.next();
-                    if (w.workerId != null && w.workerId.startsWith(workerIdPrefix)) {
-                        w.result.complete(List.of());
-                        it.remove();
-                    }
-                }
+                dropWaitersOf(key); // its polls open now are cut off with it: nothing more is handed to it
                 return null;
             });
         }
     }
 
-    /** Ends a worker's fault: what it sent meanwhile goes through now, late. */
-    void heal(String workerIdPrefix) {
-        faults.remove(workerIdPrefix);
-        CompletableFuture<Void> gate = gates.remove(workerIdPrefix);
+    private void dropWaitersOf(String key) {
+        for (Iterator<Waiter> it = waiters.iterator(); it.hasNext(); ) {
+            Waiter w = it.next();
+            if (key.equals(w.host) || (w.workerId != null && w.workerId.startsWith(key))) {
+                w.result.complete(List.of());
+                it.remove();
+            }
+        }
+    }
+
+    /** Hosts that died: what they send is refused, and nothing is handed to them again. */
+    private final Set<String> dead = ConcurrentHashMap.newKeySet();
+
+    /**
+     * A host dies: its requests fail from now on, and what it had taken and not answered is offered
+     * again at once, as when its leases time out (a dead host never answers, so nothing is lost by
+     * not waiting them out).
+     */
+    void kill(String host) {
+        dead.add(host);
+        CompletableFuture<Void> gate = gates.remove(host);
+        if (gate != null) {
+            gate.complete(null);
+        }
+        faults.remove(host);
+        call(() -> {
+            dropWaitersOf(host);
+            long now = now();
+            for (LinkedHashMap<String, Msg> q : queues.values()) {
+                for (Msg m : q.values()) {
+                    if (host.equals(m.holder) && m.handedOut) {
+                        m.visibleAt = now;
+                        m.handedOut = false;
+                        m.holder = null;
+                    }
+                }
+            }
+            return null;
+        });
+    }
+
+    /** Ends a fault (see {@link #fault}): what was sent meanwhile goes through now, late. */
+    void heal(String key) {
+        faults.remove(key);
+        CompletableFuture<Void> gate = gates.remove(key);
         if (gate != null) {
             gate.complete(null);
         }
     }
 
-    private String faulted(String workerId) {
-        if (workerId == null) {
-            return null;
-        }
-        for (String prefix : faults.keySet()) {
-            if (workerId.startsWith(prefix)) {
-                return prefix;
+    private String faulted(String host, String workerId) {
+        for (String key : faults.keySet()) {
+            if (key.equals(host) || (workerId != null && workerId.startsWith(key))) {
+                return key;
             }
         }
         return null;
     }
 
-    /** Holds a request of a faulted worker until it is healed. */
-    private void holdIfFaulted(String workerId, boolean continuation) {
-        String prefix = faulted(workerId);
+    /**
+     * Holds a request of a faulted host or worker until it is healed; a host killed meanwhile never
+     * gets it through.
+     */
+    private void holdIfFaulted(String host, String workerId, boolean continuation) {
+        String prefix = faulted(host, workerId);
         Fault fault = prefix == null ? null : faults.get(prefix);
         if (fault == Fault.PARTITION || (fault == Fault.HOLD_CONTINUATIONS && continuation)) {
             CompletableFuture<Void> gate = gates.get(prefix);
@@ -143,6 +182,14 @@ final class InMemoryServer implements AutoCloseable {
                 gate.join();
             }
         }
+        if (host != null && dead.contains(host)) {
+            throw new ServerEngine.HttpError(503, "host " + host + " is down");
+        }
+    }
+
+    private boolean partitioned(String host, String workerId) {
+        String key = faulted(host, workerId);
+        return key != null && faults.get(key) == Fault.PARTITION;
     }
 
     private record Timer(long due, long seq, Runnable task) {}
@@ -151,6 +198,8 @@ final class InMemoryServer implements AutoCloseable {
         long visibleAt;
         final long seq;
         boolean handedOut;
+        /** The host, or else the worker, it was handed out to. */
+        String holder;
 
         Msg(long visibleAt, long seq) {
             this.visibleAt = visibleAt;
@@ -162,14 +211,16 @@ final class InMemoryServer implements AutoCloseable {
         final String queue;
         final String type;
         final String workerId;
+        final String host;
         final int count;
         final long deadline;
         final CompletableFuture<List<Map<String, Object>>> result = new CompletableFuture<>();
 
-        Waiter(String queue, String type, String workerId, int count, long deadline) {
+        Waiter(String queue, String type, String workerId, String host, int count, long deadline) {
             this.queue = queue;
             this.type = type;
             this.workerId = workerId;
+            this.host = host;
             this.count = count;
             this.deadline = deadline;
         }
@@ -200,9 +251,8 @@ final class InMemoryServer implements AutoCloseable {
             server.setExecutor(requests);
             server.start();
             http = server;
-            ticking.set(null);
             stopped = false;
-            resume();
+            loop.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
         } catch (IOException e) {
             throw new IllegalStateException("cannot start the in-memory server", e);
         }
@@ -217,7 +267,6 @@ final class InMemoryServer implements AutoCloseable {
             return;
         }
         stopped = true;
-        pause();
         http.stop(0);
         loop.shutdownNow();
         requests.shutdownNow();
@@ -236,33 +285,20 @@ final class InMemoryServer implements AutoCloseable {
         return stopped;
     }
 
-    private final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>> ticking =
-            new java.util.concurrent.atomic.AtomicReference<>();
-
-    /** Stops the clock's ticks while nothing is hosted against this server; requests are still served. */
-    void pause() {
-        java.util.concurrent.ScheduledFuture<?> t = ticking.getAndSet(null);
-        if (t != null) {
-            t.cancel(false);
-        }
-    }
-
-    void resume() {
-        if (ticking.get() == null) {
-            java.util.concurrent.ScheduledFuture<?> t =
-                    loop.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
-            if (!ticking.compareAndSet(null, t)) {
-                t.cancel(false);
-            }
-        }
-    }
-
     static InMemoryServer start(DurableTestEnvironment env) {
         try {
             return new InMemoryServer(env);
         } catch (IOException e) {
             throw new IllegalStateException("cannot start the in-memory server", e);
         }
+    }
+
+    /**
+     * The API base URL for a host named {@code host}: its requests say which host sent them, so a
+     * host can be cut off or killed apart from the others in this process.
+     */
+    String url(String host) {
+        return "http://127.0.0.1:" + http.getAddress().getPort() + "/h/" + host + "/api";
     }
 
     /** The API base URL, for {@code ConductorClient.builder().basePath(...)}. */
@@ -283,8 +319,21 @@ final class InMemoryServer implements AutoCloseable {
         pinTimeoutMillis = timeout.toMillis();
     }
 
-    /** Runs on the engine thread and waits for it. */
+    /**
+     * Runs on the engine thread and waits for it. With the server's threads stopped, nothing else
+     * touches its state, and the work runs on the calling thread: reading what a stopped server
+     * holds does not start it again.
+     */
     <T> T call(Callable<T> work) {
+        if (stopped) {
+            try {
+                return work.call();
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
         try {
             return loop.submit(() -> {
                 T value = work.call();
@@ -406,7 +455,10 @@ final class InMemoryServer implements AutoCloseable {
         return last != null && last > now() - ACTIVE_WORKER_MILLIS;
     }
 
-    private List<Map<String, Object>> pollNow(String queue, String type, String workerId, int count) {
+    private List<Map<String, Object>> pollNow(String queue, String type, String workerId, String host, int count) {
+        if (host != null && dead.contains(host)) {
+            return List.of(); // killed after its poll arrived: nothing is handed to it
+        }
         lastPollReal.put(queue, System.currentTimeMillis());
         int domainEnd = queue.indexOf(':');
         polled(type, domainEnd < 0 ? null : queue.substring(0, domainEnd));
@@ -420,6 +472,19 @@ final class InMemoryServer implements AutoCloseable {
                 Map<String, Object> task = engine.lease(queue, id, type, workerId);
                 if (task != null) {
                     tasks.add(task);
+                    LinkedHashMap<String, Msg> q = queues.get(queue);
+                    Msg m = q == null ? null : q.get(id);
+                    if (m != null) {
+                        m.holder = host != null ? host : workerId;
+                    }
+                    if (domainEnd >= 0) {
+                        // taken from a pinned queue: the copy waiting on the shared queue is the same lease
+                        LinkedHashMap<String, Msg> shared = queues.get(queue.substring(domainEnd + 1));
+                        Msg copy = shared == null ? null : shared.get(id);
+                        if (copy != null) {
+                            copy.holder = host != null ? host : workerId;
+                        }
+                    }
                 }
             }
         }
@@ -435,7 +500,7 @@ final class InMemoryServer implements AutoCloseable {
                 continue;
             }
             if (hasVisible(w.queue)) {
-                List<Map<String, Object>> tasks = pollNow(w.queue, w.type, w.workerId, w.count);
+                List<Map<String, Object>> tasks = pollNow(w.queue, w.type, w.workerId, w.host, w.count);
                 if (!tasks.isEmpty()) {
                     w.result.complete(tasks);
                     it.remove();
@@ -489,7 +554,8 @@ final class InMemoryServer implements AutoCloseable {
         }
         for (LinkedHashMap<String, Msg> q : queues.values()) {
             for (Msg m : q.values()) {
-                if (!m.handedOut && m.visibleAt > now) {
+                // a delayed message, or a lease held by a host that is down or cut off: it runs out
+                if ((!m.handedOut || unanswerable(m.holder)) && m.visibleAt > now) {
                     next = Math.min(next, m.visibleAt);
                 }
             }
@@ -517,7 +583,7 @@ final class InMemoryServer implements AutoCloseable {
         for (Map.Entry<String, LinkedHashMap<String, Msg>> q : queues.entrySet()) {
             boolean polled = pollerActive(q.getKey(), real);
             for (Msg m : q.getValue().values()) {
-                if (m.handedOut && m.visibleAt > now) {
+                if (m.handedOut && m.visibleAt > now && !unanswerable(m.holder)) {
                     return false; // handed out and not answered yet
                 }
                 if (m.visibleAt <= now && polled) {
@@ -526,6 +592,18 @@ final class InMemoryServer implements AutoCloseable {
             }
         }
         return true;
+    }
+
+    /** Whether what was handed out to this host or worker can be answered now: it is not dead or cut off. */
+    private boolean unanswerable(String holder) {
+        if (holder == null) {
+            return false;
+        }
+        if (dead.contains(holder)) {
+            return true;
+        }
+        String key = faulted(holder, holder);
+        return key != null && faults.get(key) == Fault.PARTITION;
     }
 
     private boolean pollerActive(String queue, long real) {
@@ -640,13 +718,23 @@ final class InMemoryServer implements AutoCloseable {
     private Reply route(HttpExchange exchange) throws IOException {
         String method = exchange.getRequestMethod();
         URI uri = exchange.getRequestURI();
-        String path = uri.getPath().startsWith("/api") ? uri.getPath().substring(4) : uri.getPath();
+        String full = uri.getPath();
+        String host = null;
+        if (full.startsWith("/h/")) {
+            int end = full.indexOf('/', 3);
+            host = full.substring(3, end);
+            full = full.substring(end);
+            if (dead.contains(host)) {
+                throw new ServerEngine.HttpError(503, "host " + host + " is down");
+            }
+        }
+        String path = full.startsWith("/api") ? full.substring(4) : full;
         Map<String, String> query = query(uri.getRawQuery());
         byte[] raw = exchange.getRequestBody().readAllBytes();
         Object body = raw.length == 0 ? null : readBody(raw);
         String[] p = path.replaceAll("^/+", "").split("/");
 
-        if (path.equals("/metadata/workflow") && (method.equals("PUT") || method.equals("POST"))) {
+        if (path.equals("/metadata/workflow") && method.equals("PUT")) {
             call(() -> {
                 engine.putWorkflowDefs(body);
                 return null;
@@ -663,8 +751,11 @@ final class InMemoryServer implements AutoCloseable {
         if (path.equals("/metadata/taskdefs") && method.equals("GET")) {
             return Reply.json(call(() -> new ArrayList<>(engine.taskDefs.values())));
         }
-        if (path.startsWith("/scheduler/")) {
-            return method.equals("GET") ? Reply.json(List.of()) : Reply.json(Map.of());
+        if (path.equals("/schema")) {
+            return method.equals("GET") ? Reply.json(List.of()) : Reply.json(Map.of()); // accepted, not kept
+        }
+        if (path.equals("/scheduler/schedules") && method.equals("POST")) {
+            return Reply.json(Map.of()); // @Schedule: accepted, never run
         }
         if (path.equals("/workflow") && method.equals("POST")) {
             return Reply.text(call(() -> engine.start((Map<String, Object>) body)));
@@ -676,6 +767,14 @@ final class InMemoryServer implements AutoCloseable {
             }
             return Reply.json(call(() -> engine.workflowJson(p[1], tasks)));
         }
+        if (p.length == 2 && p[0].equals("workflow") && method.equals("DELETE")) {
+            String reason = query.getOrDefault("reason", "terminated");
+            call(() -> {
+                engine.terminate(p[1], reason);
+                return null;
+            });
+            return Reply.empty();
+        }
         if (p.length == 3 && p[0].equals("workflow") && p[2].equals("messages") && method.equals("POST")) {
             call(() -> {
                 engine.message(p[1], (Map<String, Object>) body);
@@ -684,21 +783,15 @@ final class InMemoryServer implements AutoCloseable {
             return Reply.text("ok");
         }
         if (p.length == 4 && p[0].equals("tasks") && p[1].equals("poll") && p[2].equals("batch") && method.equals("GET")) {
-            if (faults.get(String.valueOf(faulted(query.get("workerid")))) == Fault.PARTITION) {
+            if (partitioned(host, query.get("workerid"))) {
                 sleepQuietly(Math.min(100, query.get("timeout") == null ? 100 : Long.parseLong(query.get("timeout"))));
                 return Reply.json(List.of()); // cut off: it reaches nothing
             }
-            return Reply.json(poll(p[3], query));
-        }
-        if (p.length == 3 && p[0].equals("tasks") && p[1].equals("poll") && method.equals("GET")) {
-            Map<String, String> one = new HashMap<>(query);
-            one.put("count", "1");
-            List<Map<String, Object>> tasks = poll(p[2], one);
-            return tasks.isEmpty() ? Reply.empty() : Reply.json(tasks.get(0));
+            return Reply.json(poll(p[3], query, host));
         }
         if (path.equals("/tasks") && method.equals("POST")) {
             Map<String, Object> result = (Map<String, Object>) body;
-            holdIfFaulted((String) result.get("workerId"),
+            holdIfFaulted(host, (String) result.get("workerId"),
                     result.get("outputData") instanceof Map<?, ?> out && out.containsKey("protocol"));
             call(() -> {
                 engine.update(result);
@@ -707,8 +800,11 @@ final class InMemoryServer implements AutoCloseable {
             return Reply.text(String.valueOf(result.get("taskId")));
         }
         if (path.equals("/tasks/update-v2") && method.equals("POST")) {
+            Map<String, Object> result = (Map<String, Object>) body;
+            holdIfFaulted(host, (String) result.get("workerId"),
+                    result.get("outputData") instanceof Map<?, ?> out && out.containsKey("protocol"));
             call(() -> {
-                engine.update((Map<String, Object>) body);
+                engine.update(result);
                 return null;
             });
             return Reply.empty(); // hands back no next task: the worker's own poll takes it
@@ -721,8 +817,8 @@ final class InMemoryServer implements AutoCloseable {
             });
             return Reply.text("ok");
         }
-        if (p.length == 3 && p[0].equals("tasks") && (p[2].equals("log") || p[2].equals("ack"))) {
-            return Reply.text("true");
+        if (p.length == 3 && p[0].equals("tasks") && p[2].equals("log") && method.equals("POST")) {
+            return Reply.text("true"); // Workers logs a lane's error on its task
         }
         String what = method + " " + path;
         call(() -> unserved.add(what));
@@ -746,18 +842,21 @@ final class InMemoryServer implements AutoCloseable {
     }
 
     /** A batch poll: what is visible now, else a long poll for up to its timeout. */
-    private List<Map<String, Object>> poll(String type, Map<String, String> query) {
+    private List<Map<String, Object>> poll(String type, Map<String, String> query, String host) {
         String domain = query.get("domain");
         String queue = domain == null || domain.isBlank() ? type : domain + ":" + type;
         String workerId = query.get("workerid");
         int count = query.get("count") == null ? 1 : Integer.parseInt(query.get("count"));
         long timeout = query.get("timeout") == null ? 100 : Long.parseLong(query.get("timeout"));
         CompletableFuture<List<Map<String, Object>>> result = call(() -> {
-            List<Map<String, Object>> tasks = pollNow(queue, type, workerId, count);
+            List<Map<String, Object>> tasks = pollNow(queue, type, workerId, host, count);
             if (!tasks.isEmpty() || timeout <= 0) {
                 return CompletableFuture.completedFuture(tasks);
             }
-            Waiter w = new Waiter(queue, type, workerId, count, System.currentTimeMillis() + timeout);
+            if (host != null && dead.contains(host)) {
+                return CompletableFuture.completedFuture(List.<Map<String, Object>>of());
+            }
+            Waiter w = new Waiter(queue, type, workerId, host, count, System.currentTimeMillis() + timeout);
             waiters.add(w);
             return w.result;
         });

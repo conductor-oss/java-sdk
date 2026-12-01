@@ -20,8 +20,11 @@ import java.lang.annotation.Target;
 
 /**
  * Runs a {@link Workflow} method on a schedule. Registered with the Conductor scheduler when the
- * host starts, and updated in place on every start, so the annotation is the source of truth.
- * Repeat it for several schedules.
+ * host starts, and updated in place on every start: a changed cron, zone or input takes effect.
+ * Repeat it for several schedules. A schedule is never deleted by the host: one removed from the
+ * code keeps running until it is deleted on the server. Give each a {@link #name()} when there are
+ * several, since unnamed ones are named by their position ({@code <workflow>_schedule}, {@code
+ * <workflow>_schedule_2}).
  *
  * <pre>{@code
  * @Schedule(cron = "0 0 9 * * MON-FRI", zone = "America/New_York", input = "{\"region\": \"us\"}")

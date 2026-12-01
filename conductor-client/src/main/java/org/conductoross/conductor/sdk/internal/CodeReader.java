@@ -472,9 +472,11 @@ public final class CodeReader {
      * Where a workflow method, or a lambda or helper it calls, reads a random source or the clock
      * directly ({@code Math.random()}, {@code Instant.now()}, {@code UUID.randomUUID()} and the
      * like). Plain Java runs again on every replay, so such a call can give another value there
-     * and take the code down another path than the execution recorded. The lambda given to
-     * {@code once(..)} is not read (its value is recorded), nor are task methods and handlers,
-     * which are not replayed; helpers outside the workflow class's package are not followed.
+     * and take the code down another path than the execution recorded. Lambdas the code runs again
+     * are read, also a {@code fanOut} body and an {@code awaitCondition} condition; the lambda given
+     * to {@code once(..)} is not (its value is recorded), nor are task methods and handlers, which
+     * are not replayed; helpers outside the workflow class's package and its subpackages are not
+     * followed.
      *
      * @throws IllegalStateException when the compiled code cannot be read
      */
@@ -707,7 +709,10 @@ public final class CodeReader {
         private final Set<String> active;
         private final Frame<SourceValue>[] frames;
         private final AbstractInsnNode[] insns;
-        /** Lambdas handed to the SDK: read as that call's body, or not at all (a once supplier). */
+        /**
+         * Lambdas handed to the SDK: read as that call's body, read for their sleeps and raw sources
+         * only (a fanOut body, an awaited condition), or not at all (a once supplier).
+         */
         private final Set<AbstractInsnNode> consumed = Collections.newSetFromMap(new IdentityHashMap<>());
         private final List<Step> steps = new ArrayList<>();
         private final List<List<Step>> branches = new ArrayList<>();
@@ -1783,7 +1788,11 @@ public final class CodeReader {
             return constants;
         }
 
-        /** javac's table from an enum's ordinal to a case number, read from where it is filled in. */
+        /**
+         * javac's table from an enum's ordinal to a case number, read from where it is filled in.
+         * One class holds the tables of every enum its top-level class switches on, all filled in
+         * by the same static initializer: only the stores into this table count.
+         */
         private Map<Integer, String> switchMap(FieldInsnNode map) {
             Map<Integer, String> names = new HashMap<>();
             ClassNode holder = classNode(map.owner);
@@ -1794,12 +1803,15 @@ public final class CodeReader {
             AbstractInsnNode[] code = init.instructions.toArray();
             for (int i = 0; i < code.length; i++) {
                 if (code[i].getOpcode() == Opcodes.IASTORE) {
-                    // ..., GETSTATIC constant, INVOKEVIRTUAL ordinal, <value>, IASTORE
+                    // GETSTATIC table, GETSTATIC constant, INVOKEVIRTUAL ordinal, <value>, IASTORE
                     int v = prevReal(code, i);
                     int o = prevReal(code, v);
                     int c = prevReal(code, o);
+                    int t = prevReal(code, c);
                     Integer k = v < 0 ? null : intValue(code[v]);
-                    if (k != null && c >= 0 && code[c] instanceof FieldInsnNode f && f.getOpcode() == Opcodes.GETSTATIC) {
+                    if (k != null && c >= 0 && code[c] instanceof FieldInsnNode f && f.getOpcode() == Opcodes.GETSTATIC
+                            && t >= 0 && code[t] instanceof FieldInsnNode table && table.name.equals(map.name)
+                            && table.owner.equals(map.owner)) {
                         names.put(k, f.name);
                     }
                 }
@@ -1933,7 +1945,10 @@ public final class CodeReader {
                 }
                 case "sleep" -> call(named(Command.Kind.WAIT, "sleep"));
                 case "sleepUntil" -> call(named(Command.Kind.WAIT, "sleep_until"));
-                case "awaitCondition" -> call(named(Command.Kind.WAIT, "condition"));
+                case "awaitCondition" -> {
+                    bodyOf(i, argc, 0); // the condition runs again on every replay: only its sleeps and raw sources count
+                    call(named(Command.Kind.WAIT, "condition"));
+                }
                 case "external" -> call(step(Command.Kind.WAIT, text(i, argc, 0, "external")));
                 case "human" -> call(withDefinition(step(Command.Kind.HUMAN, text(i, argc, 0, "human")), 0));
                 case "llm" -> call(withDefinition(step(Command.Kind.LLM, text(i, argc, 0, "llm")), 3));
@@ -1977,6 +1992,10 @@ public final class CodeReader {
                     int version = 1;
                     if (m.desc.startsWith("(Ljava/lang/String;")) {
                         name = text(i, argc, 0, "workflow");
+                        String given = constant(i, argc, 1); // startWorkflow(name, version, input)
+                        if (given != null && given.matches("\\d+")) {
+                            version = Integer.parseInt(given);
+                        }
                     } else {
                         Method target = target(i, argc, 0);
                         if (target == null) {
@@ -2001,7 +2020,11 @@ public final class CodeReader {
                     branches.add(body);
                 }
                 case "join" -> joinPoint();
-                case "fanOut" -> add(new FanOut(m.desc.startsWith("(Ljava/lang/String;") ? text(i, argc, 0, "fanout") : "fanout", site()));
+                case "fanOut" -> {
+                    // the body runs again in every lane on every replay; its steps are drawn only at run time
+                    bodyOf(i, argc, argc - 1);
+                    add(new FanOut(m.desc.startsWith("(Ljava/lang/String;") ? text(i, argc, 0, "fanout") : "fanout", site()));
+                }
                 case "forEach" -> {
                     boolean named = m.desc.startsWith("(Ljava/lang/String;");
                     Method target = target(i, argc, argc - 1);
@@ -2141,27 +2164,95 @@ public final class CodeReader {
             return source(i, argc, arg) instanceof LdcInsnNode ldc && ldc.cst instanceof String s ? s : null;
         }
 
-        /** A compile-time value in its string form: text, a number, a boolean or an enum constant. */
+        /**
+         * A value known when the code is compiled, in the string form the running code keys it by
+         * ({@code String.valueOf}): text, a number, a character, a boolean, or an enum constant by
+         * its name. A static field that is not a constant is read from its class's initializer,
+         * when it is set there to such a value. Null otherwise.
+         */
         private String constant(int i, int argc, int arg) {
             AbstractInsnNode source = source(i, argc, arg);
-            if (source instanceof LdcInsnNode ldc) {
-                return String.valueOf(ldc.cst);
-            }
-            if (source instanceof IntInsnNode n) {
-                return String.valueOf(n.operand);
-            }
-            if (source instanceof InsnNode n && n.getOpcode() >= Opcodes.ICONST_M1 && n.getOpcode() <= Opcodes.ICONST_5) {
-                return String.valueOf(n.getOpcode() - Opcodes.ICONST_0);
+            if (source instanceof MethodInsnNode m && isValueOf(m)) {
+                return valueOf(m, constant(indexOf(m), 1, 0)); // boxed, or an enum's valueOf("NAME")
             }
             if (source instanceof FieldInsnNode f && f.getOpcode() == Opcodes.GETSTATIC) {
-                return f.name;
+                return staticValue(f, 0);
             }
-            if (source instanceof MethodInsnNode m && m.name.equals("valueOf") && m.getOpcode() == Opcodes.INVOKESTATIC) {
-                String boxed = constant(indexOf(m), Type.getArgumentTypes(m.desc).length, 0);
-                if ("java/lang/Boolean".equals(m.owner) && boxed != null) {
-                    return String.valueOf(!"0".equals(boxed));
+            return literal(source);
+        }
+
+        /** A static {@code valueOf} of one argument: boxing, or an enum constant by name. */
+        private boolean isValueOf(MethodInsnNode m) {
+            return m.getOpcode() == Opcodes.INVOKESTATIC && m.name.equals("valueOf") && Type.getArgumentTypes(m.desc).length == 1;
+        }
+
+        /** What {@code valueOf} makes of {@code value}, as text: a char or a boolean as itself. */
+        private String valueOf(MethodInsnNode m, String value) {
+            int sort = Type.getArgumentTypes(m.desc)[0].getSort();
+            if (value == null || ((sort == Type.CHAR || sort == Type.BOOLEAN) && !value.matches("-?\\d+"))) {
+                return null;
+            }
+            return switch (sort) {
+                case Type.CHAR -> String.valueOf((char) Integer.parseInt(value));
+                case Type.BOOLEAN -> String.valueOf(!"0".equals(value));
+                default -> value;
+            };
+        }
+
+        /** The value of an instruction that pushes a literal, as text; else null. */
+        private String literal(AbstractInsnNode insn) {
+            if (insn instanceof LdcInsnNode ldc && (ldc.cst instanceof String || ldc.cst instanceof Number)) {
+                return String.valueOf(ldc.cst);
+            }
+            if (insn instanceof IntInsnNode n && n.getOpcode() != Opcodes.NEWARRAY) {
+                return String.valueOf(n.operand);
+            }
+            int op = insn == null ? -1 : insn.getOpcode();
+            if (op >= Opcodes.ICONST_M1 && op <= Opcodes.ICONST_5) {
+                return String.valueOf(op - Opcodes.ICONST_0);
+            }
+            if (op == Opcodes.LCONST_0 || op == Opcodes.LCONST_1) {
+                return String.valueOf((long) (op - Opcodes.LCONST_0));
+            }
+            if (op >= Opcodes.FCONST_0 && op <= Opcodes.FCONST_2) {
+                return String.valueOf((float) (op - Opcodes.FCONST_0));
+            }
+            if (op == Opcodes.DCONST_0 || op == Opcodes.DCONST_1) {
+                return String.valueOf((double) (op - Opcodes.DCONST_0));
+            }
+            return null;
+        }
+
+        /**
+         * A static field's value as text: an enum constant's name, or the literal its class's
+         * static initializer sets it to ({@code static final Integer LIMIT = 100}); else null.
+         */
+        private String staticValue(FieldInsnNode f, int depth) {
+            ClassNode owner = depth > 8 ? null : classNode(f.owner);
+            if (owner == null) {
+                return null;
+            }
+            for (FieldNode field : owner.fields) {
+                if (field.name.equals(f.name) && (field.access & Opcodes.ACC_ENUM) != 0) {
+                    return f.name;
                 }
-                return boxed;
+            }
+            MethodNode init = find(owner, "<clinit>", "()V");
+            AbstractInsnNode[] code = init == null ? new AbstractInsnNode[0] : init.instructions.toArray();
+            for (int i = 0; i < code.length; i++) {
+                if (code[i] instanceof FieldInsnNode put && put.getOpcode() == Opcodes.PUTSTATIC && put.owner.equals(f.owner)
+                        && put.name.equals(f.name)) {
+                    int v = prevReal(code, i);
+                    AbstractInsnNode value = v < 0 ? null : code[v];
+                    if (value instanceof MethodInsnNode m && isValueOf(m)) {
+                        int a = prevReal(code, v);
+                        return a < 0 ? null : valueOf(m, literal(code[a]));
+                    }
+                    if (value instanceof FieldInsnNode other && other.getOpcode() == Opcodes.GETSTATIC) {
+                        return staticValue(other, depth + 1); // another constant, such as an enum's
+                    }
+                    return literal(value);
+                }
             }
             return null;
         }

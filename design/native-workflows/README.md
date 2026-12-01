@@ -198,11 +198,11 @@ referenced unambiguously, and the compiler says so. Do not overload them.
 |---|---|---|
 | failure workflow | `@Workflow(failureWorkflow = "name", failureWorkflowVersion = n)` | started when the execution fails or times out, with `workflowId`, `reason` and `failureStatus` in its input; the failed execution's output gets `conductor.failure_workflow` |
 | schedule | `@Schedule(cron = "0 0 9 * * MON-FRI", zone = "UTC", input = "{}")` on the `@Workflow` method, repeatable | registered with the Conductor scheduler (`POST /api/scheduler/schedules`) when the workers start; needs `conductor.scheduler.enabled=true`. Registration overwrites the schedule, including `paused`, so a schedule paused in the UI is resumed by the next worker start unless the annotation says `paused = true` |
-| priority | `conductor.workflow(X::run).priority(5).start(input)` | the execution's priority (0 to 99), used to order its tasks in the queues |
+| priority | `conductor.newExecution(X::run).priority(5).start(input)` | the execution's priority (0 to 99), used to order its tasks in the queues |
 | continuation timeout | `conductor.workflows(X.class).continuationTimeout(Duration.ofSeconds(30))`, or `conductor.workflow.<name>.continuationTimeout` / `conductor.workflow.all.continuationTimeout` (seconds, or ISO-8601 such as `PT2M`) | the continuation lease (`metadata.native.continuationTimeoutSeconds`): how long a continuation handed to a worker may go unanswered before the server hands it to another worker; 30 s by default, an hour in dev mode; must exceed the longest replay |
 | code kept in memory | `conductor.workflows(X.class).parkTimeout(Duration.ofHours(1))`, or `conductor.workflow.<name>.parkTimeout` / `conductor.workflow.all.parkTimeout` (seconds, or ISO-8601); `conductor.workflow.<name>.maxParked` (1000). On by default; `parkTimeout=0`, or dev mode, replays every continuation | the execution is pinned to the host that holds it: `nativeState.pinnedTo` and `stamp` from the completion's `pin`; its next continuation is offered to that host's own queue first, and to any host after `conductor.app.nativeWorkflow.pinTimeout` (5 s). See "Code kept in memory" under "How an execution runs" |
 | strict determinism | `conductor.workflow.<name>.strictDeterminism=true`, else `conductor.workflow.all.strictDeterminism`; off by default | none: the host refuses to start when the workflow's code reads a random source or the clock directly (rule 1 under "Rules for workflow code"), instead of warning |
-| hosting | `@Workflow(threadCount = 20, pollingInterval = 100, pollTimeout = 500)`, overridden by `conductor.workflow.<name>.threadCount` (and `pollingInterval`, `pollTimeout`), else `conductor.workflow.all.*`; `conductor.workflow.<name>.paused=true` stops polling | none: each hosted workflow is a `TaskRunner` worker of its code type, as a `@WorkerTask` is of its task type: at most `threadCount` continuations at once (virtual threads), long polls of `pollTimeout` ms, `pollingInterval` ms between empty polls, completed with update-v2, which hands back the next continuation. Properties are system properties, or the Spring environment. A hosted `@WorkerTask` reads `conductor.worker.<task>.*`, else `conductor.worker.all.*`, else its annotation (`threadCount` 1 by default), as `AnnotatedWorkerExecutor` and Spring do |
+| hosting | `@Workflow(threadCount = 20, pollingInterval = 100, pollTimeout = 500)`, overridden by `conductor.workflow.<name>.threadCount` (and `pollingInterval`, `pollTimeout`), else `conductor.workflow.all.*`; `conductor.workflow.<name>.paused=true` stops polling | none: each hosted workflow is a `TaskRunner` worker of its code type, as a `@WorkerTask` is of its task type: at most `threadCount` continuations at once (virtual threads), long polls of `pollTimeout` ms, `pollingInterval` ms between empty polls, each completed with a plain task update (the next continuation comes from the poll, always outstanding). Properties are system properties, or the Spring environment. A hosted `@WorkerTask` reads `conductor.worker.<task>.*`, else `conductor.worker.all.*`, else its annotation (`threadCount` 1 by default), as `AnnotatedWorkerExecutor` and Spring do |
 
 ## The developer's day
 
@@ -218,7 +218,9 @@ cd order-service && ./mvnw -q compile exec:java
   builder, `ConductorClient.fromEnvironment()` (reads `CONDUCTOR_SERVER_URL` and
   `CONDUCTOR_AUTH_KEY`/`CONDUCTOR_AUTH_SECRET`, falling back to the local server), an Orkes
   `ApiClient` with keys, or the Spring bean. `conductor.workflows(...).tasks(...).start()` starts the workers,
-  `conductor.start(Cls::method, input)` starts an execution and returns its `WorkflowHandle`: the
+  `conductor.start(Cls::method, input)` starts an execution and returns its `WorkflowHandle`
+  (a workflow method takes no parameter to four: `start(Cls::method)`, `start(Cls::method, a, b)`,
+  and the same for `execute`, `attach`, `newExecution`, `child` and `startWorkflow`): the
   id, the UI link, signals, updates and queries, and the result, either blocking with
   `result(timeout)` or as a `CompletableFuture` with `resultAsync()`, which completes with the
   return value or with a `WorkflowFailedException`. One thread per `Conductor` checks every pending
@@ -285,6 +287,7 @@ cd order-service && ./mvnw -q compile exec:java
   - **Differences from tier 1:**
     - signals and updates go to the running execution;
     - `ranTasks()` lists the server's tasks: forks first, loop passes as `ref__n`, and a `throw` task where the code threw; `now`, `random` and `once` are not tasks there.
+  - **Chaos in a unit test:** `.hosts(3)` runs the workflows on three hosts. `env.host(i)` kills one, starts it again, cuts it off or heals it, and `env.chaos(seed)` does that at random while executions run. Example 18 shows it.
   - **Failover:** `ParkedFailoverTest` uses it to check that:
     - an execution held in memory is handed over within the 5 s pin timeout when its worker goes quiet;
     - a zombie worker's late completion is refused, and a returning worker replays rather than continuing its stale copy.
@@ -293,7 +296,8 @@ cd order-service && ./mvnw -q compile exec:java
   - a plain `if` or `switch` is code, not a step.
 - **The definition, with no server:** `Conductor.definitions(Fulfilment.class)` returns the JSON that would be registered. `DiscoveryTest` checks the task names, the fork branches, the switch cases, `inputParameters` and the handler inventory.
 - **Replay tests:** `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code against an execution exported with `conductor workflow export <id>`, and reports divergence.
-- **Under faults, on a real server:** `native-examples/workflow-chaos.sh` runs every branches and conformance case on several worker processes while workers are killed, paused and cut off. Each must end exactly as without faults: same result, same drawing, a replay that matches.
+- **Under faults, on a real server:** `native-examples/workflow-chaos.sh` runs every branches and conformance case on several worker processes while workers are killed, paused and cut off. Each must end exactly as without faults: same result, same drawing, a replay that matches. Any workflow can be added as a `durability.ChaosSuite` named in `CHAOS_SUITES`, as example 18's `TripBookingChaos` is.
+- **Examples:** 16 (local workers), 17 (remote workers mocked with Mockito) and 18 (chaos) in `native-examples` show each kind of test.
 - **Task classes:** they're plain classes; test them with nothing.
 
 ### Deploying

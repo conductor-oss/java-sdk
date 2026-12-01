@@ -66,6 +66,15 @@ public final class WorkflowHandle<R> {
         return workflowId;
     }
 
+    /** The status in one request, not retried: null when it cannot be read now. */
+    private WorkflowStatus statusNow() {
+        try {
+            return workflows.getWorkflow(workflowId, false).getStatus();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     /** The execution's status now. */
     public WorkflowStatus status() {
         return execution(false).getStatus();
@@ -83,7 +92,7 @@ public final class WorkflowHandle<R> {
             return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             result.cancel(false);
-            throw new WorkflowTimeoutException(workflowId, status(), timeout);
+            throw new WorkflowTimeoutException(workflowId, statusNow(), timeout);
         } catch (ExecutionException e) {
             throw e.getCause() instanceof RuntimeException cause ? cause : new IllegalStateException(e.getCause());
         } catch (InterruptedException e) {
@@ -140,12 +149,46 @@ public final class WorkflowHandle<R> {
         send("signal", name(handler, Signal.class), null);
     }
 
+    /**
+     * Ends the execution now, as TERMINATED with {@code reason}: nothing more of it runs, and a
+     * result waited for throws {@link WorkflowFailedException}.
+     */
+    public void terminate(String reason) {
+        Http.retrying(() -> {
+            workflows.terminateWorkflow(workflowId, reason);
+            return null;
+        });
+    }
+
     /** Sends an update and waits for the handler's return value. */
-    @SuppressWarnings("unchecked")
     public <T, A, V> V update(Fn1<T, A, V> handler, A argument) {
+        return updateWith(handler, argument);
+    }
+
+    /** Sends an update to a handler that takes no argument and waits for its return value. */
+    public <T, V> V update(Fn0<T, V> handler) {
+        return updateWith(handler, null);
+    }
+
+    /**
+     * Sends an update to a handler that returns nothing and waits until it has run; a handler that
+     * threw throws here.
+     */
+    public <T, A> void update(Proc1<T, A> handler, A argument) {
+        updateWith(handler, argument);
+    }
+
+    /** Sends an update to a handler that takes no argument and returns nothing, and waits until it has run. */
+    public <T> void update(Proc0<T> handler) {
+        updateWith(handler, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <V> V updateWith(Serializable handler, Object argument) {
         Method m = MethodRefs.resolve(handler);
         String id = send("update", name(handler, Update.class), argument);
-        return (V) Json.convert(awaitReply(id), m.getGenericReturnType());
+        Object reply = awaitReply(id);
+        return m.getReturnType() == void.class ? null : (V) Json.convert(reply, m.getGenericReturnType());
     }
 
     /**
@@ -162,8 +205,8 @@ public final class WorkflowHandle<R> {
     public <T, V> V query(Fn0<T, V> handler) {
         Method m = MethodRefs.resolve(handler);
         name(handler, Query.class); // checks the annotation
-        WorkflowSpec spec = conductor.hostedSpec(m.getDeclaringClass())
-                .orElseGet(() -> WorkflowSpec.of(m.getDeclaringClass()).get(0));
+        Class<?> type = MethodRefs.receiver(handler); // the class queried, which may inherit the handler
+        WorkflowSpec spec = conductor.hostedSpec(type).orElseGet(() -> WorkflowSpec.of(type).get(0));
         Map<String, Object> variables = execution(false).getVariables();
         Object instance = spec.newInstance();
         spec.restoreVariables(instance, variables == null ? Map.of() : variables);
