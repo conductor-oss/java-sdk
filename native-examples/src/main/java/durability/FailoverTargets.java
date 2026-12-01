@@ -96,6 +96,14 @@ final class FailoverTargets {
      */
     static final long LEASED_TAKEOVER_MS = 45_000;
 
+    /**
+     * The longest a continuation that came due during the fault may wait to be taken over: the pin
+     * timeout (5 s), and up to 2 s for another worker's poll and replay ({@code
+     * FAILOVER_TAKEOVER_LIMIT_MS}). A longer wait means the pin held the execution past its timeout.
+     */
+    static final long TAKEOVER_LIMIT_MS = Long.parseLong(
+            System.getenv().getOrDefault("FAILOVER_TAKEOVER_LIMIT_MS", "7000"));
+
     /** How long a killed worker is missing: the bench restarts it after 20 s, and it boots in 15. */
     static final long KILLED_FOR_MS = 40_000;
 
@@ -244,6 +252,7 @@ final class FailoverTargets {
             List<Fault> all) {
         String how = "pause".equals(fault.type()) ? "paused" : "cut off";
         long worst = -1;
+        long worstDueDuring = -1;
         int due = 0;
         // the continuations that applied: a marker that never did belongs to an attempt that was
         // retried (a timed-out or failed task), whose retry carries the one that counts
@@ -275,6 +284,9 @@ final class FailoverTargets {
                 return new Handover(Outcome.FAILED, waited + ", for the " + how + " worker to come back", null, null);
             }
             worst = Math.max(worst, m[1] - dueAt);
+            if (m[0] >= fault.at()) {
+                worstDueDuring = Math.max(worstDueDuring, m[1] - dueAt); // nothing of it could be leased before
+            }
         }
         if (!"COMPLETED".equals(status)) {
             return new Handover(Outcome.FAILED, "ended " + status, movedTo, null);
@@ -283,6 +295,11 @@ final class FailoverTargets {
             return new Handover(Outcome.NOTHING_DUE, "nothing came due while it was " + how, movedTo, null);
         }
         String by = movedTo != null ? movedTo : "a live worker (it was not pinned again)";
+        if (worstDueDuring > TAKEOVER_LIMIT_MS) {
+            return new Handover(Outcome.FAILED, "a continuation that came due while it was " + how + " was taken over by "
+                    + by + " after " + worstDueDuring + " ms, past the pin timeout (limit " + TAKEOVER_LIMIT_MS + " ms)",
+                    by, worstDueDuring);
+        }
         return new Handover(Outcome.HANDED_OVER, due + " continuations taken over by " + by + " while it was " + how, by, worst);
     }
 

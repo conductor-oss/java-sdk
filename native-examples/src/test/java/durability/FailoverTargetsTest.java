@@ -205,15 +205,25 @@ class FailoverTargetsTest {
 
     @Test
     void aPauseIsHandedOverWhenWhatCameDueDidNotWaitForTheWorker() {
-        // the timer fired 10 s into a 100 s pause; another worker applied the continuation 30 s later
-        Handover h = FailoverTargets.handover(withheld("pause"), pausedOnTimer("COMPLETED", 140_000),
-                pins(141_000L, "pin-w1-dddd"), Map.of(), List.of());
+        // the timer fired 10 s into a 100 s pause; another worker applied the continuation 6 s later:
+        // the pin timeout (5 s), then its poll and replay
+        Handover h = FailoverTargets.handover(withheld("pause"), pausedOnTimer("COMPLETED", 116_000),
+                pins(117_000L, "pin-w1-dddd"), Map.of(), List.of());
         assertEquals(Outcome.HANDED_OVER, h.outcome(), h.why());
         assertEquals("w1", h.continuedBy());
-        assertEquals(30_000L, h.delayMs());
+        assertEquals(6_000L, h.delayMs());
         // a partition is judged the same way
         assertEquals(Outcome.HANDED_OVER, FailoverTargets.handover(withheld("partition"),
-                pausedOnTimer("COMPLETED", 140_000), pins(), Map.of(), List.of()).outcome());
+                pausedOnTimer("COMPLETED", 116_000), pins(), Map.of(), List.of()).outcome());
+    }
+
+    @Test
+    void aTakeoverSlowerThanThePinTimeoutAllowsFails() {
+        // due 10 s into the pause, taken over 30 s later: the pin held it past its 5 s
+        Handover h = FailoverTargets.handover(withheld("pause"), pausedOnTimer("COMPLETED", 140_000),
+                pins(141_000L, "pin-w1-dddd"), Map.of(), List.of());
+        assertEquals(Outcome.FAILED, h.outcome());
+        assertTrue(h.why().contains("after 30000 ms, past the pin timeout"), h.why());
     }
 
     @Test
@@ -255,8 +265,8 @@ class FailoverTargetsTest {
     @Test
     void theMarkerOfARetriedAttemptIsNotAContinuationThatWaited() {
         // the first attempt of a task timed out on the paused worker: its marker never applies, and
-        // the retry's applied 30 s after it was due, well before the worker came back
-        Map<String, Object> wf = pausedOnTimer("COMPLETED", 140_000);
+        // the retry's applied 6 s after it was due, well before the worker came back
+        Map<String, Object> wf = pausedOnTimer("COMPLETED", 116_000);
         Map<String, Object> timedOut = task("slow_step", "slow_step", "TIMED_OUT", Map.of());
         timedOut.put("endTime", 50_000L);
         timedOut.put("continuation", Map.of("endTime", 0));

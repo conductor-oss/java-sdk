@@ -217,9 +217,15 @@ public class Check {
 
     static final Pattern MARK = Pattern.compile("//\\s*(#[a-z]+\\d+)");
 
+    /** How long a case waits for its result: {@code -Dcheck.resultTimeoutSeconds}, 60 by default. */
+    static final Duration RESULT_TIMEOUT = Duration.ofSeconds(Long.getLong("check.resultTimeoutSeconds", 60));
+
     static Map<Integer, String> markers() throws Exception {
         Map<Integer, String> out = new HashMap<>();
         Path src = Path.of("native-examples/src/main/java/branches/Branches.java");
+        if (!Files.exists(src)) {
+            src = Path.of("src/main/java/branches/Branches.java"); // run from native-examples
+        }
         List<String> lines = Files.readAllLines(src);
         for (int i = 0; i < lines.size(); i++) {
             Matcher m = MARK.matcher(lines.get(i));
@@ -279,7 +285,7 @@ public class Check {
         WorkflowHandle<String> h = k.start.apply(conductor);
         String got;
         try {
-            got = h.result(Duration.ofSeconds(60));
+            got = h.result(RESULT_TIMEOUT);
         } catch (Throwable t) {
             got = "THROW:" + t.getMessage();
         }

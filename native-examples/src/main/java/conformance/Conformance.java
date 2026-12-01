@@ -642,7 +642,7 @@ public class Conformance {
         try { h = c.start(k.fn, k.input); } catch (Throwable t) { return "FAIL start: " + t; }
         try {
             if (k.hook != null) k.hook.after(h);
-            String got; try { got = h.result(Duration.ofSeconds(60)); } catch (Throwable t) { got = "THROW:" + t; }
+            String got; try { got = h.result(Duration.ofSeconds(Long.getLong("check.resultTimeoutSeconds", 60))); } catch (Throwable t) { got = "THROW:" + t; }
             Map<String,Object> wf = get(c, h.workflowId());
             String status = (String) wf.get("status");
             if ("RUNNING".equals(status)) return "FAIL still RUNNING " + h.workflowId() + " " + got;

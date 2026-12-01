@@ -410,7 +410,7 @@ Raising only `activeWorkerLastPollTimeout` isn't enough. Per `NativeContinuation
 
 ### How long a takeover takes
 
-- **Continuations:** a worker that dies, stalls or is cut off delays the execution's next continuation by the server's pin timeout. The server offers a pinned execution's continuation on the worker's own queue. It also puts the same message on the shared queue, visible 5 s later (`conductor.app.nativeWorkflow.pinTimeout`).
+- **Continuations:** a worker that dies, stalls or is cut off delays the execution's next continuation by the server's pin timeout. The server offers a pinned execution's continuation on the worker's own queue. It also puts the same message on the shared queue, visible 5 s later (`conductor.app.nativeWorkflow.pinTimeout`). The bench holds every handover to that: a continuation that came due while its worker was paused or cut off fails the fault if another worker took more than 7 s to apply it (the 5 s, plus 2 s for its poll and replay; `FAILOVER_TAKEOVER_LIMIT_MS`).
 - **Leased continuations:** a continuation the worker had already leased waits out its 30 s lease first.
 - **Tasks:** a task the worker was running is retried after its response timeout.
 
@@ -441,6 +441,31 @@ Raising only `activeWorkerLastPollTimeout` isn't enough. Per `NativeContinuation
 | gc-pause | 5 | 5 ridden out |
 
 The overlapped pause had a continuation that waited 95 s. Meanwhile both other workers were killed again and again, and their replacements were still booting.
+
+## Workflow chaos
+
+`workflow-chaos.sh` (`durability.WorkflowChaos`) runs every case of `branches.Check` and `conformance.Conformance`, 286 native workflow executions covering every if, switch, loop, lane and SDK call shape. They run on several worker processes (`durability.ChaosWorker`) while the bench's nemesis kills, pauses and cuts off those workers. Each execution must end as it does without faults, by the suite's own checks:
+- the same result, or the same failure;
+- the same drawing;
+- no preview that ran;
+- a replay against the code that matches.
+
+```
+CHAOS_SERVER_PORT=8099 ./workflow-chaos.sh
+```
+
+**Settings:**
+- `CHAOS_SUITES`: `branches,conformance`;
+- `CHAOS_ONLY`: a regex of case ids;
+- `CHAOS_FAULTS`: `worker-kill,worker-pause,partition`, plus `server-pause,server-kill` with `CHAOS_SERVER_SCRIPT`;
+- `CHAOS_FAULT_INTERVAL`, `CHAOS_WORKERS`, `CHAOS_PARALLEL`, `CHAOS_RESULT_TIMEOUT`, `CHAOS_SEED`.
+
+The exit status is 0 when every case passed; `bad.txt` and `nemesis.log` are in the run's directory. A suite is a `durability.ChaosSuite`: what a worker hosts, and cases that each run and check one execution. So any set of native workflows can be added.
+
+**Without a server:** `DurableTestEnvironment.inMemoryServer()` runs the SDK's real workers and replay against a server in the test's process, with a clock that skips idle time. `ParkedFailoverTest` uses it to check, in a few seconds and exactly, three things:
+- an execution held in memory is handed over 5 s after its worker goes quiet, not before and not later;
+- a zombie worker's late completion is refused, and every task still runs once;
+- a worker that comes back after a handover replays instead of continuing its stale copy.
 
 ## Latency
 
