@@ -35,7 +35,9 @@ public final class Command {
         LLM,
         MCP_LIST,
         MCP_CALL,
-        AGENT
+        AGENT,
+        INDEX_TEXT,
+        SEARCH_INDEX
     }
 
     public final Kind kind;

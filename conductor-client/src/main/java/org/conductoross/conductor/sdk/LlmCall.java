@@ -12,6 +12,8 @@
  */
 package org.conductoross.conductor.sdk;
 
+import java.io.Serializable;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -20,11 +22,30 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
+import org.conductoross.conductor.sdk.Functions.Fn0;
+import org.conductoross.conductor.sdk.Functions.Fn1;
+import org.conductoross.conductor.sdk.Functions.Fn2;
+import org.conductoross.conductor.sdk.Functions.Fn3;
 import org.conductoross.conductor.sdk.internal.Command;
 import org.conductoross.conductor.sdk.internal.Engine;
 import org.conductoross.conductor.sdk.internal.Entries;
+import org.conductoross.conductor.sdk.internal.Json;
+import org.conductoross.conductor.sdk.internal.JsonSchemas;
+import org.conductoross.conductor.sdk.internal.MethodRefs;
 
-/** A chat completion executed by the server (LLM_CHAT_COMPLETE). Models are {@code provider/model}. */
+import com.netflix.conductor.sdk.workflow.task.WorkerTask;
+
+/**
+ * A chat completion executed by the server (LLM_CHAT_COMPLETE). Models are {@code provider/model}.
+ *
+ * <pre>
+ *   .as(Type.class)        the answer: text, or a record read from a JSON answer
+ *   .reply()               the whole reply: the text, the tools the model asks to call, token counts
+ *   .messages(history)     a conversation, as separate turns
+ *   .tools(Tool.of(...))   tools the model may ask for; the code runs them (ToolCall.run) and
+ *                          sends the results back as turns
+ * </pre>
+ */
 public final class LlmCall {
 
     private final Command command;
@@ -74,19 +95,59 @@ public final class LlmCall {
         return this;
     }
 
-    /** A turn of a conversation: who said it, and what. */
-    public record Message(Role role, String text) {
+    /** How random the answer is: 0 for the most likely answer, higher for more varied ones. */
+    public LlmCall temperature(double temperature) {
+        if (temperature < 0) {
+            throw new IllegalArgumentException("temperature must be 0 or more, not " + temperature);
+        }
+        command.input.put("temperature", temperature);
+        return this;
+    }
 
-        /** Who said it: the user, the model, or the instructions it was given. */
+    /** The most tokens the answer may take: a cap on its length, and on its cost. */
+    public LlmCall maxTokens(int maxTokens) {
+        if (maxTokens < 1) {
+            throw new IllegalArgumentException("maxTokens must be 1 or more, not " + maxTokens);
+        }
+        command.input.put("maxTokens", maxTokens);
+        return this;
+    }
+
+    /** A turn of a conversation: who said it, and what. */
+    public record Message(Role role, String text, List<ToolCall> toolCalls, Map<String, Object> toolOutput) {
+
+        /**
+         * Who said it: the user, the model, the instructions it was given; or, for tools, the
+         * model's request to call them ({@code TOOL_CALL}) and a tool's answer ({@code TOOL}).
+         */
         public enum Role {
             USER,
             ASSISTANT,
-            SYSTEM
+            SYSTEM,
+            TOOL_CALL,
+            TOOL
         }
 
         public Message {
             Objects.requireNonNull(role, "role");
-            Objects.requireNonNull(text, "text");
+            toolCalls = toolCalls == null ? List.of() : List.copyOf(toolCalls);
+            switch (role) {
+                case TOOL_CALL -> {
+                    if (toolCalls.isEmpty()) {
+                        throw new IllegalArgumentException("a TOOL_CALL turn names the tools the model asked for");
+                    }
+                }
+                case TOOL -> {
+                    if (toolCalls.size() != 1 || toolOutput == null) {
+                        throw new IllegalArgumentException("a TOOL turn is one tool call and its output");
+                    }
+                }
+                default -> Objects.requireNonNull(text, "text");
+            }
+        }
+
+        public Message(Role role, String text) {
+            this(role, text, List.of(), null);
         }
 
         public static Message user(String text) {
@@ -100,6 +161,111 @@ public final class LlmCall {
         public static Message system(String text) {
             return new Message(Role.SYSTEM, text);
         }
+
+        /** The model's request to call tools, as its reply made it: the turn its answers follow. */
+        public static Message toolCalls(Reply reply) {
+            return new Message(Role.TOOL_CALL, reply.text() == null ? "" : reply.text(), reply.toolCalls(), null);
+        }
+
+        /**
+         * A tool's answer to one call. An output that is not an object is sent as {@code
+         * {"result": output}}.
+         */
+        @SuppressWarnings("unchecked")
+        public static Message toolResult(ToolCall call, Object output) {
+            Object plain = Json.plain(output);
+            Map<String, Object> asObject = plain instanceof Map<?, ?> map
+                    ? new LinkedHashMap<>((Map<String, Object>) map)
+                    : new LinkedHashMap<>(Map.of("result", plain == null ? "" : plain));
+            return new Message(Role.TOOL, "", List.of(call), asObject);
+        }
+    }
+
+    /**
+     * A tool the model may ask to call: its name, what it does (the model reads this to decide),
+     * and the JSON Schema of its arguments.
+     */
+    public record Tool(String name, String description, Map<String, Object> inputSchema) {
+
+        public Tool {
+            if (name == null || name.isBlank()) {
+                throw new IllegalArgumentException("a tool needs a name");
+            }
+            Objects.requireNonNull(description, "description");
+            inputSchema = inputSchema == null ? Map.of("type", "object") : Map.copyOf(inputSchema);
+        }
+
+        /** A {@code @WorkerTask} method as a tool: {@code Tool.of(OrderTasks::status, "...")}. */
+        public static <T, R> Tool of(Fn0<T, R> task, String description) {
+            return ofMethod(task, description);
+        }
+
+        public static <T, A, R> Tool of(Fn1<T, A, R> task, String description) {
+            return ofMethod(task, description);
+        }
+
+        public static <T, A, B, R> Tool of(Fn2<T, A, B, R> task, String description) {
+            return ofMethod(task, description);
+        }
+
+        public static <T, A, B, C, R> Tool of(Fn3<T, A, B, C, R> task, String description) {
+            return ofMethod(task, description);
+        }
+
+        private static Tool ofMethod(Serializable task, String description) {
+            Method method = MethodRefs.resolve(task);
+            WorkerTask worker = method.getAnnotation(WorkerTask.class);
+            if (worker == null) {
+                throw new IllegalArgumentException(method.getName() + " is not a @WorkerTask method");
+            }
+            Map<String, Object> schema = JsonSchemas.taskInput(method);
+            if (schema == null) {
+                throw new IllegalArgumentException("the parameter names of " + method.getName()
+                        + " are not known: name them with @InputParam, or compile with -parameters");
+            }
+            Map<String, Object> arguments = new LinkedHashMap<>(schema);
+            arguments.remove("$schema"); // the model reads the arguments' shape, not the dialect
+            return new Tool(worker.value(), description, arguments);
+        }
+    }
+
+    /**
+     * A tool the model asked to call: the id the model gave the call, the tool's name, and the
+     * arguments. {@link #run()} runs it, as the task of that name.
+     */
+    public record ToolCall(String id, String name, Map<String, Object> arguments) {
+
+        public ToolCall {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(name, "name");
+            arguments = arguments == null ? Map.of() : Map.copyOf(arguments);
+        }
+
+        /** Runs the tool: the task named {@link #name}, with the arguments as its input; its output. */
+        public Map<String, Object> run() {
+            return Conductor.task(name).input(arguments).asMap();
+        }
+    }
+
+    /**
+     * The model's reply: its text, the tools it asks to call (empty when it answered), why it
+     * stopped ({@code STOP}, {@code TOOL_CALLS}, {@code LENGTH}...), and the tokens it took.
+     */
+    public record Reply(String text, List<ToolCall> toolCalls, String finishReason, int promptTokens,
+            int completionTokens) {
+
+        public Reply {
+            toolCalls = toolCalls == null ? List.of() : List.copyOf(toolCalls);
+        }
+
+        /** Whether the model asks for tools rather than answering. */
+        public boolean wantsTools() {
+            return !toolCalls.isEmpty();
+        }
+
+        public int totalTokens() {
+            return promptTokens + completionTokens;
+        }
     }
 
     /**
@@ -111,18 +277,66 @@ public final class LlmCall {
         List<Map<String, Object>> turns = new ArrayList<>();
         for (Message m : messages) {
             Objects.requireNonNull(m, "a message of the conversation is null");
-            turns.add(turn(m.role().name().toLowerCase(Locale.ROOT), m.text()));
+            turns.add(turn(m));
         }
         command.input.put("messages", turns);
         return this;
     }
 
+    /** Tools the model may ask to call; the reply names them ({@link #reply()}) and the code runs them. */
+    public LlmCall tools(List<Tool> tools) {
+        List<Map<String, Object>> specs = new ArrayList<>();
+        for (Tool t : tools) {
+            Map<String, Object> spec = new LinkedHashMap<>();
+            spec.put("name", t.name());
+            spec.put("type", "SIMPLE");
+            spec.put("description", t.description());
+            spec.put("inputSchema", t.inputSchema());
+            specs.add(spec);
+        }
+        command.input.put("tools", specs);
+        return this;
+    }
+
+    public LlmCall tools(Tool... tools) {
+        return tools(List.of(tools));
+    }
+
     /** A turn as the server's {@code ChatMessage} reads it. */
-    private static Map<String, Object> turn(String role, String text) {
+    private static Map<String, Object> turn(Message m) {
         Map<String, Object> turn = new LinkedHashMap<>();
-        turn.put("role", role);
-        turn.put("message", text);
+        turn.put("role", m.role().name().toLowerCase(Locale.ROOT));
+        turn.put("message", m.text() == null ? "" : m.text());
+        if (!m.toolCalls().isEmpty()) {
+            List<Map<String, Object>> calls = new ArrayList<>();
+            for (ToolCall c : m.toolCalls()) {
+                Map<String, Object> call = new LinkedHashMap<>();
+                call.put("taskReferenceName", c.id());
+                call.put("name", c.name());
+                call.put("type", "SIMPLE");
+                call.put("inputParameters", Json.plain(c.arguments()));
+                if (m.toolOutput() != null) {
+                    call.put("output", Json.plain(m.toolOutput()));
+                }
+                calls.add(call);
+            }
+            turn.put("toolCalls", calls);
+        }
         return turn;
+    }
+
+    /** The command to send: a prompt given with messages becomes their last turn. */
+    @SuppressWarnings("unchecked")
+    private Command prepared() {
+        Command c = command.copy();
+        if (c.input.get("messages") instanceof List<?> history && c.input.get("userInput") instanceof String prompt) {
+            // the server reads userInput only when there are no messages: the prompt is the last turn
+            List<Object> turns = new ArrayList<>((List<Object>) history);
+            turns.add(turn(Message.user(prompt)));
+            c.input.remove("userInput");
+            c.input.put("messages", turns);
+        }
+        return c;
     }
 
     /**
@@ -130,20 +344,50 @@ public final class LlmCall {
      * or class for a JSON answer, which the server then requires (an answer that is not JSON fails
      * the call, and is retried). Say in the prompt which fields to answer with.
      */
-    @SuppressWarnings("unchecked")
     public <T> T as(Class<T> type) {
-        Command c = command.copy();
-        if (c.input.get("messages") instanceof List<?> history && c.input.get("userInput") instanceof String prompt) {
-            // the server reads userInput only when there are no messages: the prompt is the last turn
-            List<Object> turns = new ArrayList<>((List<Object>) history);
-            turns.add(turn("user", prompt));
-            c.input.remove("userInput");
-            c.input.put("messages", turns);
-        }
+        Command c = prepared();
         c.resultType = type;
         if (type != String.class) {
             c.input.put("jsonOutput", true);
         }
         return type.cast(Engine.current().call(c));
+    }
+
+    /**
+     * Asks the model and returns its whole reply: with {@link #tools}, the model may ask for tools
+     * instead of answering ({@link Reply#wantsTools()}). Run each ({@link ToolCall#run()}), add
+     * {@link Message#toolCalls(Reply)} and a {@link Message#toolResult} per call to the
+     * conversation, and ask again.
+     */
+    @SuppressWarnings("unchecked")
+    public Reply reply() {
+        Command c = prepared();
+        c.outputKey = null;
+        c.resultType = Map.class;
+        Map<String, Object> output = (Map<String, Object>) Engine.current().call(c);
+        return replyOf(output == null ? Map.of() : output);
+    }
+
+    @SuppressWarnings("unchecked")
+    static Reply replyOf(Map<String, Object> output) {
+        List<ToolCall> calls = new ArrayList<>();
+        if (output.get("toolCalls") instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> m) {
+                    Map<String, Object> args = m.get("inputParameters") instanceof Map<?, ?> in
+                            ? new LinkedHashMap<>((Map<String, Object>) in) : new LinkedHashMap<>();
+                    args.remove("method"); // the server adds the tool's name to the arguments
+                    calls.add(new ToolCall(String.valueOf(m.get("taskReferenceName")), String.valueOf(m.get("name")), args));
+                }
+            }
+        }
+        Object result = output.get("result");
+        String text = result == null ? null : result instanceof String s ? s : String.valueOf(Json.plain(result));
+        return new Reply(text, calls, output.get("finishReason") == null ? null : String.valueOf(output.get("finishReason")),
+                number(output.get("promptTokens")), number(output.get("completionTokens")));
+    }
+
+    private static int number(Object value) {
+        return value instanceof Number n ? n.intValue() : 0;
     }
 }

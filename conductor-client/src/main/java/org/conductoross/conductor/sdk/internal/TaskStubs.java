@@ -232,9 +232,11 @@ public final class TaskStubs {
                     method.getDeclaringClass().getSimpleName() + "." + method.getName() + " is not a @WorkerTask method");
         }
         Command command = new Command(Command.Kind.SIMPLE, annotation.value());
-        String[] names = MethodRefs.parameterNames(method);
+        String[] names = MethodRefs.taskParameterNames(method);
         for (int i = 0; i < names.length; i++) {
-            command.input.put(names[i], Json.plain(args[i]));
+            if (names[i] != null) { // not the execution's id, which the worker fills
+                command.input.put(names[i], Json.plain(args[i]));
+            }
         }
         command.resultType = method.getGenericReturnType();
         // a worker puts a result named with @OutputParam under that name, not "result"

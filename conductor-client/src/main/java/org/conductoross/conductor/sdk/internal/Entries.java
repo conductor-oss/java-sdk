@@ -137,6 +137,8 @@ public final class Entries {
             case LLM -> "LLM_CHAT_COMPLETE";
             case MCP_LIST -> "LIST_MCP_TOOLS";
             case MCP_CALL -> "CALL_MCP_TOOL";
+            case INDEX_TEXT -> "LLM_INDEX_TEXT";
+            case SEARCH_INDEX -> "LLM_SEARCH_INDEX";
             default -> kind.name();
         };
     }

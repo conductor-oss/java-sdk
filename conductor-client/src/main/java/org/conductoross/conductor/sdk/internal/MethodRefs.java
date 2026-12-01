@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.objectweb.asm.Handle;
 
 import com.netflix.conductor.sdk.workflow.task.InputParam;
+import com.netflix.conductor.sdk.workflow.task.WorkflowInstanceIdInputParam;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 
@@ -123,9 +124,24 @@ public final class MethodRefs {
 
     /** Parameter names, which need {@code -parameters} at compile time. */
     public static String[] parameterNames(Method method) {
+        return names(method, false);
+    }
+
+    /**
+     * A task method's input names. A {@link WorkflowInstanceIdInputParam} parameter has none (null):
+     * a worker fills it with the execution's id, and it is not part of the input.
+     */
+    public static String[] taskParameterNames(Method method) {
+        return names(method, true);
+    }
+
+    private static String[] names(Method method, boolean task) {
         Parameter[] params = method.getParameters();
         String[] names = new String[params.length];
         for (int i = 0; i < params.length; i++) {
+            if (task && params[i].isAnnotationPresent(WorkflowInstanceIdInputParam.class)) {
+                continue;
+            }
             InputParam ip =
                     params[i].getAnnotation(InputParam.class);
             if (ip != null) {

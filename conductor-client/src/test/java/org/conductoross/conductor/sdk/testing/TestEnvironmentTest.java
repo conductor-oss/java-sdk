@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
+import com.netflix.conductor.sdk.workflow.task.WorkflowInstanceIdInputParam;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -96,6 +97,49 @@ class TestEnvironmentTest {
         @Workflow(name = "te_gate")
         public String run(@InputParam("x") String x) {
             return Conductor.awaitCondition(() -> open, java.time.Duration.ofMinutes(1)) ? "opened" : "timed out";
+        }
+    }
+
+    public static class Whose {
+        @WorkerTask("te_whose")
+        public String whose(@WorkflowInstanceIdInputParam String workflowId, @InputParam("x") String x) {
+            return x + "@" + workflowId;
+        }
+
+        @Workflow(name = "te_whose_run")
+        public String run(@InputParam("x") String x) {
+            return Conductor.task("te_whose").input("x", x).as(String.class);
+        }
+    }
+
+    public static class CallsWhose {
+        private final Whose whose;
+
+        public CallsWhose(Whose whose) {
+            this.whose = whose;
+        }
+
+        @Workflow(name = "te_calls_whose")
+        public String run(@InputParam("x") String x) {
+            return whose.whose(null, x);
+        }
+    }
+
+    @Test
+    void aTaskParameterMarkedForTheWorkflowIdGetsTheExecutionsIdOnBothEngines() {
+        for (DurableTestEnvironment env : new DurableTestEnvironment[] {
+            DurableTestEnvironment.inMemory(), DurableTestEnvironment.inMemoryServer()
+        }) {
+            try (env) {
+                env.workflows(Whose.class, CallsWhose.class).tasks(new Whose());
+                TestRun<String> byName = env.start(Whose::run, "a");
+                assertEquals("a@" + byName.workflowId(), byName.result());
+
+                // called on the task's stub: the id is not sent as input, the worker fills it
+                TestRun<String> byStub = env.start(CallsWhose::run, "b");
+                assertEquals("b@" + byStub.workflowId(), byStub.result());
+                assertEquals(java.util.Map.of("x", "b"), byStub.inputOf("te_whose"));
+            }
         }
     }
 

@@ -30,8 +30,10 @@ import org.conductoross.conductor.sdk.Functions.Fn1;
 import org.conductoross.conductor.sdk.Functions.Fn2;
 import org.conductoross.conductor.sdk.Functions.Fn3;
 import org.conductoross.conductor.sdk.Functions.Fn4;
+import org.conductoross.conductor.sdk.LlmCall;
 import org.conductoross.conductor.sdk.Workers;
 import org.conductoross.conductor.sdk.WorkflowHandle;
+import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.Replayer;
 import org.conductoross.conductor.sdk.internal.TaskStubs;
@@ -558,6 +560,14 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return new OutputStub("agent:" + ref);
     }
 
+    /**
+     * Answers for a vector search ({@code Conductor.search}): a list of {@code SearchCall.Hit}. A
+     * document added to an index ({@code Conductor.index}) needs no answer.
+     */
+    public OutputStub search(String ref) {
+        return new OutputStub("search:" + ref);
+    }
+
     public final class OutputStub {
         private final String key;
 
@@ -842,9 +852,64 @@ public final class DurableTestEnvironment implements AutoCloseable {
             return DurableTestEnvironment.this;
         }
 
+        /**
+         * The model asks for tools instead of answering: {@code callTools(new ToolCall("c1",
+         * "order_status", Map.of("orderId", "7")))}. The reply's {@code toolCalls} are these.
+         */
+        public DurableTestEnvironment callTools(LlmCall.ToolCall... calls) {
+            answer("llm:" + ref, new ToolCalls(List.of(calls)), null, false);
+            return DurableTestEnvironment.this;
+        }
+
         public DurableTestEnvironment fail(String reason) {
             answer("llm:" + ref, null, reason, false);
             return DurableTestEnvironment.this;
         }
+    }
+
+    /** An LLM stub's answer that asks for tools. */
+    record ToolCalls(List<LlmCall.ToolCall> calls) {}
+
+    /**
+     * An LLM step's output as the server gives it: the answer under {@code result} (parsed when the
+     * code asked for JSON), or the tools asked for under {@code toolCalls}; why it stopped; and
+     * token counts, here the words of what was sent and of the answer.
+     */
+    static Map<String, Object> llmOutput(Object answer, Map<String, Object> input) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (answer instanceof ToolCalls tools) {
+            List<Map<String, Object>> calls = new ArrayList<>();
+            for (LlmCall.ToolCall c : tools.calls()) {
+                Map<String, Object> args = new LinkedHashMap<>(c.arguments());
+                args.put("method", c.name()); // as the server adds it
+                Map<String, Object> call = new LinkedHashMap<>();
+                call.put("taskReferenceName", c.id());
+                call.put("name", c.name());
+                call.put("type", "SIMPLE");
+                call.put("inputParameters", args);
+                calls.add(call);
+            }
+            out.put("result", "");
+            out.put("toolCalls", calls);
+            out.put("finishReason", "TOOL_CALLS");
+        } else {
+            Object result = answer;
+            if (Boolean.TRUE.equals(input.get("jsonOutput")) && result instanceof String text) {
+                result = Waits.parse(text); // a JSON answer, as the server parses it
+            }
+            out.put("result", result);
+            out.put("finishReason", "STOP");
+        }
+        out.put("promptTokens", words(Json.plain(input.get("messages"))) + words(input.get("userInput")));
+        out.put("completionTokens", answer instanceof String text ? words(text) : 0);
+        return out;
+    }
+
+    private static int words(Object value) {
+        if (value == null) {
+            return 0;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isEmpty() ? 0 : text.split("\\s+").length;
     }
 }

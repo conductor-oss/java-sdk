@@ -515,6 +515,22 @@ public final class Conductor implements AutoCloseable {
         return new McpCall(ref);
     }
 
+    /**
+     * Adds a document to a vector index on the server (LLM_INDEX_TEXT): {@code index("add_faq",
+     * DOCS).add(docId, text)}.
+     */
+    public static IndexCall index(String ref, VectorIndex where) {
+        return new IndexCall(ref, where);
+    }
+
+    /**
+     * Finds the documents of a vector index nearest to a query, on the server (LLM_SEARCH_INDEX):
+     * {@code search("find", DOCS).maxResults(3).query(question)}.
+     */
+    public static SearchCall search(String ref, VectorIndex where) {
+        return new SearchCall(ref, where);
+    }
+
     /** Calls an AI agent (remote over A2A, or a Conductor agent) from the Conductor server. */
     public static AgentCall agent(String ref) {
         return new AgentCall(ref);

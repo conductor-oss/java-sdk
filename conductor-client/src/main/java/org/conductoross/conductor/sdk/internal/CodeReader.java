@@ -1952,6 +1952,8 @@ public final class CodeReader {
                 case "external" -> call(step(Command.Kind.WAIT, text(i, argc, 0, "external")));
                 case "human" -> call(withDefinition(step(Command.Kind.HUMAN, text(i, argc, 0, "human")), 0));
                 case "llm" -> call(withDefinition(step(Command.Kind.LLM, text(i, argc, 0, "llm")), 3));
+                case "index" -> call(withDefinition(step(Command.Kind.INDEX_TEXT, text(i, argc, 0, "index")), 3));
+                case "search" -> call(withDefinition(step(Command.Kind.SEARCH_INDEX, text(i, argc, 0, "search")), 3));
                 case "agent" -> {} // a conversation: its asks are the steps
                 case "mcp" -> {
                     boolean lists = links.stream().anyMatch(c -> c.name.equals("listTools"));
