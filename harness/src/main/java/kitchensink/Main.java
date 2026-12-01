@@ -18,6 +18,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.WorkflowHandle;
@@ -51,7 +57,10 @@ import kitchensink.KitchenSinkModel.KitchenSinkResult;
  */
 public class Main {
 
-    private static final List<String> failures = new ArrayList<>();
+    private static final List<String> failures = new CopyOnWriteArrayList<>();
+
+    /** The path a check belongs to, when the paths run at once. */
+    private static final ThreadLocal<String> PATH = ThreadLocal.withInitial(() -> "");
 
     public static void main(String[] args) throws Exception {
         // The client is this program's to shut down; Conductor uses it and leaves it open.
@@ -64,36 +73,84 @@ public class Main {
             Worker.host(conductor);
         }
 
-        String stamp = String.valueOf(System.currentTimeMillis());
         // MCP server and A2A agent: stubs/ai_stub.py by default
-        String ai = System.getenv().getOrDefault("KITCHENSINK_AI_URL", "http://localhost:8765");
-        String mcp = ai + "/mcp";
-        String agentCard = ai + "/.well-known/agent-card.json";
-        KitchenSinkResult odd = runOrReport(conductor, new KitchenSinkInput(5, "1", "task_5", mcp, agentCard), "odd-" + stamp, true);
-        if (odd != null) {
-            check("odd: switch took case 1", "1".equals(odd.oddEven()));
-            check("odd: charged", odd.charged());
-        }
-
-        KitchenSinkResult even = runOrReport(conductor, new KitchenSinkInput(5, "0", "task_5", mcp, agentCard), "even-" + stamp, false);
-        if (even != null) {
-            check("even: switch took case 0", "0".equals(even.oddEven()));
-        }
-
-        KitchenSinkResult failed = runOrReport(conductor, new KitchenSinkInput(11, "1", "task_5", mcp, agentCard), "fail-" + stamp, false);
-        if (failed != null) {
-            check("failure: charge over the limit is not charged", !failed.charged());
-        }
+        List<String> failed = runAll(conductor, System.getenv().getOrDefault("KITCHENSINK_AI_URL", "http://localhost:8765"), false);
 
         conductor.close();
         client.shutdown();
         System.out.println();
-        if (failures.isEmpty()) {
+        if (failed.isEmpty()) {
             System.out.println("KITCHENSINK PASSED: all checks passed for all three executions");
             System.exit(0);
         }
-        System.out.println("KITCHENSINK FAILED: " + failures);
+        System.out.println("KITCHENSINK FAILED: " + failed);
         System.exit(1);
+    }
+
+    /**
+     * Runs the three executions, odd, even and failing, and checks each; returns the checks that
+     * failed, none when all passed. {@code ai} is the stub's URL as the server reaches it.
+     * {@code fast}, for a test, runs the three at once, each check named after its path, with quick
+     * timers: run in turn, each takes over two minutes of real timers, which the chaos runs time
+     * their faults against.
+     */
+    static List<String> runAll(Conductor conductor, String ai, boolean fast) throws Exception {
+        failures.clear();
+        String stamp = String.valueOf(System.currentTimeMillis());
+        String mcp = ai + "/mcp";
+        String agentCard = ai + "/.well-known/agent-card.json";
+        List<Callable<Void>> paths = List.of(
+                () -> {
+                    KitchenSinkResult odd = runOrReport(conductor, new KitchenSinkInput(5, "1", "task_5", mcp, agentCard, fast), "odd-" + stamp, true);
+                    if (odd != null) {
+                        check("odd: switch took case 1", "1".equals(odd.oddEven()));
+                        check("odd: charged", odd.charged());
+                    }
+                    return null;
+                },
+                () -> {
+                    KitchenSinkResult even = runOrReport(conductor, new KitchenSinkInput(5, "0", "task_5", mcp, agentCard, fast), "even-" + stamp, false);
+                    if (even != null) {
+                        check("even: switch took case 0", "0".equals(even.oddEven()));
+                    }
+                    return null;
+                },
+                () -> {
+                    KitchenSinkResult failed = runOrReport(conductor, new KitchenSinkInput(11, "1", "task_5", mcp, agentCard, fast), "fail-" + stamp, false);
+                    if (failed != null) {
+                        check("failure: charge over the limit is not charged", !failed.charged());
+                    }
+                    return null;
+                });
+        if (!fast) {
+            for (Callable<Void> path : paths) {
+                path.call();
+            }
+            return List.copyOf(failures);
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(paths.size());
+        try {
+            List<String> names = List.of("odd", "even", "failure");
+            List<Future<Void>> running = new ArrayList<>();
+            for (int i = 0; i < paths.size(); i++) {
+                String name = names.get(i);
+                Callable<Void> path = paths.get(i);
+                running.add(pool.submit(() -> {
+                    PATH.set(name + " path: ");
+                    return path.call();
+                }));
+            }
+            for (Future<Void> path : running) {
+                try {
+                    path.get();
+                } catch (ExecutionException e) {
+                    throw e.getCause() instanceof Exception cause ? cause : e;
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        return List.copyOf(failures);
     }
 
     /**
@@ -305,9 +362,10 @@ public class Main {
     }
 
     private static void check(String what, boolean ok) {
-        System.out.println((ok ? "  PASS  " : "  FAIL  ") + what);
+        String named = PATH.get() + what;
+        System.out.println((ok ? "  PASS  " : "  FAIL  ") + named);
         if (!ok) {
-            failures.add(what);
+            failures.add(named);
         }
     }
 }

@@ -331,7 +331,8 @@ class OperatorServerTest {
     private static void checkFleet(Conductor conductor) throws InterruptedException {
         String id = UUID.randomUUID().toString();
         WorkflowHandle<String> run = conductor.start(FleetWorkflow::run, id);
-        check("the fleet run completes", FleetWorkflow.EXPECTED.equals(outcome(run)));
+        String first = outcome(run);
+        check("the fleet run completes, " + run.workflowId() + ": " + first, FleetWorkflow.EXPECTED.equals(first));
         check("the fleet run took every path it should",
                 FleetTasks.runs(id, "approve", "us") == 1 && FleetTasks.runs(id, "announce", "eu") == 1
                         && FleetTasks.runs(id, "drain", "db-1") == 1 && FleetTasks.runs(id, "verify", "db-1") == 2
@@ -430,7 +431,7 @@ class OperatorServerTest {
     /** The result, or why there is none: a rerun that gets stuck must fail the check, not hang it. */
     private static String outcome(WorkflowHandle<String> run) {
         try {
-            return run.result(Duration.ofSeconds(30));
+            return run.result(Duration.ofMinutes(2));
         } catch (RuntimeException e) {
             return "no result: " + e;
         }

@@ -23,13 +23,14 @@ methods). Its packages:
 | `hold` | a bad deploy holds an execution without failing it, and the rollback continues it |
 | `operator` | retry, rerun from a task and restart of native executions; `@Schedule` |
 | `agents` | AGENT tasks against the stub A2A agents: polled, called back, asking for input, failing |
-| `kitchensink` | the kitchensink workflow, 49 checks; a replay test against a recorded execution |
+| `kitchensink` | the kitchensink workflow, 49 checks, on its odd, even and failing paths; a replay test against a recorded execution |
+| `examples` | every example of `native-examples` against a real server (`ExamplesServerTest`), with what its in-memory test expects |
 | `durability` | the durability bench, chaos runs, failover, latency ([DURABILITY-BENCH.md](DURABILITY-BENCH.md)); `independent/` and `mutants/` check the bench itself |
 | `drawing` | the host and replay check for the conductor spec's `check_drawing.py` |
 
 Each correctness suite runs in memory with `./gradlew :harness:test`, and against a real server
 with `./gradlew :harness:serverTest`: every `*ServerTest` against a Conductor server in Docker,
-about two minutes in all. No published image has native workflows yet, so the build makes one
+about two and a half minutes in all, the kitchensink the longest. No published image has native workflows yet, so the build makes one
 ([`server/Dockerfile`](server/Dockerfile)) from a server jar of the conductor repository's
 `design/native-workflows` branch: by default the one in the conductor checkout next to this
 repository, built with `cd ../../conductor && ./gradlew :conductor-server:bootJar` (JDK 25). Beside

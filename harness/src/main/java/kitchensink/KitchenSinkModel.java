@@ -24,7 +24,17 @@ public final class KitchenSinkModel {
     private KitchenSinkModel() {}
 
     // workflow input / output
-    public record KitchenSinkInput(int mod, String oddEven, String task2Name, String mcpServer, String agentUrl) {
+    /**
+     * {@code quickTimers} shortens the waits that take real time on a server (the polling backoff
+     * starts at 1 s, not 5 s; the wait until an instant ends at once, not after a minute or two),
+     * for a test that runs it against a server; the steps are the same.
+     */
+    public record KitchenSinkInput(int mod, String oddEven, String task2Name, String mcpServer, String agentUrl,
+            boolean quickTimers) {
+        public KitchenSinkInput(int mod, String oddEven, String task2Name, String mcpServer, String agentUrl) {
+            this(mod, oddEven, task2Name, mcpServer, agentUrl, false);
+        }
+
         public KitchenSinkInput(int mod, String oddEven, String task2Name) {
             this(mod, oddEven, task2Name, null, null);
         }

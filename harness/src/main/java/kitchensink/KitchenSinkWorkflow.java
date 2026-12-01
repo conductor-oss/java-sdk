@@ -13,6 +13,7 @@
 package kitchensink;
 
 import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -241,7 +242,7 @@ public class KitchenSinkWorkflow {
         // A polling loop with backoff: check, wait, check again. Each check is a task and each
         // wait a WAIT; the code wakes after each one. (repeatUntil runs the whole loop on the server.)
         JobStatus status = tasks.checkStatus(runId);
-        Duration wait = Duration.ofSeconds(5);
+        Duration wait = Duration.ofSeconds(input.quickTimers() ? 1 : 5);
         for (int attempt = 1; !status.done() && attempt < 20; attempt++) {
             sleep(wait);
             wait = wait.multipliedBy(2).compareTo(Duration.ofMinutes(5)) < 0 ? wait.multipliedBy(2) : Duration.ofMinutes(5);
@@ -302,8 +303,9 @@ public class KitchenSinkWorkflow {
             labels.add(tasks.labelItem(box));
         }
 
-        // WAIT until an instant (resolved to the minute by the server).
-        sleepUntil(now().plusSeconds(60));
+        // WAIT until an instant (resolved to the minute by the server). Quick timers wait until the
+        // start of this minute, which has passed: the WAIT ends at once.
+        sleepUntil(input.quickTimers() ? now().truncatedTo(ChronoUnit.MINUTES) : now().plusSeconds(60));
 
         // MCP: list a server's tools and call one, from the Conductor server.
         List<McpCall.McpTool> tools = mcp("mcp_tools").server(input.mcpServer()).listTools();
