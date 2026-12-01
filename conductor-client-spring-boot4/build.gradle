@@ -20,9 +20,11 @@ repositories {
 
 dependencies {
     api project(":conductor-client")
-    implementation 'org.springframework.boot:spring-boot-starter:4.0.7'
+    // Track the server's Spring Boot line (conductor-oss/conductor is on Boot 4.1.1),
+    // so this autoconfig module resolves against the same Boot 4.1 BOM the server does.
+    implementation 'org.springframework.boot:spring-boot-starter:4.1.1'
 
-    testImplementation 'org.springframework.boot:spring-boot-starter-test:4.0.7'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test:4.1.1'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testImplementation "org.mockito:mockito-core:${versions.mockito}"
     testImplementation "org.mockito:mockito-junit-jupiter:${versions.mockito}"

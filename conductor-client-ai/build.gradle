@@ -21,7 +21,9 @@ dependencies {
     // because AgentRuntime's public surface returns types that serialize through it. The
     // jsr310 and jdk8 datatypes are built into core now, so those modules are gone.
     api platform("tools.jackson:jackson-bom:${versions.jacksonBom}")
-    api "tools.jackson.core:jackson-databind"
+    // `require` floor (not `strictly`): blocks downgrades below our tested version,
+    // still lets a consumer upgrade the Jackson 3 engine. See root build.gradle.
+    api("tools.jackson.core:jackson-databind") { version { require versions.jacksonBom } }
     api "com.fasterxml.jackson.core:jackson-annotations"
 
     // compileOnly so the SDK doesn't force LLM frameworks onto users: the framework
