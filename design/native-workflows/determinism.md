@@ -111,7 +111,7 @@ In detail, for a decision made in code:
   code, not to the operator;
 - restart decides again.
 
-`native-examples` `operator.OperatorServerTest` checks each of these against a server in Docker.
+`harness` `operator.OperatorServerTest` checks each of these against a server in Docker.
 
 Note what a retry does **not** do: it does not jump into the middle of the method. The code before
 the failed task runs again. It does no work, since every call is answered from the recording, but
@@ -337,7 +337,7 @@ replay test finds it before production does.
 - **A replay test** runs the current code against a recorded execution and fails on any
   divergence. Export an execution (`conductor workflow export <id>`), keep the file with the tests,
   and assert `DurableReplay.assertCompatible(ShipOrder.class, Path.of("ship-order.json"))`. It
-  catches the code changes of rule 7 in CI. `native-examples` `KitchenSinkTest` has one.
+  catches the code changes of rule 7 in CI. `harness` `KitchenSinkTest` has one.
 - **A start test** asserts a workflow passes the check: host it with the setting on and no server;
   a refusal is thrown before anything is sent. `native-examples`
   `examples/ex15_strict_determinism/StrictDeterminismTest` shows both outcomes.

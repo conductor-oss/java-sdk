@@ -37,15 +37,16 @@ import static org.conductoross.conductor.sdk.Conductor.sleep;
  *       hosts the workflow on three hosts of an in-memory server ({@code
  *       DurableTestEnvironment.inMemoryServer().hosts(3)}) and lets {@code env.chaos(seed)} kill and
  *       cut off hosts at random while twenty trips run. Seconds.
- *   <li>Against a real server, with worker processes: {@link TripBookingChaos} is a {@code
- *       durability.ChaosSuite}; {@code workflow-chaos.sh} runs it on several worker processes that
- *       it kills with SIGKILL, pauses with SIGSTOP and cuts off through a proxy.
+ *   <li>Against a real server, with worker processes: the harness's {@code workflow-chaos.sh}
+ *       books the trips of {@link TripBookingChaos} on several worker processes that it kills with
+ *       SIGKILL, pauses with SIGSTOP and cuts off through a proxy ({@code
+ *       harness/src/main/java/durability/TripBookingSuite.java}).
  * </ul>
  *
  * <pre>
  *   ./gradlew :native-examples:test --tests 'examples.ex18_chaos_testing.*'
- *   ./gradlew :native-examples:installDist
- *   CHAOS_SERVER_PORT=8099 CHAOS_SUITES=examples.ex18_chaos_testing.TripBookingChaos native-examples/workflow-chaos.sh
+ *   ./gradlew :harness:installDist
+ *   CHAOS_SERVER_PORT=8099 CHAOS_SUITES=trips harness/workflow-chaos.sh
  * </pre>
  *
  * A task that was running on a worker that died runs again on another: tasks run at least once.

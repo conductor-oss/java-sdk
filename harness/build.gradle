@@ -3,6 +3,10 @@ plugins {
     id 'application'
 }
 
+// Two harnesses. The worker harness (io.orkes.conductor.harness, the application below) runs
+// simulated workers against a cluster indefinitely. The native-workflow harness checks the SDK's
+// native workflows: correctness suites (in memory and against a server), the kitchensink, the
+// durability bench and its chaos runs, and the drawing checks. See README.md.
 application {
     mainClass = 'io.orkes.conductor.harness.HarnessMain'
 }
@@ -15,4 +19,117 @@ dependencies {
     implementation project(':conductor-client')
     implementation project(':conductor-client-metrics')
     implementation "ch.qos.logback:logback-classic:1.5.6"
+    // example 18's trip booking, run by the chaos runner; logging is logback's here
+    implementation(project(':native-examples')) {
+        exclude group: 'org.slf4j', module: 'slf4j-simple'
+    }
+
+    testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
+    testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${versions.junit}"
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation 'org.mockito:mockito-core:5.12.0'
+    testImplementation 'org.testcontainers:testcontainers:2.0.5'
 }
+
+// Native workflow task inputs are keyed by parameter name, read reflectively
+compileJava.options.compilerArgs << '-parameters'
+compileTestJava.options.compilerArgs << '-parameters'
+
+// Server-free: the tests tagged "server" run in serverTest, below
+test {
+    useJUnitPlatform {
+        excludeTags 'server'
+    }
+}
+
+// The kitchensink against a server (CONDUCTOR_SERVER_URL, default http://localhost:8080/api):
+//   ./gradlew :harness:kitchensink
+tasks.register('kitchensink', JavaExec) {
+    group = 'native workflows'
+    description = 'Runs the kitchensink workflow against a server and checks it'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'kitchensink.Main'
+    standardInput = System.in
+    environment 'CONDUCTOR_DEV', 'true'
+}
+
+// The correctness suites against a real Conductor server (conformance, branches, primitives, loops,
+// switches, operator, failures, retrythrow, hold, agents.Agents), each a test tagged "server":
+//   ./gradlew :harness:serverTest
+// They start the server in Docker once per run (servertest.LiveServer), beside a container of
+// native-examples/stubs/ai_stub.py for the AI and HTTP steps. The server image is built from a server jar of the
+// conductor repository's design/native-workflows branch: by default the one built in the
+// conductor checkout next to this repository (../../conductor), or -PconductorServerJar=<path>.
+// -PconductorServerImage=<image> uses an image as it is instead, and -PconductorServerUrl=<url>
+// a running server (with its AI stub at -PaiStubUrl, as the server reaches it).
+def serverImageTag = 'conductor-native-server:test'
+def givenImage = providers.gradleProperty('conductorServerImage')
+def givenUrl = providers.gradleProperty('conductorServerUrl')
+def serverJar = providers.gradleProperty('conductorServerJar').map { file(it) }.orElse(providers.provider {
+    def libs = file("${rootDir}/../../conductor/server/build/libs")
+    def jars = libs.exists() ? fileTree(libs) { include 'conductor-server-*-boot.jar' }.files : []
+    if (jars.size() != 1) {
+        throw new GradleException("no server jar in ${libs}: build it with "
+                + "'cd ../../conductor && ./gradlew :conductor-server:bootJar' (JDK 25), "
+                + "or pass -PconductorServerJar=<path> or -PconductorServerImage=<image>")
+    }
+    jars.first()
+})
+
+// the Gradle daemon's PATH may lack the directory docker is in: -Pdocker=<path> names it
+def docker = providers.gradleProperty('docker').getOrElse(
+        ((System.getenv('PATH') ?: '').split(File.pathSeparator).toList() + ['/usr/local/bin', '/opt/homebrew/bin', '/usr/bin'])
+                .collect { new File(it, 'docker') }.find { it.canExecute() }?.path ?: 'docker')
+
+def serverImage = tasks.register('serverImage', Exec) {
+    description = 'Builds the Docker image of a Conductor server with native workflows, for serverTest'
+    def context = layout.buildDirectory.dir('server-image')
+    def imageId = layout.buildDirectory.file('server-image/image.id')
+    inputs.file(serverJar)
+    inputs.file('server/Dockerfile')
+    outputs.file(imageId)
+    onlyIf { !givenImage.isPresent() && !givenUrl.isPresent() }
+    doFirst {
+        copy {
+            from serverJar
+            into context
+            rename { 'conductor-server.jar' }
+        }
+        copy {
+            from 'server/Dockerfile'
+            into context
+        }
+    }
+    commandLine docker, 'build', '--quiet', '--tag', serverImageTag, '--iidfile', imageId.get().asFile.path,
+            context.get().asFile.path
+}
+
+tasks.register('serverTest', Test) {
+    description = 'Runs the correctness suites against a Conductor server in Docker'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'server'
+    }
+    dependsOn serverImage
+    systemProperty 'conductor.server.image', givenImage.getOrElse(serverImageTag)
+    if (givenUrl.isPresent()) {
+        systemProperty 'conductor.server.url', givenUrl.get()
+        systemProperty 'ai.stub.url', providers.gradleProperty('aiStubUrl').getOrElse('http://localhost:8765')
+    }
+    systemProperty 'ai.stub.script', rootProject.file('native-examples/stubs/ai_stub.py').absolutePath
+    // workers poll every 10 ms instead of 100: a task waits less for its worker
+    systemProperty 'conductor.worker.all.pollingInterval', '10'
+    systemProperty 'conductor.workflow.all.pollingInterval', '10'
+    // the suites run at once, each with its own hosts; a suite's own tests run in turn unless it says otherwise
+    systemProperty 'junit.jupiter.execution.parallel.enabled', 'true'
+    systemProperty 'junit.jupiter.execution.parallel.mode.default', 'same_thread'
+    systemProperty 'junit.jupiter.execution.parallel.mode.classes.default', 'concurrent'
+    environment 'CONDUCTOR_DEV', 'true'
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+    }
+}
+
