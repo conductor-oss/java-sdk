@@ -417,7 +417,25 @@ public class Conformance {
     }
 
     // ---- harness
-    interface Hook { void after(WorkflowHandle<String> h) throws Exception; }
+    interface Hook { void after(Conductor c, WorkflowHandle<String> h) throws Exception; }
+
+    /**
+     * Signals once the code waits for the condition: a signal sent before the code reaches its
+     * {@code awaitCondition} finds the condition already true, and no wait is drawn.
+     */
+    static final Hook SIGNAL_WHEN_WAITING = (c, h) -> { awaitPending(c, h.workflowId(), "condition"); h.signal(Conformance::go, "hi"); };
+
+    @SuppressWarnings("unchecked")
+    static void awaitPending(Conductor c, String id, String ref) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+        while (System.nanoTime() < deadline) {
+            for (var t : (List<Map<String, Object>>) get(c, id).get("tasks")) {
+                if (ref.equals(t.get("referenceTaskName")) && "IN_PROGRESS".equals(t.get("status"))) return;
+            }
+            Thread.sleep(100);
+        }
+        throw new IllegalStateException(ref + " of " + id + " was not pending within 60s");
+    }
     record Case(String id, Functions.Fn1<Conformance,String,String> fn, String input, String want, String tree, Hook hook) {}
     static final List<Case> CASES = new ArrayList<>();
     static void c(String id, Functions.Fn1<Conformance,String,String> fn, String in, String want, String tree) { CASES.add(new Case(id, fn, in, want, tree, null)); }
@@ -506,7 +524,7 @@ public class Conformance {
         c("sleep", Conformance::sleepIt, "x", "a(x)", "sleep;ta");
         c("var", Conformance::var, "x", "count=111 log=[one, two]", "ta;tb");
         c("var-lane", Conformance::varLane, "x", "[L, R]", "fork{ta|tb};fork_join");
-        c("signal", Conformance::signal, "x", "b(true[sig:hi])", "ta;condition;tb", h -> { Thread.sleep(1500); h.signal(Conformance::go, "hi"); });
+        c("signal", Conformance::signal, "x", "b(true[sig:hi])", "ta;condition;tb", SIGNAL_WHEN_WAITING);
         c("cond-timeout", Conformance::condTimeout, "x", "a(false)", "condition;ta");
         c("wfid", Conformance::wfId, "x", "same", "ta");
         c("void", Conformance::voidTask, "x", "a(x)", "tvoid;ta");
@@ -549,11 +567,11 @@ public class Conformance {
         c("var-untaken", Conformance::varUntaken, "2", "count=100", "sw[1:ta_if_1*];tb");
         c("local-list", Conformance::localList, "a", "[a(a)]", "sw[a:ta|b:tb_if_b*;tc_if_b*]");
         c("preview-all", Conformance::previewAll, "z", "d(z)", "");
-        c("await-lane", Conformance::awaitLane, "x", "a(true)b(x)[sig:hi]", "", h -> { Thread.sleep(1500); h.signal(Conformance::go, "hi"); });
-        c("await-case", Conformance::awaitCase, "1", "b(a(true))", "", h -> { Thread.sleep(1500); h.signal(Conformance::go, "hi"); });
-        c("two-signals", Conformance::twoSig, "x", "[sig:1, sig:2]", "", h -> { h.signal(Conformance::go, "1"); h.signal(Conformance::go, "2"); });
-        c("ext-case", Conformance::extCase, "1", "a(posted)", "", h -> h.completeTask("cb", "posted", Duration.ofSeconds(30)));
-        c("ext-lane", Conformance::extLane, "x", "postedb(x)", "", h -> h.completeTask("cb", "posted", Duration.ofSeconds(30)));
+        c("await-lane", Conformance::awaitLane, "x", "a(true)b(x)[sig:hi]", "", SIGNAL_WHEN_WAITING);
+        c("await-case", Conformance::awaitCase, "1", "b(a(true))", "", SIGNAL_WHEN_WAITING);
+        c("two-signals", Conformance::twoSig, "x", "[sig:1, sig:2]", "", (c, h) -> { h.signal(Conformance::go, "1"); h.signal(Conformance::go, "2"); });
+        c("ext-case", Conformance::extCase, "1", "a(posted)", "", (c, h) -> h.completeTask("cb", "posted", Duration.ofSeconds(30)));
+        c("ext-lane", Conformance::extLane, "x", "postedb(x)", "", (c, h) -> h.completeTask("cb", "posted", Duration.ofSeconds(30)));
         c("empty", Conformance::emptyWf, "x", "vx", "");
         c("empty-fail", Conformance::emptyFail, "x", "FAILED:nope", "");
         c("empty-null", Conformance::emptyNull, "x", "null", "");
@@ -639,7 +657,7 @@ public class Conformance {
         WorkflowHandle<String> h;
         try { h = c.start(k.fn, k.input); } catch (Throwable t) { return "FAIL start: " + t; }
         try {
-            if (k.hook != null) k.hook.after(h);
+            if (k.hook != null) k.hook.after(c, h);
             String got; try { got = h.result(Duration.ofSeconds(Long.getLong("check.resultTimeoutSeconds", 60))); } catch (Throwable t) { got = "THROW:" + t; }
             Map<String,Object> wf = get(c, h.workflowId());
             String status = (String) wf.get("status");

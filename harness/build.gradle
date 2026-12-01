@@ -113,6 +113,8 @@ tasks.register('serverTest', Test) {
         includeTags 'server'
     }
     dependsOn serverImage
+    // it tests a server, which changes without this build knowing: never up to date
+    outputs.upToDateWhen { false }
     systemProperty 'conductor.server.image', givenImage.getOrElse(serverImageTag)
     if (givenUrl.isPresent()) {
         systemProperty 'conductor.server.url', givenUrl.get()
