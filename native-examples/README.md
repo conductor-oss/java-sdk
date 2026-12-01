@@ -77,10 +77,39 @@ Run the examples' tests:
 
 ## Everything else in this module
 
-The other packages are the SDK's own checks, not examples to learn from:
+The other packages are the SDK's own checks, not examples to learn from.
+
+Under `src/test/java`, each with an in-memory test (`./gradlew :native-examples:test`) and a test
+against a real server (`<Name>ServerTest`, tagged `server`):
+- `primitives`: one workflow per construct.
+- `conformance`, `branches`: every SDK call shape and every if, switch, loop and lane shape, each case
+  with its expected result and drawing, checked for what ran and replayed against the code.
+- `loops`, `switches`, `failures`, `retrythrow`, `hold`, `operator` (retry, rerun, restart) and
+  `agents.Agents`.
+
+Under `src/main/java`:
 - `kitchensink`: what `./gradlew :native-examples:run` runs.
-- `primitives`: one workflow per construct, with checks.
-- `agents.Agents`, `conformance`, `branches`, `switches`, `loops`, `operator`, `failures`,
-  `retrythrow` and `hold`: checks against a server.
 - `durability`: the durability bench and its chaos runs.
-- `drawing`: the drawing checks.
+- `drawing`: the drawing checks, driven by `check_drawing.py` in the conductor repository's spec.
+
+### The server tests
+
+```shell
+./gradlew :native-examples:serverTest
+```
+
+runs every `*ServerTest` against a Conductor server in Docker, about two minutes in all. No
+published image has native workflows yet, so the build makes one ([`server/Dockerfile`](server/Dockerfile))
+from a server jar of the conductor repository's `design/native-workflows` branch: by default the
+one in the conductor checkout next to this repository, built with
+`cd ../../conductor && ./gradlew :conductor-server:bootJar` (JDK 25). Beside it a container runs
+`stubs/ai_stub.py` for the AI and HTTP steps. The settings:
+
+| Property | |
+|---|---|
+| `-PconductorServerJar=<path>` | the server jar to build the image from |
+| `-PconductorServerImage=<image>` | an image to use as it is, built nowhere |
+| `-PconductorServerUrl=<url>` | a running server instead of Docker, with its AI stub at `-PaiStubUrl` (as the server reaches it) |
+| `-Pdocker=<path>` | the `docker` executable, when the Gradle daemon cannot find it |
+
+The server's log is written to `build/conductor-server.log`.

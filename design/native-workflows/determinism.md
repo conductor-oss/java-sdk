@@ -111,7 +111,7 @@ In detail, for a decision made in code:
   code, not to the operator;
 - restart decides again.
 
-`native-examples` `operator.OperatorChecks` checks each of these against a running server.
+`native-examples` `operator.OperatorServerTest` checks each of these against a server in Docker.
 
 Note what a retry does **not** do: it does not jump into the middle of the method. The code before
 the failed task runs again. It does no work, since every call is answered from the recording, but

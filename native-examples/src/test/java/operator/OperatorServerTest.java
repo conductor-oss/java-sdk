@@ -13,7 +13,6 @@
 package operator;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,15 +23,23 @@ import java.util.function.BooleanSupplier;
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.WorkflowHandle;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import com.netflix.conductor.client.exception.ConductorClientException;
-import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.client.http.WorkflowClient;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import operator.ShipmentWorkflow.Order;
 import operator.ShipmentWorkflow.Shipment;
+import servertest.LiveServer;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Operator actions on native executions, against a running server:
@@ -48,16 +55,35 @@ import operator.ShipmentWorkflow.Shipment;
  *   <li>a join of a lane that ends in a decision waits for the chosen case ({@link SwitchLaneWorkflow}).
  * </ol>
  */
-public class OperatorChecks {
+@Tag("server")
+@Execution(ExecutionMode.CONCURRENT)
+class OperatorServerTest {
 
-    private static final List<String> failures = new ArrayList<>();
+    private static LiveServer.Hosted hosted;
+    private static Conductor conductor;
 
-    public static void main(String[] args) throws Exception {
-        ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
+    @BeforeAll
+    static void host() {
+        hosted = LiveServer.get().conductor();
+        conductor = hosted.conductor();
         conductor.workflows(ShipmentWorkflow.class, LaneFailureWorkflow.class, ShipmentFailureWorkflow.class, PingWorkflow.class, RouteWorkflow.class, ForkedWorkflow.class, LoopedWorkflow.class, SwitchLaneWorkflow.class, FleetWorkflow.class)
                 .tasks(new ShipmentTasks(), new FleetTasks())
                 .start();
+        hosted.awaitDefinitions(ShipmentWorkflow.class, LaneFailureWorkflow.class, ShipmentFailureWorkflow.class, PingWorkflow.class,
+                RouteWorkflow.class, ForkedWorkflow.class, LoopedWorkflow.class, SwitchLaneWorkflow.class, FleetWorkflow.class);
+    }
+
+    @AfterAll
+    static void stop() throws InterruptedException {
+        if (hosted != null) {
+            post(conductor, "/scheduler/schedules/native_ping_every_5s/pause", null, ConductorClientRequest.Method.PUT);
+            hosted.close();
+        }
+    }
+
+    /** Retry, rerun from a task and restart of a shipment, which share the carrier's state: one test. */
+    @Test
+    void retryRerunAndRestart() throws Exception {
 
         // an uncaught failure in an async lane, joined without get(), fails the workflow
         try {
@@ -69,12 +95,10 @@ public class OperatorChecks {
         ShipmentTasks.packCalls.set(0);
 
         WorkflowHandle<Shipment> run = conductor.start(ShipmentWorkflow::ship, new Order("o-1", 25));
-        System.out.println("started " + run.workflowId());
         try {
             run.result(Duration.ofMinutes(2));
             check("the execution fails while the carrier is down", false);
         } catch (WorkflowFailedException e) {
-            System.out.println("failed as expected: " + e.getMessage());
             check("the execution fails while the carrier is down", e.getMessage().contains("carrier unavailable"));
         }
         // the failure workflow named in @Workflow(failureWorkflow) ran for the failed execution
@@ -96,7 +120,6 @@ public class OperatorChecks {
         ShipmentTasks.carrierDown.set(false);
         post(conductor, "/workflow/" + run.workflowId() + "/retry", null);
         Shipment retried = run.result(Duration.ofMinutes(2));
-        System.out.println("after retry: " + retried);
         check("retry completes the execution", retried.label() != null && retried.label().startsWith("LABEL-"));
         check("retry did not pack again", ShipmentTasks.packCalls.get() == packsBefore);
         String tracking = retried.trackingId();
@@ -106,7 +129,6 @@ public class OperatorChecks {
         post(conductor, "/workflow/" + run.workflowId() + "/rerun",
                 Map.of("reRunFromWorkflowId", run.workflowId(), "reRunFromTaskId", packTaskId));
         Shipment rerun = run.result(Duration.ofMinutes(2));
-        System.out.println("after rerun: " + rerun);
         check("rerun from a task completes", rerun.label() != null);
         check("rerun packed again, retrying the dropped request", ShipmentTasks.packCalls.get() == packsBefore + 2);
         check("rerun kept the value recorded before the task", tracking.equals(rerun.trackingId()));
@@ -114,26 +136,40 @@ public class OperatorChecks {
         // 3. restart
         post(conductor, "/workflow/" + run.workflowId() + "/restart", null);
         Shipment restarted = run.result(Duration.ofMinutes(2));
-        System.out.println("after restart: " + restarted);
         check("restart completes", restarted.label() != null);
         check("restart recorded a new tracking id", !tracking.equals(restarted.trackingId()));
         check("stage variable is shipped", "shipped".equals(new WorkflowClient(conductor.client()).getWorkflow(run.workflowId(), false).getVariables().get("stage")));
+    }
 
+    @Test
+    void everyRerunOfADecisionMadeInCode() throws Exception {
         checkReruns(conductor);
-        checkForkReruns(conductor);
-        checkLoopReruns(conductor);
-        checkSwitchLane(conductor);
-        checkFleet(conductor);
+    }
 
+    @Test
+    void rerunsInsideAFork() throws Exception {
+        checkForkReruns(conductor);
+    }
+
+    @Test
+    void rerunsInsideTheLoopsTheServerRuns() throws Exception {
+        checkLoopReruns(conductor);
+    }
+
+    @Test
+    void aJoinOfALaneEndingInADecisionWaitsForTheChosenCase() {
+        checkSwitchLane(conductor);
+    }
+
+    @Test
+    void theFleet() throws Exception {
+        checkFleet(conductor);
+    }
+
+    @Test
+    void theScheduleWorkflowRunsOnTheScheduler() throws Exception {
         // @Schedule registered the workflow with the scheduler, which runs it every 5 seconds
         check("the @Schedule workflow ran on the scheduler", waitFor(() -> ShipmentTasks.pings.get() >= 2, 60));
-        post(conductor, "/scheduler/schedules/native_ping_every_5s/pause", null, ConductorClientRequest.Method.PUT);
-
-        conductor.close();
-        client.shutdown();
-        System.out.println();
-        System.out.println(failures.isEmpty() ? "OPERATOR CHECKS PASSED" : "OPERATOR CHECKS FAILED: " + failures);
-        System.exit(failures.isEmpty() ? 0 : 1);
     }
 
     private static final String FIRST = "x/ran-x/after-ran-x";
@@ -469,9 +505,6 @@ public class OperatorChecks {
     }
 
     private static void check(String what, boolean ok) {
-        System.out.println((ok ? "  PASS  " : "  FAIL  ") + what);
-        if (!ok) {
-            failures.add(what);
-        }
+        assertTrue(ok, what);
     }
 }

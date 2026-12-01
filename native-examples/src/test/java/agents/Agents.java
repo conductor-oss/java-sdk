@@ -12,8 +12,6 @@
  */
 package agents;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,17 +21,8 @@ import java.util.concurrent.Future;
 
 import org.conductoross.conductor.sdk.AgentCall;
 import org.conductoross.conductor.sdk.AgentCall.AgentResult;
-import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.Workflow;
-import org.conductoross.conductor.sdk.WorkflowHandle;
-import org.conductoross.conductor.sdk.testing.DurableReplay;
-
-import com.netflix.conductor.client.http.ConductorClient;
-import com.netflix.conductor.client.http.ConductorClientRequest;
-
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 import static org.conductoross.conductor.sdk.Conductor.agent;
 import static org.conductoross.conductor.sdk.Conductor.async;
@@ -79,13 +68,8 @@ import static org.conductoross.conductor.sdk.Conductor.join;
  * <p>Runs against the stub agent in {@code native-examples/stubs/ai_stub.py}, which answers by
  * markers in the text: {@code [slow N]} (works for N seconds), {@code [ask]}, {@code [fail]},
  * {@code [data]}. Push notifications need the server started with {@code
- * --conductor.a2a.callback.url=http://localhost:8099}.
- *
- * <pre>
- *   python3 native-examples/stubs/ai_stub.py 8765 &amp;
- *   CONDUCTOR_SERVER_URL=http://localhost:8099/api CONDUCTOR_DEV=true \
- *     java -cp "native-examples/build/install/native-examples/lib/*" agents.Agents [worker]
- * </pre>
+ * conductor.a2a.callback.url}, its own URL as the agent reaches it. {@link AgentsServerTest} runs
+ * it against a server in Docker ({@code ./gradlew :native-examples:serverTest}).
  */
 public class Agents {
 
@@ -169,86 +153,5 @@ public class Agents {
                 "charge FAILED",
                 "completed: Done: Find tickets like " + id,
                 "completed: Done: Audit the account behind " + id);
-    }
-
-    /** {@code worker}: host the code only, for runs started on the server. */
-    @SuppressWarnings("unchecked")
-    public static void main(String[] args) throws Exception {
-        ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
-        conductor.workflows(Agents.class).start();
-        if (args.length > 0 && args[0].equals("worker")) {
-            System.out.println("support_agents worker started");
-            Thread.currentThread().join();
-        }
-        String agentUrl = System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765");
-        String id = "T-" + System.currentTimeMillis() % 100000;
-        WorkflowHandle<List<String>> run = conductor.start(Agents::run, new Ticket(id, agentUrl));
-        System.out.println("execution: " + run.workflowId());
-        List<String> result;
-        try {
-            run.completeTask("refund_choice", new Choice("card"), Duration.ofMinutes(2));
-            result = run.result(Duration.ofMinutes(3));
-        } catch (RuntimeException e) {
-            System.out.println("AGENTS FAILED: " + e.getMessage());
-            System.exit(1);
-            return;
-        }
-        result.forEach(line -> System.out.println("  " + line));
-
-        Map<String, Object> wf = client.execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
-                .path("/workflow/" + run.workflowId()).addQueryParam("includeTasks", true).build(),
-                new TypeReference<Map<String, Object>>() {}).getData();
-        List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
-        List<String> failed = new ArrayList<>();
-        if (!expected(id).equals(result)) {
-            failed.add("result: expected " + expected(id));
-        }
-        long agentCalls = tasks.stream().filter(t -> "AGENT".equals(t.get("taskType"))).map(t -> t.get("referenceTaskName"))
-                .distinct().count();
-        if (agentCalls != 9) {
-            failed.add("9 AGENT calls, got " + agentCalls);
-        }
-        Map<String, Object> research = task(tasks, "research");
-        if (((Number) research.get("pollCount")).intValue() < 3) {
-            failed.add("the server polled the long-running agent: pollCount " + research.get("pollCount"));
-        }
-        Map<String, Object> audit = task(tasks, "audit");
-        if (!"a2a-callback".equals(audit.get("workerId"))
-                || ((Map<String, Object>) audit.get("outputData")).get("pushToken") == null) {
-            failed.add("the agent's callback completed the audit: workerId " + audit.get("workerId"));
-        }
-        if (endTime(task(tasks, "refund_2")) >= endTime(research)) {
-            failed.add("the workflow went on while the long-running agents worked");
-        }
-        Object asked = ((Map<String, Object>) task(tasks, "refund").get("outputData")).get("taskId");
-        Object answered = ((Map<String, Object>) task(tasks, "refund_2").get("inputData")).get("taskId");
-        if (asked == null || !asked.equals(answered)) {
-            failed.add("the answer continues the agent task that asked: " + asked + " / " + answered);
-        }
-        long charges = tasks.stream().filter(t -> "charge".equals(t.get("referenceTaskName"))).count();
-        if (charges != 2) {
-            failed.add("the failing agent was tried twice (one retry), got " + charges);
-        }
-        Path file = Files.createTempDirectory("agents").resolve(run.workflowId() + ".json");
-        Files.writeString(file, new ObjectMapper().writeValueAsString(wf));
-        try {
-            DurableReplay.assertCompatible(Agents.class, file);
-        } catch (Throwable e) {
-            failed.add("replay: " + e.getMessage());
-        }
-
-        conductor.close();
-        client.shutdown();
-        System.out.println(failed.isEmpty() ? "AGENTS PASSED" : "AGENTS FAILED: " + failed);
-        System.exit(failed.isEmpty() ? 0 : 1);
-    }
-
-    private static long endTime(Map<String, Object> task) {
-        return ((Number) task.get("endTime")).longValue();
-    }
-
-    private static Map<String, Object> task(List<Map<String, Object>> tasks, String ref) {
-        return tasks.stream().filter(t -> ref.equals(t.get("referenceTaskName"))).reduce((a, b) -> b).orElseThrow();
     }
 }

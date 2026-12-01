@@ -21,7 +21,6 @@ import java.util.concurrent.*;
 import org.conductoross.conductor.sdk.*;
 import org.conductoross.conductor.sdk.testing.DurableReplay;
 
-import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 import com.netflix.conductor.sdk.workflow.task.*;
@@ -37,14 +36,13 @@ import static org.conductoross.conductor.sdk.Conductor.*;
  * that every task ran in the right branch, that no preview was scheduled, and that the finished
  * execution replays against its code.
  *
- * <pre>
- *   CONDUCTOR_SERVER_URL=http://localhost:8099/api CONDUCTOR_DEV=true \
- *     java -cp "native-examples/build/install/native-examples/lib/*" conformance.Conformance [id regex]
- * </pre>
+ * <p>{@link ConformanceServerTest} runs every case against a server in Docker ({@code ./gradlew
+ * :native-examples:serverTest}), {@link ConformanceTest} in memory, and {@link ConformanceChaos}
+ * under worker faults ({@code workflow-chaos.sh}).
  *
- * Exits non-zero when anything fails. Graphs are written as text: {@code ;} is sequence, {@code
- * sw[key:steps|...]} a switch, {@code fork{a|b}} a fork, {@code loop(steps)} a loop, {@code ~} a
- * dynamic fork and {@code *} a preview entry.
+ * <p>Graphs are written as text: {@code ;} is sequence, {@code sw[key:steps|...]} a switch, {@code
+ * fork{a|b}} a fork, {@code loop(steps)} a loop, {@code ~} a dynamic fork and {@code *} a preview
+ * entry.
  */
 public class Conformance {
 
@@ -670,45 +668,10 @@ public class Conformance {
             Map<String,Boolean> preview = new HashMap<>();
             invariants(defTasks, byRef, preview, bad, true);
             for (String ref : byRef.keySet()) { String base = ref.replaceAll("__\\d+$", ""); if (!preview.containsKey(base) && !allRefs(defTasks).contains(base)) bad.add("task " + ref + " is not in the definition"); }
-            System.out.println("TREE " + k.id + " " + status + " " + tree);
             Path p = dir.resolve(k.id + ".json"); Files.write(p, M.writeValueAsBytes(wf));
             if ("COMPLETED".equals(status) || "FAILED".equals(status)) { try { DurableReplay.assertCompatible(Conformance.class, p); } catch (Throwable t) { bad.add("replay: " + t.getMessage()); } }
             return bad.isEmpty() ? "PASS" : "FAIL " + h.workflowId() + " " + String.join(" ; ", bad);
         } catch (Throwable t) { return "FAIL harness " + h.workflowId() + ": " + t; }
     }
     @SuppressWarnings("unchecked") static Set<String> allRefs(List<Map<String,Object>> l) { Set<String> s = new HashSet<>(); if (l == null) return s; for (var e : l) { s.add((String) e.get("taskReferenceName")); s.addAll(allRefs((List<Map<String,Object>>) e.get("defaultCase"))); s.addAll(allRefs((List<Map<String,Object>>) e.get("loopOver"))); var dc = (Map<String,List<Map<String,Object>>>) e.get("decisionCases"); if (dc != null) dc.values().forEach(v -> s.addAll(allRefs(v))); var f = (List<List<Map<String,Object>>>) e.get("forkTasks"); if (f != null) f.forEach(v -> s.addAll(allRefs(v))); } return s; }
-
-    public static void main(String[] args) throws Exception {
-        if (System.getenv("CONDUCTOR_SERVER_URL") == null) {
-            throw new IllegalStateException("set CONDUCTOR_SERVER_URL to the server to test");
-        }
-        defs();
-        ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor c = Conductor.of(client);
-        c.workflows(Conformance.class).tasks(new T()).start();
-        Path dir = Files.createTempDirectory("conformance");
-        String only = args.length > 0 ? args[0] : null;
-        ExecutorService pool = Executors.newFixedThreadPool(6);
-        Map<String,Future<String>> res = new LinkedHashMap<>();
-        for (Case k : CASES) if (only == null || k.id.matches(only)) res.put(k.id, pool.submit(() -> runCase(c, k, dir)));
-        int pass = 0, fail = 0;
-        for (var e : res.entrySet()) { String r = e.getValue().get(); if (r.equals("PASS")) { pass++; System.out.println("ok   " + e.getKey()); } else { fail++; System.out.println("BAD  " + e.getKey() + ": " + r); } }
-        if (only == null) {
-            var d = Duration.ofSeconds(60);
-            fail += typed("pojo workflow", new Pair("a(i)", 2), c.start(Conformance::pojoWf, new Item("i", List.of("a", "b"))).result(d));
-            fail += typed("int workflow", 42, c.start(Conformance::intWf, 20).result(d));
-            fail += typed("list workflow", List.of("a(p)", "a(q)"), c.start(Conformance::listWf, List.of("p", "q")).result(d));
-        }
-        System.out.println("CONFORMANCE pass=" + pass + " fail=" + fail);
-        pool.shutdown();
-        c.close();
-        client.shutdown();
-        System.exit(fail == 0 ? 0 : 1);
-    }
-
-    private static int typed(String what, Object want, Object got) {
-        boolean ok = want.equals(got);
-        System.out.println((ok ? "ok   " : "BAD  ") + what + (ok ? "" : ": want " + want + " got " + got));
-        return ok ? 0 : 1;
-    }
 }

@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * What an unchecked exception thrown by workflow code does, as {@link Failures#main} shows it
+ * What an unchecked exception thrown by workflow code does, as {@link FailuresServerTest} checks it
  * against a server: thrown by the workflow method it fails the workflow; thrown in an {@code async}
  * lane nothing waits for, it does not.
  */

@@ -451,6 +451,7 @@ The overlapped pause had a continuation that waited 95 s. Meanwhile both other w
 - a replay against the code that matches.
 
 ```
+./gradlew :native-examples:installDist :native-examples:testClasses   # the two suites are test sources
 CHAOS_SERVER_PORT=8099 ./workflow-chaos.sh
 ```
 

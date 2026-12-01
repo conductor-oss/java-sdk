@@ -12,15 +12,11 @@
  */
 package switches;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.Workflow;
-import org.conductoross.conductor.sdk.WorkflowHandle;
 
-import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
@@ -87,29 +83,5 @@ public class Switches {
                 .when("ok", () -> log.add("checked"))
                 .run();
         return log;
-    }
-
-    public static void main(String[] args) {
-        ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
-        conductor.workflows(Switches.class).tasks(new Tasks()).start();
-        List<Input> inputs = List.of(
-                new Input("fast", "eu", "box-1"),      // case fast -> nested eu
-                new Input("fast", "apac", "box-2"),    // case fast -> nested default
-                new Input("skip", "eu", "box-3"),      // empty case
-                new Input("express", "eu", "box-4"),   // default case
-                new Input("slow", "eu", "bad-box"));   // slow, then an unhandled final_check -> FAILED
-        for (Input in : inputs) {
-            WorkflowHandle<List<String>> run = conductor.start(Switches::ship, in);
-            String outcome;
-            try {
-                outcome = String.valueOf(run.result(Duration.ofSeconds(60)));
-            } catch (RuntimeException e) {
-                outcome = "FAILED: " + e.getMessage();
-            }
-            System.out.println(in + " -> " + run.workflowId() + " -> " + outcome);
-        }
-        conductor.close();
-        client.shutdown();
     }
 }

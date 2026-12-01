@@ -18,13 +18,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,7 +29,6 @@ import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.WorkflowHandle;
 import org.conductoross.conductor.sdk.testing.DurableReplay;
 
-import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.client.http.ConductorClientRequest;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -48,10 +43,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * {@code ;} is sequence, {@code throw} the mark where the code threw. Expectations follow the rule
  * that a call is inside an arm when it runs only because that arm was taken.
  *
- * <pre>
- *   CONDUCTOR_SERVER_URL=http://localhost:8099/api CONDUCTOR_DEV=true \
- *     java -cp "native-examples/build/install/native-examples/lib/*" branches.Check [id regex]
- * </pre>
+ * <p>{@link BranchesServerTest} runs every case against a server in Docker ({@code ./gradlew
+ * :native-examples:serverTest}), and {@link BranchesChaos} under worker faults ({@code
+ * workflow-chaos.sh}).
  */
 public class Check {
 
@@ -222,9 +216,9 @@ public class Check {
 
     static Map<Integer, String> markers() throws Exception {
         Map<Integer, String> out = new HashMap<>();
-        Path src = Path.of("native-examples/src/main/java/branches/Branches.java");
+        Path src = Path.of("native-examples/src/test/java/branches/Branches.java");
         if (!Files.exists(src)) {
-            src = Path.of("src/main/java/branches/Branches.java"); // run from native-examples
+            src = Path.of("src/test/java/branches/Branches.java"); // run from native-examples
         }
         List<String> lines = Files.readAllLines(src);
         for (int i = 0; i < lines.size(); i++) {
@@ -325,44 +319,5 @@ public class Check {
         }
         String link = "http://localhost:5173/execution/" + h.workflowId();
         return (bad.isEmpty() ? "PASS " : "FAIL ") + link + (bad.isEmpty() ? "" : "\n      " + String.join("\n      ", bad));
-    }
-
-    public static void main(String[] args) throws Exception {
-        defs();
-        Map<Integer, String> marks = markers();
-        ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
-        conductor.workflows(Branches.class).tasks(new BranchTasks()).start();
-        Path dir = Files.createTempDirectory("branches");
-        String only = args.length > 0 ? args[0] : null;
-        ExecutorService pool = Executors.newFixedThreadPool(6);
-        Map<String, Future<String>> results = new LinkedHashMap<>();
-        for (Case k : CASES) {
-            if (only == null || k.id.matches(only)) {
-                results.put(k.id, pool.submit(() -> {
-                    try {
-                        return run(conductor, k, marks, dir);
-                    } catch (Throwable t) {
-                        return "FAIL (no execution)\n      " + t; // the run is reported, the others go on
-                    }
-                }));
-            }
-        }
-        int pass = 0;
-        int fail = 0;
-        for (Map.Entry<String, Future<String>> e : results.entrySet()) {
-            String r = e.getValue().get();
-            if (r.startsWith("PASS")) {
-                pass++;
-            } else {
-                fail++;
-            }
-            System.out.println((r.startsWith("PASS") ? "ok   " : "BAD  ") + e.getKey() + "  " + r.substring(5));
-        }
-        System.out.println("BRANCHES pass=" + pass + " fail=" + fail);
-        pool.shutdown();
-        conductor.close();
-        client.shutdown();
-        System.exit(fail == 0 ? 0 : 1);
     }
 }

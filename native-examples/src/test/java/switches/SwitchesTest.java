@@ -25,7 +25,7 @@ import switches.Switches.Input;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** The switch edge cases {@link Switches#main} runs against a server, one test each. */
+/** The switch edge cases {@link SwitchesServerTest} runs against a server, one test each. */
 class SwitchesTest {
 
     private final DurableTestEnvironment env =

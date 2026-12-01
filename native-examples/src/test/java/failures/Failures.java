@@ -12,19 +12,10 @@
  */
 package failures;
 
-import java.time.Duration;
-import java.util.List;
-import java.util.Map;
 
-import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.Workflow;
-import org.conductoross.conductor.sdk.WorkflowHandle;
 
-import com.netflix.conductor.client.http.ConductorClient;
-import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
-
-import com.fasterxml.jackson.core.type.TypeReference;
 
 import static org.conductoross.conductor.sdk.Conductor.async;
 
@@ -43,8 +34,8 @@ import static org.conductoross.conductor.sdk.Conductor.async;
  *       ({@code failures_background})
  * </ul>
  *
- * Run against a server ({@code CONDUCTOR_SERVER_URL}); it prints each execution's status, its
- * reason, and the task log.
+ * {@link FailuresServerTest} runs both against a server in Docker ({@code ./gradlew
+ * :native-examples:serverTest}).
  */
 public class Failures {
 
@@ -91,47 +82,5 @@ public class Failures {
             throw new IllegalStateException("audit of " + orderId + " found a mismatch");
         });
         return tasks.ship(tasks.lookup(orderId));
-    }
-
-    public static void main(String[] args) {
-        ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
-        conductor.workflows(Failures.class).tasks(new Tasks()).start();
-
-        report(conductor, conductor.start(Failures::validate, "ord-0"));
-        report(conductor, conductor.start(Failures::validate, "ord-1"));
-        report(conductor, conductor.start(Failures::background, "ord-1"));
-
-        conductor.close();
-        client.shutdown();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void report(Conductor conductor, WorkflowHandle<String> run) {
-        String outcome;
-        try {
-            outcome = "result: " + run.result(Duration.ofSeconds(30));
-        } catch (RuntimeException e) {
-            outcome = e.getClass().getSimpleName() + ": " + e.getMessage();
-        }
-        Map<String, Object> wf = get(conductor, "/workflow/" + run.workflowId(), true, new TypeReference<>() {});
-        System.out.println(wf.get("workflowName") + " " + run.workflowId());
-        System.out.println("  status " + wf.get("status") + ", " + outcome);
-        for (Map<String, Object> task : (List<Map<String, Object>>) wf.get("tasks")) {
-            System.out.println("  task " + task.get("referenceTaskName") + " " + task.get("status"));
-            List<Map<String, Object>> logs = get(conductor, "/tasks/" + task.get("taskId") + "/log", false, new TypeReference<>() {});
-            for (Map<String, Object> log : logs == null ? List.<Map<String, Object>>of() : logs) {
-                System.out.println("    log: " + log.get("log"));
-            }
-        }
-    }
-
-    private static <T> T get(Conductor conductor, String path, boolean includeTasks, TypeReference<T> type) {
-        ConductorClientRequest.Builder request =
-                ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET).path(path);
-        if (includeTasks) {
-            request.addQueryParam("includeTasks", true);
-        }
-        return conductor.client().execute(request.build(), type).getData();
     }
 }

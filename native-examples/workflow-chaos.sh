@@ -10,7 +10,8 @@ set -u
 case ",${CHAOS_SERVER_PORT:-8099},${CHAOS_PROXY_PORT:-18198}," in *,8080,*) echo "refusing to touch port 8080"; exit 2;; esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LIB="$HERE/build/install/native-examples/lib"
-[ -d "$LIB" ] || { echo "run ./gradlew :native-examples:installDist first"; exit 2; }
+TESTS="$HERE/build/classes/java/test" # the branches and conformance suites are test sources
+[ -d "$LIB" ] && [ -d "$TESTS" ] || { echo "run ./gradlew :native-examples:installDist :native-examples:testClasses first"; exit 2; }
 JAVA="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 cd "$HERE"
-exec "$JAVA" -cp "$LIB/*" durability.WorkflowChaos
+exec "$JAVA" -cp "$LIB/*:$TESTS" durability.WorkflowChaos

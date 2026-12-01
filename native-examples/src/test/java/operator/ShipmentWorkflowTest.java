@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The shipment, in memory: the packing station drops the first request and the retry recovers it;
  * the label task fails while the carrier is down and the code does not catch it. Retry, rerun from
  * a task, restart and the failure workflow the server starts need a server: see {@link
- * OperatorChecks}.
+ * OperatorServerTest}.
  */
 class ShipmentWorkflowTest {
 

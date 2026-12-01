@@ -43,17 +43,17 @@ public interface ChaosSuite {
      * implements this interface, such as {@code examples.ex18_chaos_testing.TripBookingChaos}.
      */
     static ChaosSuite named(String name) {
-        return switch (name) {
-            case "branches" -> new branches.BranchesChaos();
-            case "conformance" -> new conformance.ConformanceChaos();
-            default -> {
-                try {
-                    yield (ChaosSuite) Class.forName(name).getDeclaredConstructor().newInstance();
-                } catch (ReflectiveOperationException | ClassCastException e) {
-                    throw new IllegalArgumentException("no chaos suite named " + name
-                            + "; there are branches, conformance, or the name of a ChaosSuite class", e);
-                }
-            }
+        // branches and conformance are test sources: workflow-chaos.sh puts them on the class path
+        String type = switch (name) {
+            case "branches" -> "branches.BranchesChaos";
+            case "conformance" -> "conformance.ConformanceChaos";
+            default -> name;
         };
+        try {
+            return (ChaosSuite) Class.forName(type).getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            throw new IllegalArgumentException("no chaos suite named " + name
+                    + "; there are branches, conformance, or the name of a ChaosSuite class", e);
+        }
     }
 }

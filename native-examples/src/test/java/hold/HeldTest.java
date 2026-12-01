@@ -23,14 +23,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
- * {@link Held} on the good build: the run {@code good <id>} completes. The bad build and the hold
- * are about an execution recorded by one build and continued by another, which needs a server.
+ * {@link Held} on the good build. The bad build and the hold are about an execution recorded by one
+ * build and continued by another, which needs a server: {@link HeldServerTest}.
  */
 class HeldTest {
 
     @Test
     void theGoodBuildCallsFirstSleepsThenCallsFirstOnItsResult() {
-        assertFalse(Held.BAD, "run without -Dbuild=bad");
         DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(Held.class).tasks(new Held.Tasks());
 
         TestRun<String> run = env.start(Held::run, "x");

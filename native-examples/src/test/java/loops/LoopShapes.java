@@ -19,11 +19,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.conductoross.conductor.sdk.Backoff;
-import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.Workflow;
-import org.conductoross.conductor.sdk.WorkflowHandle;
 
-import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
@@ -60,10 +57,8 @@ import static org.conductoross.conductor.sdk.Conductor.workflowId;
  * Use plain Java by default. Reach for doWhile to name the loop, and for forEach or repeatUntil
  * when one task repeats many times and waking the code for each call is not worth it.
  *
- * <pre>
- *   CONDUCTOR_SERVER_URL=http://localhost:8099/api CONDUCTOR_DEV=true \
- *     java -cp "native-examples/build/install/native-examples/lib/*" loops.LoopShapes [worker]
- * </pre>
+ * <p>{@link LoopShapesServerTest} runs it against a server in Docker ({@code ./gradlew
+ * :native-examples:serverTest}).
  */
 public class LoopShapes {
 
@@ -170,24 +165,4 @@ public class LoopShapes {
             "did for 0", "did for 1", "did for 2", "did three_rounds 0", "did three_rounds 1", "did three_rounds 2",
             "did a", "did b", "did x", "did y",
             "polled 3", "polled 3");
-
-    /** {@code worker}: host the code and its tasks only, for runs started on the server. */
-    public static void main(String[] args) throws InterruptedException {
-        ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
-        conductor.workflows(LoopShapes.class).tasks(new Tasks()).start();
-        if (args.length > 0 && args[0].equals("worker")) {
-            System.out.println("loop_shapes worker started");
-            Thread.currentThread().join();
-        }
-        WorkflowHandle<List<String>> run = conductor.start(LoopShapes::run, 2);
-        System.out.println("execution: " + run.workflowId());
-        List<String> result = run.result(Duration.ofSeconds(60));
-        System.out.println("result:    " + result);
-        boolean ok = EXPECTED.equals(result);
-        System.out.println(ok ? "LOOPSHAPES PASSED" : "LOOPSHAPES FAILED: expected " + EXPECTED);
-        conductor.close();
-        client.shutdown();
-        System.exit(ok ? 0 : 1);
-    }
 }
