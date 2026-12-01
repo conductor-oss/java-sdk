@@ -162,7 +162,7 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 | `human(ref)...await(T, timeout)` | HUMAN with a retry-style timeout policy, so a timeout is an empty result, not a failed workflow | when answered or timed out |
 | `http(ref).get/post(...).as(T)` / `.asJson()` | HTTP | when the call completes |
 | `event(ref).to(sink).send(payload)` | EVENT | never |
-| `llm(ref).model(...).prompt(...).as(T)` | LLM_CHAT_COMPLETE | when the call completes |
+| `llm(ref).model(...).prompt(...).as(T)`; `.messages(history)` for a conversation | LLM_CHAT_COMPLETE | when the call completes |
 | `switchOn(name, value).when(key, body)…otherwise(body).get()` / `.run()` | SWITCH named `name` (`evaluatorType: native-code`, `switchCaseValue` the value's string form), with every declared case as a branch and a default branch: the taken case's body runs inline as ordinary workflow code and its calls land inside that branch, in the fragment or after the task the code paused on there; each untaken case shows a preview of the calls its body would have made (`<task>_if_<key>` entries, never run); the first call after the body is anchored after the switch (`metadata.after`). The server records `selectedCase` in the task's output and the UI marks that branch. A key is compared with the value's string form; declaring a key twice is an error at the call | never by itself; the body's calls wake the code as usual |
 | `now()`, `random()` | none; recorded with the continuation | never |
 | `@Variable` fields | workflow variables, written by every continuation's completion (only what changed); readable as `workflow.variables` | never |
