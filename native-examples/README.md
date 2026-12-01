@@ -22,6 +22,9 @@ result.
 | 13 | [Agent](src/main/java/examples/ex13_agent/AgentCalls.java) | `agent(ref)`: a conversation with an A2A agent, and a long-running agent in `async` |
 | 14 | [Agent harness](src/main/java/examples/ex14_agent_harness/AgentHarness.java) | a durable agent loop: a model plans each step, the workflow calls MCP tools, delegates to helper agents and asks a person |
 | 15 | [Strict determinism](src/main/java/examples/ex15_strict_determinism/StrictDeterminism.java) | a workflow that calls `Math.random()`, `UUID.randomUUID()` and `Instant.now()` is refused when its workers start under `strictDeterminism`; the same workflow with `random()`, `once` and `now()` runs |
+| 16 | [Unit testing](src/main/java/examples/ex16_unit_testing/OrderFulfilment.java) | testing a workflow whose workers are all local, with no server ([test](src/test/java/examples/ex16_unit_testing/OrderFulfilmentTest.java)). Each test runs in memory (`DurableTestEnvironment.inMemory()`), then through the real worker path against a server inside the test (`inMemoryServer()`). Timers are skipped, and a Mockito spy makes a worker fail once |
+| 17 | [Remote workers](src/main/java/examples/ex17_remote_workers/Checkout.java) | a workflow that calls workers run by other teams and services: one through a Java interface, one by name ([test](src/test/java/examples/ex17_remote_workers/CheckoutTest.java)). The test mocks the interface with Mockito (`when`, `thenThrow`, `verify`, `inOrder`) and stubs the by-name worker with `env.task(...)` |
+| 18 | [Chaos testing](src/main/java/examples/ex18_chaos_testing/TripBooking.java) | trips booked while workers die, come back and get cut off, each ending as it does without faults. In a unit test, three hosts of an in-memory server under `env.chaos(seed)` ([test](src/test/java/examples/ex18_chaos_testing/TripBookingChaosTest.java)). Against a real server, the harness books the same trips ([`TripBookingChaos`](src/main/java/examples/ex18_chaos_testing/TripBookingChaos.java)) under `harness/workflow-chaos.sh` with worker processes killed, paused and cut off |
 
 Example 15 goes with [Determinism in native workflows](../design/native-workflows/determinism.md),
 which explains why workflow code must take the same path each time it runs and how to write it so.
@@ -72,12 +75,8 @@ Run the examples' tests:
 - `reuse.Reuse`: a workflow that calls workers another team already runs, by name and through a
   typed interface, with a task domain.
 
-## Everything else in this module
+## The SDK's own checks
 
-The other packages are the SDK's own checks, not examples to learn from:
-- `kitchensink`: what `./gradlew :native-examples:run` runs.
-- `primitives`: one workflow per construct, with checks.
-- `agents.Agents`, `conformance`, `branches`, `switches`, `loops`, `operator`, `failures`,
-  `retrythrow` and `hold`: checks against a server.
-- `durability`: the durability bench and its chaos runs.
-- `drawing`: the drawing checks.
+The checks of native workflows themselves (correctness suites in memory and against a server in
+Docker, the kitchensink, the durability bench and its chaos runs, the drawing checks) are not
+examples: they are in the [`harness`](../harness/README.md#native-workflow-harness) module.

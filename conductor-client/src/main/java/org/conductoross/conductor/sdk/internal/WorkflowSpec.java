@@ -49,9 +49,13 @@ public final class WorkflowSpec {
     public final Map<String, Method> queries = new LinkedHashMap<>();
     private Supplier<Object> factory;
 
-    private WorkflowSpec(Method method) {
+    /**
+     * @param type the workflow class: the one hosted and made, which may inherit {@code method}
+     *     from a superclass
+     */
+    private WorkflowSpec(Class<?> type, Method method) {
         Workflow wf = method.getAnnotation(Workflow.class);
-        this.type = method.getDeclaringClass();
+        this.type = type;
         this.method = method;
         method.setAccessible(true);
         this.name = wf.name().isBlank() ? snake(method.getName()) : wf.name();
@@ -75,18 +79,24 @@ public final class WorkflowSpec {
                 }
             }
         }
-        for (Method m : type.getMethods()) {
-            Signal s = m.getAnnotation(Signal.class);
-            Update u = m.getAnnotation(Update.class);
-            Query q = m.getAnnotation(Query.class);
-            if (s != null) {
-                signals.put(s.value().isBlank() ? m.getName() : s.value(), m);
-            }
-            if (u != null) {
-                updates.put(u.value().isBlank() ? m.getName() : u.value(), m);
-            }
-            if (q != null) {
-                queries.put(q.value().isBlank() ? m.getName() : q.value(), m);
+        // handlers of any visibility, the class's own before those it inherits
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                Signal s = m.getAnnotation(Signal.class);
+                Update u = m.getAnnotation(Update.class);
+                Query q = m.getAnnotation(Query.class);
+                if (s != null || u != null || q != null) {
+                    m.setAccessible(true);
+                }
+                if (s != null) {
+                    signals.putIfAbsent(s.value().isBlank() ? m.getName() : s.value(), m);
+                }
+                if (u != null) {
+                    updates.putIfAbsent(u.value().isBlank() ? m.getName() : u.value(), m);
+                }
+                if (q != null) {
+                    queries.putIfAbsent(q.value().isBlank() ? m.getName() : q.value(), m);
+                }
             }
         }
         // its no-argument constructor, or its only constructor with a task stub for each task class
@@ -97,14 +107,31 @@ public final class WorkflowSpec {
         if (method.getAnnotation(Workflow.class) == null) {
             throw new IllegalArgumentException(method + " is not annotated with @Workflow");
         }
-        return new WorkflowSpec(method);
+        return new WorkflowSpec(method.getDeclaringClass(), method);
     }
 
     private static final Map<Method, WorkflowSpec> BY_METHOD = new ConcurrentHashMap<>();
+    private static final Map<List<Object>, WorkflowSpec> BY_TYPE_AND_METHOD = new ConcurrentHashMap<>();
 
     /** The spec of a {@code @Workflow} method, made once per method. */
     public static WorkflowSpec forMethod(Method method) {
         return BY_METHOD.computeIfAbsent(method, WorkflowSpec::of);
+    }
+
+    /**
+     * The spec of a {@code @Workflow} method as the class {@code type} has it: {@code type} itself,
+     * or a subclass that inherits it. Made once per class and method.
+     */
+    public static WorkflowSpec forMethod(Class<?> type, Method method) {
+        if (type == method.getDeclaringClass()) {
+            return forMethod(method);
+        }
+        return BY_TYPE_AND_METHOD.computeIfAbsent(List.of(type, method), k -> {
+            if (!method.getDeclaringClass().isAssignableFrom(type) || method.getAnnotation(Workflow.class) == null) {
+                throw new IllegalArgumentException(type.getName() + " has no @Workflow method " + method.getName());
+            }
+            return new WorkflowSpec(type, method);
+        });
     }
 
     /** All @Workflow methods of a class. */
@@ -112,7 +139,7 @@ public final class WorkflowSpec {
         List<WorkflowSpec> specs = new ArrayList<>();
         for (Method m : type.getMethods()) {
             if (m.getAnnotation(Workflow.class) != null) {
-                specs.add(new WorkflowSpec(m));
+                specs.add(new WorkflowSpec(type, m));
             }
         }
         if (specs.isEmpty()) {
@@ -167,6 +194,23 @@ public final class WorkflowSpec {
             input.put(names[i], Json.plain(args[i]));
         }
         return input;
+    }
+
+    /**
+     * The input of an execution of {@code method} called with {@code args}: by parameter name, or
+     * the argument itself for a single object parameter. A missing single argument is an empty
+     * input. The count must be the method's own, so a method reference cannot reach a method of
+     * another arity.
+     */
+    public static Map<String, Object> startInput(Method method, Object[] args) {
+        if (args.length != method.getParameterCount()) {
+            throw new IllegalArgumentException(method.getDeclaringClass().getSimpleName() + "." + method.getName()
+                    + " takes " + method.getParameterCount() + " argument(s), not " + args.length);
+        }
+        if (args.length == 0 || (args.length == 1 && args[0] == null)) {
+            return new LinkedHashMap<>();
+        }
+        return encodeInput(method, args);
     }
 
     public static Object[] decodeInput(Method method, Map<String, Object> input) {

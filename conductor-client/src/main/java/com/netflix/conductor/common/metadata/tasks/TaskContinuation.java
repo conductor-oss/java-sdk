@@ -12,7 +12,9 @@
  */
 package com.netflix.conductor.common.metadata.tasks;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -35,8 +37,8 @@ import lombok.Setter;
 public class TaskContinuation {
 
     /**
-     * Leased to a worker: offered, and not yet applied or handed back. At most one continuation of
-     * an execution is leased at a time.
+     * Leased to a worker: offered, and not yet applied or handed back. One offer of an execution
+     * is leased at a time: a continuation, with the continuations offered with it ({@code batch}).
      */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean leased;
@@ -89,6 +91,17 @@ public class TaskContinuation {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Map<String, Object> variables;
+
+    /**
+     * On the marker a poll hands out, never stored: the continuations offered with this one, which
+     * the worker runs after it, in this order, and completes with it ({@code batch} in the
+     * completion). Each names its continuation ({@code taskId}, {@code referenceTaskName}, {@code
+     * lane}, {@code n}, {@code retryCount}) and the task its lane waited for ({@code status},
+     * {@code outputData}, {@code reasonForIncompletion}). Sent only to an SDK that registered
+     * {@code native.batch}.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<Map<String, Object>> batch = new ArrayList<>();
 
     @Override
     public String toString() {

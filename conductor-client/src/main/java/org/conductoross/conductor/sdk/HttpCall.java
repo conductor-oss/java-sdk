@@ -40,12 +40,15 @@ public final class HttpCall {
         retries(3, Duration.ofSeconds(1));
     }
 
-    /** Retries after a failure, with exponential backoff from the given delay; default 3 and 1s. */
+    /**
+     * Retries after a failure, with exponential backoff from {@code delay}; default 3 and 1s. A
+     * count of 0 is no retries; the delay is in whole seconds, rounded up, and 0 retries at once.
+     */
     public HttpCall retries(int count, Duration delay) {
         command.fields.put(
                 "taskDefinition",
                 Entries.retryingDefinition(
-                        command.name, count, Math.max(1, delay.toSeconds())));
+                        command.name, Entries.retryCount(count), Entries.retryDelaySeconds(delay)));
         return this;
     }
 

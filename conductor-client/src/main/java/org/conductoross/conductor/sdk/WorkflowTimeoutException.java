@@ -18,8 +18,7 @@ import com.netflix.conductor.common.run.Workflow.WorkflowStatus;
 
 /**
  * Thrown to a client that waited for an execution's result longer than it was willing to: the
- * execution is still going and keeps running. An {@link IllegalStateException}, as before this
- * type existed.
+ * execution is still going and keeps running.
  */
 public class WorkflowTimeoutException extends IllegalStateException {
 
@@ -27,7 +26,8 @@ public class WorkflowTimeoutException extends IllegalStateException {
     private final WorkflowStatus status;
 
     public WorkflowTimeoutException(String workflowId, WorkflowStatus status, Duration waited) {
-        super("execution " + workflowId + " still " + status + " after " + waited);
+        super("execution " + workflowId + " still " + (status == null ? "not ended (its status could not be read)" : status)
+                + " after " + waited);
         this.workflowId = workflowId;
         this.status = status;
     }
@@ -36,7 +36,7 @@ public class WorkflowTimeoutException extends IllegalStateException {
         return workflowId;
     }
 
-    /** What the execution was doing when the wait ended: RUNNING or PAUSED. */
+    /** What the execution was doing when the wait ended: RUNNING or PAUSED; null when it could not be read. */
     public WorkflowStatus getStatus() {
         return status;
     }

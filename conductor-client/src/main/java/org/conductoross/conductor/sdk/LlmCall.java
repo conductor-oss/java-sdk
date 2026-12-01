@@ -33,15 +33,15 @@ public final class LlmCall {
     }
 
     /**
-     * Retries after a failure, with exponential backoff from the given delay; default 3 and 1s.
-     * The server retries an AI task at least once: a count below 1 becomes 3, with linear backoff
-     * from 2 seconds ({@code AIModelTaskMapper}).
+     * Retries after a failure, with exponential backoff from {@code delay}; default 3 and 1s. The
+     * delay is in whole seconds, rounded up. The count must be 1 or more: the server retries a
+     * failed AI task at least once, so a count below 1 is refused rather than changed to its 3.
      */
     public LlmCall retries(int count, Duration delay) {
         command.fields.put(
                 "taskDefinition",
                 Entries.retryingDefinition(
-                        command.name, count, Math.max(1, delay.toSeconds())));
+                        command.name, Entries.aiRetryCount(count), Entries.retryDelaySeconds(delay)));
         return this;
     }
 

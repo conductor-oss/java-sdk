@@ -21,10 +21,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * A read-only view of an execution as the server returns it ({@code GET /workflow/{id}} with
- * tasks): its own grown definition, its tasks, its variables, and the continuation markers (the
- * bootstrap marker in {@code nativeState}, and one on each task the code paused on). Plain JSON
- * maps, as the replay reads and writes entries: definitions are JSON maps throughout.
+ * An execution as the server returns it ({@code GET /workflow/{id}} with tasks): its own grown
+ * definition, its tasks, its variables, and the continuation markers (the bootstrap marker in
+ * {@code nativeState}, and one on each task the code paused on). Plain JSON maps, as the replay
+ * reads and writes entries: definitions are JSON maps throughout.
+ *
+ * <p>The replay only reads it, with two exceptions for an execution whose code is kept parked in
+ * memory: {@link #arrived} adds the task a continuation was handed out with, and
+ * {@link #forgetHistory} drops what the parked lanes never read again.
  */
 public final class Execution {
 
@@ -116,7 +120,7 @@ public final class Execution {
 
     /** The bootstrap marker: the first continuation of the workflow method. */
     @SuppressWarnings("unchecked")
-    public Marker bootstrap() {
+    private Marker bootstrap() {
         Object b = nativeState.get("bootstrap");
         if (!(b instanceof Map)) {
             return null;

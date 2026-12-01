@@ -2,7 +2,7 @@
 
 Status: implemented. The SDK lives in `conductor-client` under `org.conductoross.conductor.sdk`
 (public API), `.internal` (replay engine, host internals) and `.testing` (in-memory test
-environment and replay check). The runnable kitchensink is the `native-examples` module. The
+environment and replay check). The examples are the `native-examples` module; the runnable kitchensink and the SDK's checks, benches and chaos runs are the `harness` module. The
 server side is on `conductor-oss/conductor` branch `design/native-workflows`; its
 `proposals/native-workflows/06-implementation.md` lists what was validated and where the
 implementation differs from this design (fan-out lanes instead of dynamic-fork stages, a
@@ -41,21 +41,21 @@ the graph; everything else is just Java.
 | File | What it is |
 |---|---|
 | `design/native-workflows/determinism.md` | the guide to determinism: how a replay works, what is recorded, what retry and rerun do, how to write a workflow that takes the same path every time, and the strict determinism check |
-| `native-examples/src/main/java/kitchensink/KitchenSinkWorkflow.java` | a plain class whose `@Workflow` method mirrors `rest/src/main/resources/kitchensink/kitchensink.json` in section 1, and adds timers, loops, signals, updates, queries, human tasks, callbacks, compensation and LLM in section 2, iteration, MCP and A2A agents in section 3, the constructs composed inside each other in section 4, and Conductor's own constructs in section 5 (`switchOn`, `doWhile`, `forEach`, `repeatUntil`, `fanOut`, a workflow started by name, `random()`, `workflowId()`); sections 1 to 4 decide with plain `if` and `switch` and loop with plain `for` and `while` |
-| `native-examples/src/main/java/kitchensink/SubFlow.java` | `sub_flow_1` as a `@Workflow` method, called as a typed child |
-| `native-examples/src/main/java/kitchensink/KitchenSinkTasks.java` | the tasks: today's `@WorkerTask` class, unchanged |
-| `native-examples/src/main/java/kitchensink/KitchenSinkModel.java` | input, output and payload records |
-| `native-examples/src/main/java/kitchensink/Main.java` | host and client through one `Conductor` entry point |
+| `harness/src/main/java/kitchensink/KitchenSinkWorkflow.java` | a plain class whose `@Workflow` method mirrors `rest/src/main/resources/kitchensink/kitchensink.json` in section 1, and adds timers, loops, signals, updates, queries, human tasks, callbacks, compensation and LLM in section 2, iteration, MCP and A2A agents in section 3, the constructs composed inside each other in section 4, and Conductor's own constructs in section 5 (`switchOn`, `doWhile`, `forEach`, `repeatUntil`, `fanOut`, a workflow started by name, `random()`, `workflowId()`); sections 1 to 4 decide with plain `if` and `switch` and loop with plain `for` and `while` |
+| `harness/src/main/java/kitchensink/SubFlow.java` | `sub_flow_1` as a `@Workflow` method, called as a typed child |
+| `harness/src/main/java/kitchensink/KitchenSinkTasks.java` | the tasks: today's `@WorkerTask` class, unchanged |
+| `harness/src/main/java/kitchensink/KitchenSinkModel.java` | input, output and payload records |
+| `harness/src/main/java/kitchensink/Main.java` | host and client through one `Conductor` entry point |
 | `native-examples/src/main/java/examples/` | the examples to learn from, numbered in reading order (`native-examples/README.md`): hello world, conditionals, loops, parallel, sub workflows, signals, timers, error handling, HTTP, human in the loop, LLM, MCP, an agent, and an agent harness; one file each, with a Gradle task per example (`./gradlew :native-examples:ex01_hello_world`) and an in-memory test in `src/test/java/examples` |
-| `native-examples/src/main/java/primitives/` | one workflow per construct, each file showing its alternatives side by side: `TaskCalls` (stub, by name), `SwitchCase` (`if`, `switch` over strings, ints and enums, switch expressions, `switchOn`), `Loops` (`for`, for-each, `while`, `do`-`while`, `doWhile`, `forEach`, `repeatUntil`), `Parallel` (`async`, `join`, `fanOut`), `SubWorkflows` (`child`, `startWorkflow`), `Timers` (`sleep`, `sleepUntil`, `awaitCondition`, `@Schedule`), `Messages` (`@Variable`, `@Signal`, `@Update`, `@Query`), `Errors` (retries, `TaskFailure`, compensation, failing the run), `SideEffects` (`once`, `now`, `random`, `workflowId`), `SystemTasks` (HTTP, event, human, external wait, LLM, MCP, agent); `primitives.Main` runs them all against a server, checks each result and the execution, and replays each execution against its code |
-| `native-examples/src/main/java/conformance/Conformance.java` | 160 scenarios against a server, each with an expected result and graph; exits non-zero on any failure |
-| `native-examples/src/main/java/loops/LoopShapes.java` | each loop shape written twice, in plain Java and with its construct: `do`-`while` and `doWhile`, `for (;;)` with a break and `doWhile`, for-each and `forEach`, a polling `while` and `repeatUntil`; checks the result against a server |
+| `harness/src/main/java/primitives/` | one workflow per construct, each file showing its alternatives side by side: `TaskCalls` (stub, by name), `SwitchCase` (`if`, `switch` over strings, ints and enums, switch expressions, `switchOn`), `Loops` (`for`, for-each, `while`, `do`-`while`, `doWhile`, `forEach`, `repeatUntil`), `Parallel` (`async`, `join`, `fanOut`), `SubWorkflows` (`child`, `startWorkflow`), `Timers` (`sleep`, `sleepUntil`, `awaitCondition`, `@Schedule`), `Messages` (`@Variable`, `@Signal`, `@Update`, `@Query`), `Errors` (retries, `TaskFailure`, compensation, failing the run), `SideEffects` (`once`, `now`, `random`, `workflowId`), `SystemTasks` (HTTP, event, human, external wait, LLM, MCP, agent); `PrimitivesServerTest` runs them all against a server in Docker, checks each result and the execution, and replays each execution against its code |
+| `harness/src/main/java/conformance/Conformance.java` | 160 scenarios, each with an expected result and graph: in memory (`ConformanceTest`), against a server in Docker (`ConformanceServerTest`, `./gradlew :harness:serverTest`) and under worker faults (`workflow-chaos.sh`) |
+| `harness/src/main/java/loops/LoopShapes.java` | each loop shape written twice, in plain Java and with its construct: `do`-`while` and `doWhile`, `for (;;)` with a break and `doWhile`, for-each and `forEach`, a polling `while` and `repeatUntil`; checks the result against a server |
 | `native-examples/src/main/java/agents/SupportTicket.java` | an agentic customer-service ticket: a model (LLM_CHAT_COMPLETE) reads the ticket and answers, as a typed `Routing` record, which team should take it; a `switchOn` on that team hands the ticket to the team's agent (AGENT over A2A), or to a person (HUMAN) when no team fits; a second model call drafts the customer's reply. Runs against the stub's chat model through the server's LiteLLM provider (`--conductor.ai.litellm.baseURL=http://localhost:8765`); `SupportTicketTest` runs it in process with stubbed answers |
 | `native-examples/src/main/java/agents/SupportDesk.java` | the same for an inbox of tickets, all at once: `fanOut` over the tickets, each handled by `SupportTicket`'s code |
-| `native-examples/src/main/java/agents/Agents.java` | AI agents through AGENT tasks against the stub A2A agent (`native-examples/stubs/ai_stub.py`): two long-running agents started in `async` lanes while the workflow goes on, one polled (`pollInterval`) and one calling back (`pushNotifications`, which needs `conductor.a2a.callback.url`), joined at the end; a conversation (`agent(ref)` is the conversation; each `ask` continues it), a header, structured output in an artifact, an agent that asks for input answered by a person, and a failing agent caught as `TaskFailure`; checks the result and the execution against a server |
-| `native-examples/src/main/java/switches/Switches.java` | `switchOn` edge cases against a server: a case with tasks, a nested switch, an empty case, the default case, and a value no case handles (the workflow fails) |
-| `native-examples/src/main/java/failures/Failures.java` | an unchecked exception from workflow code: thrown by the workflow method it fails the workflow with the exception as the reason; thrown in an `async` lane nothing joins, the workflow completes and the exception is in the log of the task the lane ran last |
-| `native-examples/src/test/java/kitchensink/KitchenSinkTest.java` | unit tests with a mocked task class and the in-memory environment, plus a replay test |
+| `harness/src/main/java/agents/Agents.java` | AI agents through AGENT tasks against the stub A2A agent (`native-examples/stubs/ai_stub.py`): two long-running agents started in `async` lanes while the workflow goes on, one polled (`pollInterval`) and one calling back (`pushNotifications`, which needs `conductor.a2a.callback.url`), joined at the end; a conversation (`agent(ref)` is the conversation; each `ask` continues it), a header, structured output in an artifact, an agent that asks for input answered by a person, and a failing agent caught as `TaskFailure`; checks the result and the execution against a server |
+| `harness/src/main/java/switches/Switches.java` | `switchOn` edge cases against a server: a case with tasks, a nested switch, an empty case, the default case, and a value no case handles (the workflow fails) |
+| `harness/src/main/java/failures/Failures.java` | an unchecked exception from workflow code: thrown by the workflow method it fails the workflow with the exception as the reason; thrown in an `async` lane nothing joins, the workflow completes and the exception is in the log of the task the lane ran last |
+| `harness/src/test/java/kitchensink/KitchenSinkTest.java` | unit tests with a mocked task class and the in-memory environment, plus a replay test |
 
 ## Round 4: what changed and why
 
@@ -198,11 +198,11 @@ referenced unambiguously, and the compiler says so. Do not overload them.
 |---|---|---|
 | failure workflow | `@Workflow(failureWorkflow = "name", failureWorkflowVersion = n)` | started when the execution fails or times out, with `workflowId`, `reason` and `failureStatus` in its input; the failed execution's output gets `conductor.failure_workflow` |
 | schedule | `@Schedule(cron = "0 0 9 * * MON-FRI", zone = "UTC", input = "{}")` on the `@Workflow` method, repeatable | registered with the Conductor scheduler (`POST /api/scheduler/schedules`) when the workers start; needs `conductor.scheduler.enabled=true`. Registration overwrites the schedule, including `paused`, so a schedule paused in the UI is resumed by the next worker start unless the annotation says `paused = true` |
-| priority | `conductor.workflow(X::run).priority(5).start(input)` | the execution's priority (0 to 99), used to order its tasks in the queues |
+| priority | `conductor.newExecution(X::run).priority(5).start(input)` | the execution's priority (0 to 99), used to order its tasks in the queues |
 | continuation timeout | `conductor.workflows(X.class).continuationTimeout(Duration.ofSeconds(30))`, or `conductor.workflow.<name>.continuationTimeout` / `conductor.workflow.all.continuationTimeout` (seconds, or ISO-8601 such as `PT2M`) | the continuation lease (`metadata.native.continuationTimeoutSeconds`): how long a continuation handed to a worker may go unanswered before the server hands it to another worker; 30 s by default, an hour in dev mode; must exceed the longest replay |
 | code kept in memory | `conductor.workflows(X.class).parkTimeout(Duration.ofHours(1))`, or `conductor.workflow.<name>.parkTimeout` / `conductor.workflow.all.parkTimeout` (seconds, or ISO-8601); `conductor.workflow.<name>.maxParked` (1000). On by default; `parkTimeout=0`, or dev mode, replays every continuation | the execution is pinned to the host that holds it: `nativeState.pinnedTo` and `stamp` from the completion's `pin`; its next continuation is offered to that host's own queue first, and to any host after `conductor.app.nativeWorkflow.pinTimeout` (5 s). See "Code kept in memory" under "How an execution runs" |
 | strict determinism | `conductor.workflow.<name>.strictDeterminism=true`, else `conductor.workflow.all.strictDeterminism`; off by default | none: the host refuses to start when the workflow's code reads a random source or the clock directly (rule 1 under "Rules for workflow code"), instead of warning |
-| hosting | `@Workflow(threadCount = 20, pollingInterval = 100, pollTimeout = 500)`, overridden by `conductor.workflow.<name>.threadCount` (and `pollingInterval`, `pollTimeout`), else `conductor.workflow.all.*`; `conductor.workflow.<name>.paused=true` stops polling | none: each hosted workflow is a `TaskRunner` worker of its code type, as a `@WorkerTask` is of its task type: at most `threadCount` continuations at once (virtual threads), long polls of `pollTimeout` ms, `pollingInterval` ms between empty polls, completed with update-v2, which hands back the next continuation. Properties are system properties, or the Spring environment. A hosted `@WorkerTask` reads `conductor.worker.<task>.*`, else `conductor.worker.all.*`, else its annotation (`threadCount` 1 by default), as `AnnotatedWorkerExecutor` and Spring do |
+| hosting | `@Workflow(threadCount = 20, pollingInterval = 100, pollTimeout = 500)`, overridden by `conductor.workflow.<name>.threadCount` (and `pollingInterval`, `pollTimeout`), else `conductor.workflow.all.*`; `conductor.workflow.<name>.paused=true` stops polling | none: each hosted workflow is a `TaskRunner` worker of its code type, as a `@WorkerTask` is of its task type: at most `threadCount` continuations at once (virtual threads), long polls of `pollTimeout` ms, `pollingInterval` ms between empty polls, each completed with a plain task update (the next continuation comes from the poll, always outstanding). Properties are system properties, or the Spring environment. A hosted `@WorkerTask` reads `conductor.worker.<task>.*`, else `conductor.worker.all.*`, else its annotation (`threadCount` 1 by default), as `AnnotatedWorkerExecutor` and Spring do |
 
 ## The developer's day
 
@@ -218,7 +218,9 @@ cd order-service && ./mvnw -q compile exec:java
   builder, `ConductorClient.fromEnvironment()` (reads `CONDUCTOR_SERVER_URL` and
   `CONDUCTOR_AUTH_KEY`/`CONDUCTOR_AUTH_SECRET`, falling back to the local server), an Orkes
   `ApiClient` with keys, or the Spring bean. `conductor.workflows(...).tasks(...).start()` starts the workers,
-  `conductor.start(Cls::method, input)` starts an execution and returns its `WorkflowHandle`: the
+  `conductor.start(Cls::method, input)` starts an execution and returns its `WorkflowHandle`
+  (a workflow method takes no parameter to four: `start(Cls::method)`, `start(Cls::method, a, b)`,
+  and the same for `execute`, `attach`, `newExecution`, `child` and `startWorkflow`): the
   id, the UI link, signals, updates and queries, and the result, either blocking with
   `result(timeout)` or as a `CompletableFuture` with `resultAsync()`, which completes with the
   return value or with a `WorkflowFailedException`. One thread per `Conductor` checks every pending
@@ -270,21 +272,33 @@ cd order-service && ./mvnw -q compile exec:java
 
 ### Testing
 
-- Tier 1, in memory: `DurableTestEnvironment.inMemory()` runs the workflow code in process and
-  simulates server steps. The task class is a Mockito mock, and `tasks.task1(...)`
-  in the workflow lands on it. Milliseconds per test. `KitchenSinkTest` shows it.
-- Tier 2, embedded: same API on the real server in the same JVM, in-memory persistence; timers run
-  in real time.
-- The graph is assertable: `run.ran("forkx")`, `run.tasks("sub_flow_1")`, `run.task("charge").input()`;
-  a `switchOn` counts as ran under its name (`run.ran("route")`), and in memory
-  (`DirectEngine.switchOn`) the taken body simply runs; a plain `if` or `switch` is code there,
-  not a step.
-- The definition is assertable too, with no server: `Conductor.definitions(Fulfilment.class)`
-  returns the JSON that would be registered (`DiscoveryTest` checks the task names, the fork
-  branches, the switch cases, `inputParameters` and the handler inventory).
-- Replay tests: `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code
-  against an execution exported with `conductor workflow export <id>` and reports divergence.
-- Task classes are plain classes; test them with nothing.
+- **Tier 1, in memory:** `DurableTestEnvironment.inMemory()` runs the workflow code in process and simulates server steps. Milliseconds per test; `KitchenSinkTest` shows it.
+  - **Your task classes:** a call such as `tasks.task1(...)` lands on the registered object: the real class, or a Mockito mock.
+  - **Workers that run elsewhere** (another service or language): stub them by name with `env.task("charge")`. Its methods are `.respond(output)`, `.answer(input -> output)`, `.fail(reason)` (retried as the server retries it, then FAILED) and `.terminal(reason)` (FAILED_WITH_TERMINAL_ERROR at once); `env.task("charge_2")` answers one call.
+  - **Server steps:** HTTP, human, external waits, LLM, MCP and agent steps answer from `env.http(...)`, `env.human(...)` and the other stubs.
+  - **Timers:** skipped, and the run's `now()` moves by what they skipped.
+  - **Failures:** a failed run throws `WorkflowFailedException` with the reason a server gives (`"IllegalStateException: boom"` for an exception the code threw).
+- **Tier 2, the real path:** `DurableTestEnvironment.inMemoryServer()`, the same test API, as Temporal's test environment does it.
+  - **What runs:** a Conductor server for native workflows inside the test's process, with the SDK's real workers, replay and in-memory parking talking to it over HTTP. Task objects run as polled workers. Continuations are offered, leased, fenced and batched as on a server.
+  - **Clock:** while a test waits on `result()`, the server's clock jumps over idle time, so a month-long sleep takes milliseconds.
+  - **What it catches:** what tier 1 cannot, such as replay divergence, lanes and joins across continuations, parking, and how task input reaches a worker. Running the examples' suites this way found that a `null` argument failed its task on a worker.
+  - **Cost:** about 50 ms per test.
+  - **A whole suite:** `CONDUCTOR_TEST_ENGINE=server` runs a suite written for tier 1 this way.
+  - **Differences from tier 1:**
+    - signals and updates go to the running execution;
+    - `ranTasks()` lists the server's tasks: forks first, loop passes as `ref__n`, and a `throw` task where the code threw; `now`, `random` and `once` are not tasks there.
+  - **Chaos in a unit test:** `.hosts(3)` runs the workflows on three hosts. `env.host(i)` kills one, starts it again, cuts it off or heals it, and `env.chaos(seed)` does that at random while executions run. Example 18 shows it.
+  - **Failover:** `ParkedFailoverTest` uses it to check that:
+    - an execution held in memory is handed over within the 5 s pin timeout when its worker goes quiet;
+    - a zombie worker's late completion is refused, and a returning worker replays rather than continuing its stale copy.
+- **What to assert:** the graph, with `run.ran("forkx")`, `run.tasks("sub_flow_1")` and `run.inputOf("charge")`. A failed run can be inspected too. `run.query(...)` reads a `@Query`, and `run.describe()` says what ran (on the server, with inputs and outputs). In tier 1:
+  - a `switchOn` counts as ran under its name (`run.ran("route")`), and the taken body simply runs (`DirectEngine.switchOn`);
+  - a plain `if` or `switch` is code, not a step.
+- **The definition, with no server:** `Conductor.definitions(Fulfilment.class)` returns the JSON that would be registered. `DiscoveryTest` checks the task names, the fork branches, the switch cases, `inputParameters` and the handler inventory.
+- **Replay tests:** `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code against an execution exported with `conductor workflow export <id>`, and reports divergence.
+- **Under faults, on a real server:** `harness/workflow-chaos.sh` runs every branches and conformance case on several worker processes while workers are killed, paused and cut off. Each must end exactly as without faults: same result, same drawing, a replay that matches. Any workflow can be added as a `durability.ChaosSuite` named in `CHAOS_SUITES`, as example 18's `TripBookingChaos` is.
+- **Examples:** 16 (local workers), 17 (remote workers mocked with Mockito) and 18 (chaos) in `native-examples` show each kind of test.
+- **Task classes:** they're plain classes; test them with nothing.
 
 ### Deploying
 
@@ -672,16 +686,16 @@ Latency (push transport) and very large loops (incremental decide) are deferred 
 
 The guarantees and how each was verified are in the server repository's
 `proposals/native-workflows/DURABILITY.md`; how they compare with other durable execution engines
-is in `proposals/native-workflows/COMPARISON.md`. `native-examples/chaos.sh` runs the
+is in `proposals/native-workflows/COMPARISON.md`. `harness/chaos.sh` runs the
 kitchensink while killing and restarting the worker and the server; every check must still pass.
 
 ## Running the kitchensink
 
 ```bash
 export CONDUCTOR_SERVER_URL=http://localhost:8099/api   # a server built from the conductor branch
-./gradlew :native-examples:run     # odd path, even path and charge-failure path, with checks
-./gradlew :native-examples:test    # in-memory tests and the replay test against a recorded execution
+./gradlew :harness:kitchensink    # odd path, even path and charge-failure path, with checks
+./gradlew :harness:test           # in-memory tests and the replay test against a recorded execution
 ```
 
-`operator.OperatorChecks` in the same module exercises retry, rerun from a task and restart on a
+`operator.OperatorServerTest` in the same module (`./gradlew :harness:serverTest`) exercises retry, rerun from a task and restart on a
 native execution.

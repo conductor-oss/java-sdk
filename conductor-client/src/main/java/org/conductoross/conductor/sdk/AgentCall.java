@@ -66,7 +66,7 @@ public final class AgentCall {
     /** What every message of the conversation carries: the agent, headers and how to wait. */
     private final Map<String, Object> input = new LinkedHashMap<>();
     private int retries = 3;
-    private Duration retryDelay = Duration.ofSeconds(1);
+    private long retryDelaySeconds = 1;
     private String contextId;
     /** The agent task waiting for an answer, which the next message answers. */
     private String waitingTaskId;
@@ -137,12 +137,12 @@ public final class AgentCall {
 
     /**
      * Retries after the agent fails, with exponential backoff from {@code delay}; default 3 and 1s.
-     * The server retries an AI task at least once: a count below 1 becomes 3, with linear backoff
-     * from 2 seconds ({@code AIModelTaskMapper}).
+     * The delay is in whole seconds, rounded up. The count must be 1 or more: the server retries a
+     * failed AI task at least once, so a count below 1 is refused rather than changed to its 3.
      */
     public AgentCall retries(int count, Duration delay) {
-        this.retries = count;
-        this.retryDelay = delay;
+        this.retries = Entries.aiRetryCount(count);
+        this.retryDelaySeconds = Entries.retryDelaySeconds(delay);
         return this;
     }
 
@@ -164,7 +164,7 @@ public final class AgentCall {
         if (waitingTaskId != null) {
             command.input.put("taskId", waitingTaskId);
         }
-        command.fields.put("taskDefinition", Entries.retryingDefinition(ref, retries, Math.max(1, retryDelay.toSeconds())));
+        command.fields.put("taskDefinition", Entries.retryingDefinition(ref, retries, retryDelaySeconds));
         command.resultType = AgentResult.class;
         AgentResult reply = (AgentResult) Engine.current().call(command);
         if (reply != null) {

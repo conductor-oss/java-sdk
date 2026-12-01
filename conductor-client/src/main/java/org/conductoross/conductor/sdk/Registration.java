@@ -18,6 +18,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToIntFunction;
 import java.util.function.ToLongFunction;
 
 import org.conductoross.conductor.sdk.internal.Entries;
@@ -44,46 +45,50 @@ final class Registration {
 
     /** @param continuationTimeoutSeconds each workflow's continuation lease, in seconds */
     static void register(ConductorClient client, Collection<WorkflowSpec> specs, List<Object> taskObjects,
-            ToLongFunction<WorkflowSpec> continuationTimeoutSeconds, boolean discover) {
+            ToLongFunction<WorkflowSpec> continuationTimeoutSeconds, ToIntFunction<WorkflowSpec> continuationBatch,
+            boolean discover) {
         Schemas schemas = new Schemas(client);
         // each task's input and output schema references, by task name
         Map<String, Map<String, Object>> taskSchemas = new LinkedHashMap<>();
         List<Map<String, Object>> taskDefs = new ArrayList<>();
+        Map<String, Method> workers = new LinkedHashMap<>();
         for (Object o : taskObjects) {
-            for (Map.Entry<String, Method> e : TaskStubs.workerMethods(o.getClass()).entrySet()) {
-                WorkerTask wt = e.getValue().getAnnotation(WorkerTask.class);
-                Map<String, Object> refs = schemas.refs(
-                        e.getKey(),
-                        JsonSchemas.taskInput(e.getValue()),
-                        JsonSchemas.taskOutput(e.getValue()));
-                taskSchemas.put(e.getKey(), refs);
-                Map<String, Object> def = new LinkedHashMap<>();
-                def.putAll(refs);
-                def.put("name", e.getKey());
-                // Conductor's default of three retries, with exponential backoff from one second
-                def.put("retryCount", wt.retryCount() >= 0 ? wt.retryCount() : 3);
-                def.put("retryLogic", "EXPONENTIAL_BACKOFF");
-                def.put("retryDelaySeconds", wt.retryDelaySeconds() >= 0 ? wt.retryDelaySeconds() : 1);
-                def.put("timeoutSeconds", 0);
-                def.put("responseTimeoutSeconds", wt.responseTimeoutSeconds() > 0 ? wt.responseTimeoutSeconds() : 120);
-                // a worker that dies holding a task: the response timeout reschedules it
-                def.put("timeoutPolicy", "RETRY");
-                def.put("ownerEmail", NATIVE_OWNER);
-                taskDefs.add(def);
+            TaskStubs.workerMethods(o.getClass()).forEach(workers::putIfAbsent);
+        }
+        if (!workers.isEmpty()) {
+            // a task another team already defined keeps its definition and its schemas: its
+            // retries and timeouts are theirs, and this process just becomes one more worker of it
+            for (Map<String, Object> existing : Http.getList(client, "/metadata/taskdefs")) {
+                if (!NATIVE_OWNER.equals(existing.get("ownerEmail"))) {
+                    workers.remove(String.valueOf(existing.get("name")));
+                }
             }
         }
-        if (!taskDefs.isEmpty()) {
-            // a task another team already defined keeps its definition: its retries and
-            // timeouts are theirs, and this process just becomes one more worker of it
-            Map<String, Object> owners = new LinkedHashMap<>();
-            for (Map<String, Object> existing : Http.getList(client, "/metadata/taskdefs")) {
-                owners.put(String.valueOf(existing.get("name")), existing.get("ownerEmail"));
-            }
-            taskDefs.removeIf(d -> owners.containsKey(d.get("name")) && !NATIVE_OWNER.equals(owners.get(d.get("name"))));
+        for (Map.Entry<String, Method> e : workers.entrySet()) {
+            WorkerTask wt = e.getValue().getAnnotation(WorkerTask.class);
+            Map<String, Object> refs = schemas.refs(
+                    e.getKey(),
+                    JsonSchemas.taskInput(e.getValue()),
+                    JsonSchemas.taskOutput(e.getValue()));
+            taskSchemas.put(e.getKey(), refs);
+            Map<String, Object> def = new LinkedHashMap<>();
+            def.putAll(refs);
+            def.put("name", e.getKey());
+            // Conductor's default of three retries, with exponential backoff from one second
+            def.put("retryCount", wt.retryCount() >= 0 ? wt.retryCount() : 3);
+            def.put("retryLogic", "EXPONENTIAL_BACKOFF");
+            def.put("retryDelaySeconds", wt.retryDelaySeconds() >= 0 ? wt.retryDelaySeconds() : 1);
+            def.put("timeoutSeconds", 0);
+            def.put("responseTimeoutSeconds", wt.responseTimeoutSeconds() > 0 ? wt.responseTimeoutSeconds() : 120);
+            // a worker that dies holding a task: the response timeout reschedules it
+            def.put("timeoutPolicy", "RETRY");
+            def.put("ownerEmail", NATIVE_OWNER);
+            taskDefs.add(def);
         }
         List<Map<String, Object>> workflowDefs = new ArrayList<>();
         for (WorkflowSpec spec : specs) {
-            Map<String, Object> def = skeleton(spec, continuationTimeoutSeconds.applyAsLong(spec), discover);
+            Map<String, Object> def = skeleton(spec, continuationTimeoutSeconds.applyAsLong(spec),
+                    continuationBatch.applyAsInt(spec), discover);
             def.putAll(schemas.refs(
                     spec.name,
                     JsonSchemas.workflowInput(spec.method),
@@ -100,6 +105,20 @@ final class Registration {
             Http.put(client, "/metadata/workflow", workflowDefs);
         }
         registerSchedules(client, specs);
+    }
+
+    /** The input of each {@code @Schedule} on a workflow method, as JSON objects; fails on one that is not. */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> scheduleInputs(WorkflowSpec spec) {
+        List<Map<String, Object>> inputs = new ArrayList<>();
+        for (Schedule s : spec.schedules) {
+            try {
+                inputs.add(Json.MAPPER.readValue(s.input(), Map.class));
+            } catch (Exception e) {
+                throw new IllegalArgumentException("@Schedule input of " + spec.name + " is not a JSON object: " + s.input(), e);
+            }
+        }
+        return inputs;
     }
 
     /** Creates or updates a scheduler entry for each {@code @Schedule} on a workflow method. */
@@ -140,7 +159,8 @@ final class Registration {
      * when the class has handlers). The execution's own copy starts empty and grows from there,
      * one fragment per continuation.
      */
-    static Map<String, Object> skeleton(WorkflowSpec spec, long continuationTimeoutSeconds, boolean discover) {
+    static Map<String, Object> skeleton(WorkflowSpec spec, long continuationTimeoutSeconds, int continuationBatch,
+            boolean discover) {
         Map<String, Object> def = new LinkedHashMap<>();
         def.put("name", spec.name);
         def.put("version", spec.version);
@@ -169,6 +189,9 @@ final class Registration {
         // to another (the lease)
         nativeMeta.put("continuationTimeoutSeconds", continuationTimeoutSeconds);
         nativeMeta.put("handlers", spec.hasHandlers());
+        // how many of an execution's continuations a host takes in one offer: the server offers
+        // those runnable at once together, and they complete together (Workers.continueMembers)
+        nativeMeta.put("batch", continuationBatch);
         // The graph discovered from the code, for the definition view and inventory. An
         // execution's own copy of the definition starts empty and grows with what the code calls.
         List<Map<String, Object>> discovered;

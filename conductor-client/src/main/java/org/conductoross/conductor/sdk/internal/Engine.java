@@ -59,7 +59,9 @@ public interface Engine {
     /**
      * A SWITCH on {@code value}: emits the switch with every declared case so the graph shows
      * all branches, runs the body of the case the value selects (or {@code otherwise}), and
-     * returns what it returned. Cases are keyed by the value's string form.
+     * returns what it returned. Cases are keyed by the value's string form. An engine that
+     * replays runs the case the execution recorded for this switch, once it has recorded one,
+     * whatever the value is now.
      */
     Object switchOn(String name, Object value, Map<String, Supplier<?>> cases, Supplier<?> otherwise);
 

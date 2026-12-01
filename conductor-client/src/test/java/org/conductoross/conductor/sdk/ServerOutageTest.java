@@ -14,17 +14,27 @@ package org.conductoross.conductor.sdk;
 
 import java.net.ServerSocket;
 import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -76,6 +86,54 @@ class ServerOutageTest {
             assertEquals(2, rejected.get());
             assertEquals(1, registered.get());
         } finally {
+            conductor.close();
+            server.shutdown();
+        }
+    }
+
+    @Test
+    void aHostClosedWhileItRegistersLogsNoRegistrationFailure() throws Exception {
+        CountDownLatch registering = new CountDownLatch(1);
+        CountDownLatch answer = new CountDownLatch(1);
+        AtomicBoolean gone = new AtomicBoolean();
+        MockWebServer server = new MockWebServer();
+        server.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                String path = request.getPath();
+                if (path.startsWith("/api/metadata/")) {
+                    registering.countDown();
+                    answer.await(5, TimeUnit.SECONDS); // the registration is in flight until then
+                    if (gone.get()) {
+                        return new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START);
+                    }
+                }
+                String body = path.startsWith("/api/tasks/poll") ? "[]" : "{}";
+                return new MockResponse().setHeader("Content-Type", "application/json").setBody(body);
+            }
+        });
+        server.start();
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        Logger log = (Logger) LoggerFactory.getLogger(Workers.class);
+        log.addAppender(logged);
+        Conductor conductor = Conductor.of(ConductorClient.builder().basePath(server.url("/api").toString()).build());
+        try {
+            Workers workers = conductor.workflows(Flow.class).start();
+            assertTrue(registering.await(5, TimeUnit.SECONDS), "the registration started");
+
+            // closed while the registration waits for the server, which then goes away
+            workers.close();
+            gone.set(true);
+            answer.countDown();
+            Thread.sleep(500); // the interrupted registration fails, if it is going to log, by now
+
+            List<String> errors = logged.list.stream().filter(e -> e.getLevel() == Level.ERROR)
+                    .map(ILoggingEvent::getFormattedMessage).toList();
+            assertEquals(List.of(), errors, "the failure of a registration the host itself stopped is not an error");
+        } finally {
+            log.detachAppender(logged);
+            answer.countDown();
             conductor.close();
             server.shutdown();
         }

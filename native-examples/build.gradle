@@ -1,13 +1,8 @@
 plugins {
     id 'java'
-    id 'application'
 }
 
-// Run the kitchensink against a server (CONDUCTOR_SERVER_URL, default http://localhost:8080/api):
-//   ./gradlew :native-examples:run
-application {
-    mainClass = 'kitchensink.Main'
-}
+// Examples to learn from. The SDK's own checks, benches and chaos runs are in the harness module.
 
 dependencies {
     implementation project(':conductor-client')
@@ -25,11 +20,6 @@ compileTestJava.options.compilerArgs << '-parameters'
 
 test {
     useJUnitPlatform()
-}
-
-run {
-    standardInput = System.in
-    environment 'CONDUCTOR_DEV', 'true'
 }
 
 // The examples, in the order to read them (src/main/java/examples, README.md):
@@ -50,6 +40,9 @@ run {
     ex13_agent            : 'AgentCalls',
     ex14_agent_harness    : 'AgentHarness',
     ex15_strict_determinism: 'StrictDeterminism',
+    ex16_unit_testing     : 'OrderFulfilment',
+    ex17_remote_workers   : 'Checkout',
+    ex18_chaos_testing    : 'TripBooking',
 ].each { example, mainClassName ->
     tasks.register(example, JavaExec) {
         group = 'examples'

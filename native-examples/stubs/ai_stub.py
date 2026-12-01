@@ -231,7 +231,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/.well-known/agent"):
             self._send(200, {"name": "kitchensink-agent", "description": "Stub support agent",
-                             "url": f"http://localhost:{PORT}/a2a", "version": "1.0.0",
+                             # as the caller reached this stub: localhost, or its name on a Docker network
+                             "url": f"http://{self.headers.get('Host') or f'localhost:{PORT}'}/a2a", "version": "1.0.0",
                              "protocolVersion": "0.3.0", "capabilities": {"streaming": False},
                              "defaultInputModes": ["text"], "defaultOutputModes": ["text"], "skills": []})
         elif self.path.startswith("/orders/"):

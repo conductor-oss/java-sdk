@@ -42,6 +42,7 @@ import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 
 import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
+import com.netflix.conductor.sdk.workflow.task.OutputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 /**
@@ -56,8 +57,12 @@ final class DirectEngine implements Engine {
     private final String workflowId;
     private final Set<String> used = new HashSet<>();
     final List<String> ran = new ArrayList<>();
+    /** Each task's input, by reference name, as its worker would receive it. */
+    final Map<String, Map<String, Object>> inputs = new LinkedHashMap<>();
     private Group pendingGroup;
     private int blockingCalls;
+    /** How far the run's clock is ahead of the wall clock: the timers it skipped. */
+    private Duration skipped = Duration.ZERO;
     private boolean capture;
 
     DirectEngine(DurableTestEnvironment env, String workflowId) {
@@ -124,25 +129,37 @@ final class DirectEngine implements Engine {
         }
         return switch (cmd.kind) {
             case SIMPLE -> decode(cmd, invokeTask(cmd, ref));
-            case SUB_WORKFLOW -> decode(cmd, Json.encodeOutput(env.runChild(cmd.childMethod, cmd.childInput)));
+            case SUB_WORKFLOW -> decode(cmd, Json.encodeOutput(child(cmd, ref)));
             case START_WORKFLOW, EVENT -> null;
             case WAIT -> {
                 if (!cmd.emptyIsEmpty) {
+                    waited(cmd.input); // a sleep: its time passes
                     yield null;
                 }
                 DurableTestEnvironment.Answer a = answer("external:", cmd, ref);
-                yield a == null || a.timeout ? Optional.empty() : Optional.ofNullable(Json.convert(a.value, cmd.resultType));
+                if (a == null || a.timeout) {
+                    waited(cmd.input); // nothing came: the whole timeout passed
+                    yield Optional.empty();
+                }
+                yield Optional.ofNullable(Json.convert(a.value, cmd.resultType));
             }
             case HUMAN -> {
                 DurableTestEnvironment.Answer a = answer("human:", cmd, ref);
-                yield a == null || a.timeout ? Optional.empty() : Optional.ofNullable(Json.convert(a.value, cmd.resultType));
+                if (a == null || a.timeout) {
+                    if (cmd.fields.get("taskDefinition") instanceof Map<?, ?> def
+                            && def.get("timeoutSeconds") instanceof Number seconds) {
+                        skipped = skipped.plusSeconds(seconds.longValue());
+                    }
+                    yield Optional.empty();
+                }
+                yield Optional.ofNullable(Json.convert(a.value, cmd.resultType));
             }
             case HTTP -> {
                 DurableTestEnvironment.Answer a = answer("http:", cmd, ref);
                 if (a == null || a.failure != null) {
                     throw new TaskFailure(ref, "FAILED", a == null ? "no http stub for " + ref : a.failure);
                 }
-                yield Json.convert(parse(String.valueOf(a.value)), cmd.resultType);
+                yield Json.convert(Waits.parse(String.valueOf(a.value)), cmd.resultType);
             }
             case MCP_LIST, MCP_CALL, AGENT -> {
                 String kind = cmd.kind == Command.Kind.AGENT ? "agent:" : "mcp:";
@@ -162,7 +179,7 @@ final class DirectEngine implements Engine {
                 }
                 Object answer = a.value;
                 if (cmd.resultType != String.class && answer instanceof String text) {
-                    answer = parse(text); // a JSON answer, as the server parses it
+                    answer = Waits.parse(text); // a JSON answer, as the server parses it
                 }
                 yield Json.convert(answer, cmd.resultType);
             }
@@ -175,20 +192,36 @@ final class DirectEngine implements Engine {
         return a != null || cmd.explicitRef == null ? a : env.answers.get(kind + cmd.explicitRef);
     }
 
-    private static Object parse(String json) {
-        try {
-            return Json.MAPPER.readValue(json, Object.class);
-        } catch (Exception e) {
-            return json;
-        }
-    }
 
     private Object decode(Command cmd, Map<String, Object> output) {
-        Object v = Json.decodeOutput(output, cmd.resultType);
+        Object v = cmd.outputKey != null
+                ? Json.convert(output.get(cmd.outputKey), cmd.resultType)
+                : Json.decodeOutput(output, cmd.resultType);
         return cmd.optional ? Optional.ofNullable(v) : v;
     }
 
+    /**
+     * Runs a child workflow to its end. One that fails reaches the parent as a server delivers it: a
+     * {@link TaskFailure} of the parent's SUB_WORKFLOW task, FAILED, with the child's reason.
+     */
+    private Object child(Command cmd, String ref) {
+        try {
+            return env.runChild(cmd.childMethod, cmd.childArgs);
+        } catch (DurableTestEnvironment.SetupError e) {
+            throw e;
+        } catch (TaskFailure | WorkflowFailedException e) {
+            throw new TaskFailure(ref, "FAILED", e.getMessage());
+        } catch (RuntimeException e) {
+            throw new TaskFailure(ref, "FAILED", e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
     private Map<String, Object> invokeTask(Command cmd, String ref) {
+        inputs.put(ref, new LinkedHashMap<>(cmd.input));
+        DurableTestEnvironment.TaskStub stub = env.taskStub(ref, cmd.explicitRef, cmd.name);
+        if (stub != null) {
+            return stubbed(stub, cmd, ref);
+        }
         Method method = cmd.method;
         Object target;
         Object[] args;
@@ -208,15 +241,11 @@ final class DirectEngine implements Engine {
                         : Json.convert(v, method.getGenericParameterTypes()[i]);
             }
         }
-        // Retried like the server retries it: the @WorkerTask retry count (default 3), except
-        // after a NonRetryableException. Delays are skipped.
-        WorkerTask wt =
-                method.getAnnotation(WorkerTask.class);
-        int retries = wt != null && wt.retryCount() >= 0 ? wt.retryCount() : 3;
+        int retries = retries(method);
         method.setAccessible(true);
         for (int attempt = 0; ; attempt++) {
             try {
-                return Json.encodeOutput(method.invoke(target, args));
+                return workerOutput(method, method.invoke(target, args));
             } catch (InvocationTargetException e) {
                 Throwable c = e.getCause();
                 boolean terminal = c instanceof NonRetryableException;
@@ -232,6 +261,43 @@ final class DirectEngine implements Engine {
         }
     }
 
+    /** A task's output as its worker writes it: under its {@code @OutputParam} name, if it has one. */
+    private static Map<String, Object> workerOutput(Method method, Object result) {
+        OutputParam named = method.getAnnotatedReturnType().getAnnotation(OutputParam.class);
+        if (named != null && result != null) {
+            Map<String, Object> output = new LinkedHashMap<>();
+            output.put(named.value(), Json.plain(result));
+            return output;
+        }
+        return Json.encodeOutput(result);
+    }
+
+    /**
+     * Retried like the server retries a task: the {@code @WorkerTask} retry count (default 3),
+     * except after a {@link NonRetryableException}. Delays are skipped.
+     */
+    private static int retries(Method method) {
+        WorkerTask wt = method == null ? null : method.getAnnotation(WorkerTask.class);
+        return wt != null && wt.retryCount() >= 0 ? wt.retryCount() : 3;
+    }
+
+    /** A task answered by its stub, retried as its worker's answers would be. */
+    private Map<String, Object> stubbed(DurableTestEnvironment.TaskStub stub, Command cmd, String ref) {
+        stub.requireAnswer();
+        int retries = retries(cmd.method);
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return Json.encodeOutput(stub.answer(new LinkedHashMap<>(cmd.input)));
+            } catch (NonRetryableException e) {
+                throw new TaskFailure(ref, "FAILED_WITH_TERMINAL_ERROR", e.getMessage() == null ? e.toString() : e.getMessage());
+            } catch (RuntimeException e) {
+                if (attempt >= retries) {
+                    throw new TaskFailure(ref, "FAILED", e.getMessage() == null ? e.toString() : e.getMessage());
+                }
+            }
+        }
+    }
+
     @Override
     public Object switchOn(String name, Object value, Map<String, Supplier<?>> cases, Supplier<?> otherwise) {
         settleGroup();
@@ -242,7 +308,9 @@ final class DirectEngine implements Engine {
         if (body == null) {
             throw new WorkflowFailedException("switch " + name + " has no case for " + key);
         }
-        return body.get();
+        Object result = body.get();
+        settleGroup(); // lanes the case started are forked inside it, as Replayer forks them
+        return result;
     }
 
     @Override
@@ -258,7 +326,23 @@ final class DirectEngine implements Engine {
     public Instant now() {
         settleGroup();
         ran.add(alloc("now"));
-        return Instant.now();
+        return clock();
+    }
+
+    /** The run's time: the wall clock plus every timer the run skipped. */
+    private Instant clock() {
+        return Instant.now().plus(skipped);
+    }
+
+    /** A WAIT's time passes: its {@code duration}, or up to its {@code until}. */
+    private void waited(Map<String, Object> input) {
+        Duration duration = Waits.duration(input);
+        Instant until = Waits.until(input);
+        if (duration != null) {
+            skipped = skipped.plus(duration);
+        } else if (until != null && clock().isBefore(until)) {
+            skipped = skipped.plus(Duration.between(clock(), until));
+        }
     }
 
     @Override
@@ -280,7 +364,7 @@ final class DirectEngine implements Engine {
         int before = blockingCalls;
         Group saved = pendingGroup;
         pendingGroup = null;
-        DirectFuture<T> p = new DirectFuture<>();
+        DirectFuture<T> p = new DirectFuture<>(this);
         try {
             p.value = body.get();
         } catch (RuntimeException e) {
@@ -331,7 +415,9 @@ final class DirectEngine implements Engine {
         }
         ran.add(alloc("condition"));
         blockingCalls++;
-        return condition.getAsBoolean();
+        // signals and updates were applied before the code started: nothing can make it true now
+        skipped = skipped.plus(timeout);
+        return false;
     }
 
     @Override
@@ -358,6 +444,9 @@ final class DirectEngine implements Engine {
         Object result = null;
         TaskFailure failed = null;
         for (int i = 0; i < backoff.attempts(); i++) {
+            // the server waits out the backoff before each check (Replayer.loopEntry)
+            long wait = Math.round(backoff.interval().toSeconds() * Math.pow(backoff.factor(), i));
+            skipped = skipped.plusSeconds(Math.max(1, Math.min(wait, backoff.max().toSeconds())));
             try {
                 result = execute(check, checkRef);
                 failed = null;
@@ -399,11 +488,18 @@ final class DirectEngine implements Engine {
 
     /** A branch run inline: done by the time async returns. */
     private static final class DirectFuture<T> implements Future<T> {
+        private final DirectEngine engine;
         T value;
         RuntimeException error;
 
+        DirectFuture(DirectEngine engine) {
+            this.engine = engine;
+        }
+
+        /** Waits for the lane, a JOIN on a server: the lanes started so far are forked first. */
         @Override
         public T get() throws ExecutionException {
+            engine.settleGroup();
             if (error != null) {
                 throw new ExecutionException(error);
             }
@@ -446,11 +542,9 @@ final class DirectEngine implements Engine {
         } catch (IllegalAccessException e) {
             throw new IllegalStateException(e);
         } finally {
+            // lanes nothing joined before the method ended: forked, with a detached join
+            engine.settleGroup();
             Engine.CURRENT.set(previous);
         }
-    }
-
-    static Map<String, Object> plainInput(Method method, Object input) {
-        return input == null ? new LinkedHashMap<>() : WorkflowSpec.encodeInput(method, new Object[] {input});
     }
 }

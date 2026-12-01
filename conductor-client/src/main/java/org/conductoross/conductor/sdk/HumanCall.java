@@ -22,8 +22,11 @@ import org.conductoross.conductor.sdk.internal.Engine;
 import org.conductoross.conductor.sdk.internal.Json;
 
 /**
- * A HUMAN task: shown in the UI and the human task API, completed by a person (or any system)
- * with {@code POST /api/tasks/{workflowId}/{ref}/COMPLETED}.
+ * A HUMAN task: shown in the UI, completed by a person (or any system) with {@code POST
+ * /api/tasks/{workflowId}/{ref}/COMPLETED}. The reference name is the one given here the first
+ * time; asked again with the same name in one execution it is {@code <ref>_2}, then {@code
+ * <ref>_3}, as the execution's tasks show. {@code assignee} is part of the task's input, for
+ * whatever shows or routes the task: the server does not act on it.
  */
 public final class HumanCall {
 

@@ -19,8 +19,9 @@ import java.lang.annotation.Target;
 
 /**
  * Marks a method as a native workflow. Any method of any class can be a workflow: its body is
- * ordinary Java, and every static call imported from {@link Conductor} goes to the server and shows
- * in the workflow graph.
+ * ordinary Java. Calls to tasks and to the server steps of {@link Conductor} (sleep, child
+ * workflows, HTTP, human tasks, ...) show in the workflow graph; {@code once}, {@code now}, {@code
+ * random} and {@code workflowId} are recorded values, not steps.
  *
  * <p>The class must have a no-argument constructor, a sole constructor whose parameters are task
  * classes (each gets a stub that schedules its tasks), or be registered with a factory. A new

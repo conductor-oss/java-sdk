@@ -38,7 +38,11 @@ public @interface WorkerTask {
     // a number higher than 1 will have concurrent pollers doing poll and execute
     int pollerCount() default 1;
 
-    /** Retries after a failure, registered with the task definition; -1 keeps the default. */
+    /**
+     * Retries after a failure, registered with the task definition when the native workflow host
+     * ({@code Workers.start}, {@code Conductor.register}) registers it; -1 keeps the default.
+     * Workers started otherwise register nothing.
+     */
     int retryCount() default -1;
 
     /** Seconds between retries, registered with the task definition; -1 keeps the default. */

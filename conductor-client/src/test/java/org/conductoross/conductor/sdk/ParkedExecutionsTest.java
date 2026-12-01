@@ -12,11 +12,15 @@
  */
 package org.conductoross.conductor.sdk;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -45,6 +49,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * An execution's code stays in memory between its continuations, pinned to the worker that holds
@@ -428,5 +434,172 @@ class ParkedExecutionsTest {
         assertNull(parked.take(CODE_TYPE, "wf-1"));
         assertEquals(0, parked.held(CODE_TYPE));
         held.close();
+    }
+
+    @Test
+    void underContentionAnExecutionIsTakenOrClosedNeverBoth() throws Exception {
+        ParkedExecutions parked = new ParkedExecutions();
+        Map<Replayer, AtomicInteger> closes = new ConcurrentHashMap<>();
+        AtomicInteger closedWhileTaken = new AtomicInteger();
+        int threads = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        List<Future<?>> done = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+            int thread = t;
+            done.add(pool.submit(() -> {
+                for (int i = 0; i < 500; i++) {
+                    Replayer replayer = mock(Replayer.class);
+                    AtomicInteger closed = new AtomicInteger();
+                    closes.put(replayer, closed);
+                    doAnswer(call -> closed.incrementAndGet()).when(replayer).close();
+                    // 16 executions shared by the threads, at most 4 held: parks replace, evict
+                    parked.park(CODE_TYPE, "wf-" + (i % 16), replayer, "s", 60_000, 4);
+                    ParkedExecutions.Parked taken = parked.take(CODE_TYPE, "wf-" + ((i * 7 + thread) % 16));
+                    if (taken != null) {
+                        if (closes.get(taken.replayer()).get() != 0) {
+                            closedWhileTaken.incrementAndGet();
+                        }
+                        taken.replayer().close(); // what its continuation does when it is done
+                    }
+                    if (i % 50 == 0) {
+                        parked.dropIdle();
+                    }
+                }
+            }));
+        }
+        for (Future<?> f : done) {
+            f.get();
+        }
+        pool.shutdown();
+        parked.closeAll();
+
+        assertEquals(0, closedWhileTaken.get());
+        assertEquals(0, parked.held(CODE_TYPE));
+        closes.values().forEach(closed -> assertEquals(1, closed.get())); // replaced, evicted, taken or left
+    }
+
+    // ------------------------------------------------------------------ continuations offered together
+
+    public static class Fan {
+        @Workflow(name = "pk_fan")
+        public String run(@InputParam("order") String order) {
+            RAN_FROM_THE_TOP.incrementAndGet();
+            Future<String> a = Conductor.async(() -> TASKS.one("a"));
+            Future<String> b = Conductor.async(() -> TASKS.two("b"));
+            Conductor.join(a, b);
+            return a.resultNow() + b.resultNow();
+        }
+    }
+
+    private static final String FAN_FRESH = "{\"workflowId\":\"wf-1\",\"status\":\"RUNNING\",\"input\":{\"order\":\"o\"},"
+            + "\"variables\":{},\"workflowDefinition\":{\"name\":\"pk_fan\",\"tasks\":[]},\"tasks\":[],"
+            + "\"nativeState\":{\"bootstrap\":{\"leased\":true}}}";
+
+    /** A continuation of {@code lane} as a poll hands it out. */
+    private static Task continuationOf(String taskId, String ref, String lane, int n, Map<String, Object> output,
+                                       String stamp) {
+        Task task = continuation(taskId, ref, n, "COMPLETED", output, stamp, Map.of());
+        task.getWorkflowTask().getMetadata().put("lane", lane);
+        return task;
+    }
+
+    /** The entries of a fragment, nested ones too, by reference name. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Map<String, Object>> entries(Object fragment) {
+        Map<String, Map<String, Object>> found = new HashMap<>();
+        if (fragment instanceof List<?> list) {
+            for (Object e : list) {
+                if (e instanceof List<?>) {
+                    found.putAll(entries(e));
+                } else if (e instanceof Map<?, ?> m) {
+                    found.put((String) m.get("taskReferenceName"), (Map<String, Object>) m);
+                    found.putAll(entries(m.get("forkTasks")));
+                }
+            }
+        }
+        return found;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object meta(Map<String, Object> entry, String key) {
+        return ((Map<String, Object>) entry.get("metadata")).get(key);
+    }
+
+    private static Map<String, Object> member(String ref, Map<String, Object> entry, Map<String, Object> output) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("taskId", "id-" + ref);
+        m.put("referenceTaskName", ref);
+        m.put("lane", meta(entry, "lane"));
+        m.put("n", meta(entry, "continuation"));
+        m.put("retryCount", 0);
+        m.put("status", "COMPLETED");
+        m.put("outputData", output);
+        return m;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void continuationsOfferedTogetherRunOneAfterAnotherAndCompleteTogether() {
+        execution = FAN_FRESH;
+        workers = conductor.workflows(Fan.class).settings(settings::get).start();
+        String fan = "pk_fan.v1.code";
+
+        TaskResult one = workers.process(fan, first(Map.of()));
+        Map<String, Map<String, Object>> drawn = entries(one.getOutputData().get("fragment"));
+        Map<String, Object> a = drawn.get("pk_one");
+        Map<String, Object> b = drawn.get("pk_two");
+        String stamp = (String) pin(one).get("stamp");
+
+        // both lanes' tasks ended: the server offers a's continuation with b's as its member
+        Task offer = continuationOf("id-pk_one", "pk_one", (String) meta(a, "lane"), (int) meta(a, "continuation"),
+                Map.of("result", "a"), stamp);
+        offer.getContinuation().setBatch(List.of(member("pk_two", b, Map.of("result", "b"))));
+        TaskResult two = workers.process(fan, offer);
+
+        assertEquals(TaskResult.Status.COMPLETED, two.getStatus());
+        assertEquals(true, two.getOutputData().get("done")); // lane a returned
+        List<Map<String, Object>> batch = (List<Map<String, Object>>) two.getOutputData().get("batch");
+        assertEquals(1, batch.size());
+        assertEquals("id-pk_two", batch.get(0).get("taskId"));
+        assertEquals(true, batch.get(0).get("done")); // lane b returned
+        assertEquals(2, batch.get(0).get("protocol"));
+        assertEquals(meta(b, "continuation"), batch.get(0).get("n"));
+        assertEquals(0, batch.get(0).get("retryCount"));
+        assertEquals(1, fetched.get()); // both ran from memory
+        assertEquals(1, RAN_FROM_THE_TOP.get());
+        assertEquals(1, workers.parked().batched.get());
+
+        // the join ended: the main lane reads both lanes' results, held in memory
+        Map<String, Object> join = drawn.values().stream().filter(e -> "JOIN".equals(e.get("type"))).findFirst()
+                .orElseThrow();
+        TaskResult three = workers.process(fan, continuationOf("id-join", (String) join.get("taskReferenceName"), "main",
+                (int) meta(join, "continuation"), Map.of(), (String) pin(two).get("stamp")));
+
+        assertEquals(Map.of("result", "ab"), three.getOutputData().get("result"));
+        assertEquals(1, fetched.get());
+        assertEquals(1, RAN_FROM_THE_TOP.get());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aMemberThisHostCannotContinueEndsTheBatchAndTheLanesStayHeld() {
+        execution = FAN_FRESH;
+        workers = conductor.workflows(Fan.class).settings(settings::get).start();
+        String fan = "pk_fan.v1.code";
+        TaskResult one = workers.process(fan, first(Map.of()));
+        Map<String, Map<String, Object>> drawn = entries(one.getOutputData().get("fragment"));
+        Map<String, Object> a = drawn.get("pk_one");
+        Map<String, Object> b = drawn.get("pk_two");
+
+        Task offer = continuationOf("id-pk_one", "pk_one", (String) meta(a, "lane"), (int) meta(a, "continuation"),
+                Map.of("result", "a"), (String) pin(one).get("stamp"));
+        Map<String, Object> notHere = member("pk_two", b, Map.of("result", "b"));
+        notHere.put("n", 7); // not the continuation lane b waits for
+        offer.getContinuation().setBatch(List.of(notHere));
+        TaskResult two = workers.process(fan, offer);
+
+        assertNull(two.getOutputData().get("batch")); // offered again by the server
+        assertEquals(1, workers.parked().held(fan)); // what ran is as the completion says
+        assertEquals(0, workers.parked().batched.get());
     }
 }

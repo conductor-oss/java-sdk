@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import com.netflix.conductor.sdk.workflow.task.OutputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import net.bytebuddy.ByteBuddy;
@@ -33,8 +34,11 @@ import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import net.bytebuddy.implementation.InvocationHandlerAdapter;
 
 import static net.bytebuddy.matcher.ElementMatchers.isDeclaredBy;
+import static net.bytebuddy.matcher.ElementMatchers.isEquals;
 import static net.bytebuddy.matcher.ElementMatchers.isFinal;
+import static net.bytebuddy.matcher.ElementMatchers.isHashCode;
 import static net.bytebuddy.matcher.ElementMatchers.isStatic;
+import static net.bytebuddy.matcher.ElementMatchers.isToString;
 import static net.bytebuddy.matcher.ElementMatchers.not;
 
 /**
@@ -51,7 +55,7 @@ public final class TaskStubs {
     public interface Stub {}
 
     /** Ends the name of each stub class. */
-    public static final String STUB_SUFFIX = "$$ConductorStub";
+    private static final String STUB_SUFFIX = "$$ConductorStub";
 
     /** Whether a stack frame's class is a stub, which is never the workflow's own code. */
     public static boolean isStubClass(String className) {
@@ -178,7 +182,9 @@ public final class TaskStubs {
                     .subclass(type)
                     .name(type.getName() + STUB_SUFFIX)
                     .implement(Stub.class)
-                    .method(not(isDeclaredBy(Object.class)).and(not(isFinal())).and(not(isStatic())))
+                    // toString, equals and hashCode stay the class's own (a log line of the stub works)
+                    .method(not(isDeclaredBy(Object.class)).and(not(isFinal())).and(not(isStatic()))
+                            .and(not(isToString())).and(not(isEquals())).and(not(isHashCode())))
                     .intercept(InvocationHandlerAdapter.of(handler(type)))
                     .make()
                     .load(type.getClassLoader(),
@@ -231,6 +237,11 @@ public final class TaskStubs {
             command.input.put(names[i], Json.plain(args[i]));
         }
         command.resultType = method.getGenericReturnType();
+        // a worker puts a result named with @OutputParam under that name, not "result"
+        OutputParam named = method.getAnnotatedReturnType().getAnnotation(OutputParam.class);
+        if (named != null) {
+            command.outputKey = named.value();
+        }
         command.method = method;
         command.args = args;
         return command;
