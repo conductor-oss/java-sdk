@@ -10,7 +10,7 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package agents;
+package examples.agentic.support_desk;
 
 import java.util.List;
 
@@ -19,9 +19,9 @@ import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 import org.conductoross.conductor.sdk.testing.TestRun;
 import org.junit.jupiter.api.Test;
 
-import agents.SupportTicket.Answer;
-import agents.SupportTicket.Resolution;
-import agents.SupportTicket.Ticket;
+import examples.agentic.support_desk.SupportTicket.Answer;
+import examples.agentic.support_desk.SupportTicket.Resolution;
+import examples.agentic.support_desk.SupportTicket.Ticket;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;

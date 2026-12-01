@@ -10,7 +10,7 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package agents;
+package examples.agentic.support_desk;
 
 import java.time.Duration;
 import java.util.Map;
@@ -49,8 +49,7 @@ import static org.conductoross.conductor.sdk.Conductor.switchOn;
  * <pre>
  *   python3 native-examples/stubs/ai_stub.py 8765 &amp;
  *   # the server started with --conductor.ai.litellm.baseURL=http://localhost:8765
- *   CONDUCTOR_SERVER_URL=http://localhost:8099/api CONDUCTOR_DEV=true \
- *     java -cp "native-examples/build/install/native-examples/lib/*" agents.SupportTicket ["ticket text"]
+ *   CONDUCTOR_SERVER_URL=http://localhost:8099/api ./gradlew :native-examples:support_ticket [--args="ticket text"]
  * </pre>
  *
  * With a real model, set {@code ROUTER} and {@code WRITER} to models of a provider the server has.

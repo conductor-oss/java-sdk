@@ -26,6 +26,16 @@ result.
 | 17 | [Remote workers](src/main/java/examples/ex17_remote_workers/Checkout.java) | a workflow that calls workers run by other teams and services: one through a Java interface, one by name ([test](src/test/java/examples/ex17_remote_workers/CheckoutTest.java)). The test mocks the interface with Mockito (`when`, `thenThrow`, `verify`, `inOrder`) and stubs the by-name worker with `env.task(...)` |
 | 18 | [Chaos testing](src/main/java/examples/ex18_chaos_testing/TripBooking.java) | trips booked while workers die, come back and get cut off, each ending as it does without faults. In a unit test, three hosts of an in-memory server under `env.chaos(seed)` ([test](src/test/java/examples/ex18_chaos_testing/TripBookingChaosTest.java)). Against a real server, the harness books the same trips ([`TripBookingChaos`](src/main/java/examples/ex18_chaos_testing/TripBookingChaos.java)) under `harness/workflow-chaos.sh` with worker processes killed, paused and cut off |
 
+| 19 | [Tool calling](src/main/java/examples/agentic/ex19_tool_calling/SupportAgent.java) | an agent whose tools are your `@WorkerTask` methods: `Tool.of(Tasks::orderStatus, "...")`, `.tools(...).reply()`, and a plain Java loop that runs the tools the model asks for (`call.run()`), sends their results back as turns, and stops at a step or token budget |
+| 20 | [Chat](src/main/java/examples/agentic/ex20_chat/Chat.java) | a conversation that is a workflow: each message an `@Update`, the history a `@Variable`, every answer asked with the whole conversation (`.messages(history)`); it lives as long as the conversation, holding no thread while it waits |
+| 21 | [Research](src/main/java/examples/agentic/ex21_research/Research.java) | a planner model splits a topic into questions (structured output), `fanOut` researches each in a lane of its own, a writer combines the findings |
+| 22 | [Reflection](src/main/java/examples/agentic/ex22_reflection/Reflection.java) | draft, review by a judge model (structured output), revise with its feedback, until it approves or the rounds run out |
+| 23 | [RAG](src/main/java/examples/agentic/ex23_rag/Handbook.java) | answers from your own documents: `index(ref, DOCS).add(id, text)` into a vector index, every document at once; `search(ref, DOCS).query(question)` for the nearest, given to the model as its only context, with the sources returned |
+| 24 | [Guardrails](src/main/java/examples/agentic/ex24_guardrails/Guardrails.java) | a moderator model screens the request; the main model falls back to another on `TaskFailure`; a worker redacts the answer; `maxTokens` caps its cost |
+| 25 | [Coding harness](src/main/java/examples/agentic/ex25_coding_harness/CodingAgent.java) | a model writes code; each turn it answers with a file, which the harness saves to the workspace, or with tool calls: `compile`, `run`, `git_commit`, `git_push`, workers whose results go back to it. A compile error comes back, the model fixes the code, and it ends by committing and pushing. The tools are dummies over an in-memory workspace |
+
+Examples 19 to 25 are agentic workflows, in [`examples/agentic`](src/main/java/examples/agentic), with the support desk below.
+
 Example 15 goes with [Determinism in native workflows](../design/native-workflows/determinism.md),
 which explains why workflow code must take the same path each time it runs and how to write it so.
 
@@ -35,8 +45,9 @@ test. Use them as a starting point for testing your own workflows.
 
 ## Running
 
-You need a Conductor server. Examples 09 and 11 to 14 also need the stub in `stubs/ai_stub.py`,
-which stands in for a web API, a chat model, an MCP server and an A2A agent:
+You need a Conductor server. Examples 09, 11 to 14 and 19 to 25 also need the stub in
+`stubs/ai_stub.py`, which stands in for a web API, chat models, an embedding model, an MCP server
+and an A2A agent:
 
 ```shell
 python3 native-examples/stubs/ai_stub.py 8765 &
@@ -47,7 +58,9 @@ Start the server with these settings:
 | Setting | Needed by |
 |---|---|
 | `conductor.workflow-message-queue.enabled=true` | 06, for its signal, update and query handlers |
-| `conductor.ai.litellm.baseURL=http://localhost:8765` | 11 and 14, so that the server's LiteLLM provider reaches the stub's model |
+| `conductor.ai.litellm.baseURL=http://localhost:8765` | 11, 14 and 19 to 25, so that the server's LiteLLM provider reaches the stub's models |
+| `conductor.ai.ollama.baseURL=http://localhost:8765` | 23, for the stub's embeddings, through the server's Ollama provider |
+| `conductor.vectordb.instances[0].name=docs`, `.type=postgres`, `.postgres.datasourceURL=jdbc:postgresql://...`, `.postgres.user`, `.postgres.password` | 23: a Postgres database with the pgvector extension (`CREATE EXTENSION vector`), as the vector database `docs` |
 | `conductor.a2a.callback.url=<the server's URL>` | only for agents called with `pushNotifications(...)` (not used in 13) |
 
 Then run any example by its number and name, from the repository root:
@@ -69,9 +82,11 @@ Run the examples' tests:
 
 ## More examples
 
-- `agents.SupportTicket` and `agents.SupportDesk`: an agentic support desk. A model routes each
-  ticket, a `switchOn` hands it to that team's agent or to a person, and `fanOut` handles a whole
-  inbox at once.
+- [`SupportTicket`](src/main/java/examples/agentic/support_desk/SupportTicket.java) and
+  [`SupportDesk`](src/main/java/examples/agentic/support_desk/SupportDesk.java), in
+  `examples/agentic/support_desk`: an agentic support desk. A model routes each ticket, a
+  `switchOn` hands it to that team's agent or to a person, and `fanOut` handles a whole inbox at
+  once (`./gradlew :native-examples:support_ticket`, `:native-examples:support_desk`).
 - `reuse.Reuse`: a workflow that calls workers another team already runs, by name and through a
   typed interface, with a task domain.
 

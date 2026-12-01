@@ -10,7 +10,7 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package agents;
+package examples.agentic.support_desk;
 
 import java.time.Duration;
 import java.util.List;
@@ -21,9 +21,9 @@ import org.conductoross.conductor.sdk.WorkflowHandle;
 
 import com.netflix.conductor.client.http.ConductorClient;
 
-import agents.SupportTicket.Answer;
-import agents.SupportTicket.Resolution;
-import agents.SupportTicket.Ticket;
+import examples.agentic.support_desk.SupportTicket.Answer;
+import examples.agentic.support_desk.SupportTicket.Resolution;
+import examples.agentic.support_desk.SupportTicket.Ticket;
 
 import static org.conductoross.conductor.sdk.Conductor.fanOut;
 
@@ -37,7 +37,7 @@ import static org.conductoross.conductor.sdk.Conductor.fanOut;
  *                          triage, delegate and reply steps of SupportTicket
  * </pre>
  *
- * Run as {@link SupportTicket} says, with {@code agents.SupportDesk}.
+ * Run as {@link SupportTicket} says, with {@code ./gradlew :native-examples:support_desk}.
  */
 public class SupportDesk {
 

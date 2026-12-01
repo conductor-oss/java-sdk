@@ -42,8 +42,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
  * the image {@code ./gradlew :harness:serverTest} builds ({@code -Dconductor.server.image}),
  * and beside it a container of {@code stubs/ai_stub.py}, the model, MCP server, A2A agents and HTTP
  * endpoints the AI and HTTP steps call. Both are on one Docker network: the server reaches the stub
- * at {@link #aiUrl()} and the stub calls the server back at {@code http://conductor:8080}. They stop
- * when the test JVM exits.
+ * at {@link #aiUrl()} and the stub calls the server back at {@code http://conductor:8080}. A pgvector
+ * database is the server's vector database {@code docs}, and the stub makes its embeddings
+ * ({@code ollama/...} models). They stop when the test JVM exits.
  *
  * <p>With {@code -Dconductor.server.url} the tests use that server instead, and {@code
  * -Dai.stub.url} as the stub's URL the server reaches.
@@ -54,6 +55,8 @@ public final class LiveServer {
     private static final int STUB_PORT = 8765;
     /** The server's log, for a test that fails: {@code -Dconductor.server.log}, else under build. */
     private static final Path LOG = Path.of(System.getProperty("conductor.server.log", "build/conductor-server.log"));
+    /** The AI stub's log: the requests the server made to the models, tools and agents. */
+    private static final Path STUB_LOG = LOG.resolveSibling("ai-stub.log");
 
     private final String apiUrl;
     private final String aiUrl;
@@ -161,6 +164,7 @@ public final class LiveServer {
         try {
             Files.createDirectories(LOG.toAbsolutePath().getParent());
             Files.deleteIfExists(LOG);
+            Files.deleteIfExists(STUB_LOG);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -170,9 +174,28 @@ public final class LiveServer {
                 .withNetworkAliases("ai-stub")
                 .withCopyFileToContainer(MountableFile.forHostPath(System.getProperty("ai.stub.script")), "/stub/ai_stub.py")
                 .withCommand("python3", "-u", "/stub/ai_stub.py", String.valueOf(STUB_PORT))
+                .withLogConsumer(frame -> append(STUB_LOG, frame.getUtf8String()))
                 .withExposedPorts(STUB_PORT)
                 .waitingFor(Wait.forListeningPort());
+        // a vector database for the RAG steps (Conductor.index and search), as the server's "docs"
+        GenericContainer<?> vectors = new GenericContainer<>(DockerImageName.parse("pgvector/pgvector:pg16"))
+                .withNetwork(network)
+                .withNetworkAliases("pgvector")
+                .withEnv("POSTGRES_PASSWORD", "postgres")
+                .withEnv("POSTGRES_DB", "vectors")
+                .withExposedPorts(5432)
+                .waitingFor(Wait.forLogMessage(".*database system is ready to accept connections.*\\s", 2));
         stub.start();
+        vectors.start();
+        try {
+            // the server's Postgres vector store expects the extension to be there
+            vectors.execInContainer("psql", "-U", "postgres", "-d", "vectors", "-c", "CREATE EXTENSION IF NOT EXISTS vector");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
         String aiUrl = "http://ai-stub:" + STUB_PORT;
         GenericContainer<?> server = new GenericContainer<>(DockerImageName.parse(image))
                 .withNetwork(network)
@@ -182,6 +205,13 @@ public final class LiveServer {
                         "--spring.datasource.url=jdbc:sqlite:/tmp/conductor.db?busy_timeout=15000&journal_mode=WAL&synchronous=NORMAL",
                         "--conductor.workflow-message-queue.enabled=true",
                         "--conductor.ai.litellm.baseURL=" + aiUrl,
+                        // embeddings come from the stub too, through the server's Ollama provider
+                        "--conductor.ai.ollama.baseURL=" + aiUrl,
+                        "--conductor.vectordb.instances[0].name=docs",
+                        "--conductor.vectordb.instances[0].type=postgres",
+                        "--conductor.vectordb.instances[0].postgres.datasourceURL=jdbc:postgresql://pgvector:5432/vectors",
+                        "--conductor.vectordb.instances[0].postgres.user=postgres",
+                        "--conductor.vectordb.instances[0].postgres.password=postgres",
                         "--conductor.a2a.callback.url=http://conductor:" + PORT)
                 .withLogConsumer(frame -> append(LOG, frame.getUtf8String()))
                 .waitingFor(Wait.forHttp("/health").forPort(PORT).withStartupTimeout(Duration.ofMinutes(2)));

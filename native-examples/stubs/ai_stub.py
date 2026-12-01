@@ -13,7 +13,22 @@ examples and the kitchensink.
                                      model support-router answers a ticket with a routing decision
                                      as JSON, by keywords; support-writer drafts a customer reply;
                                      planner answers the agent harness's next step as JSON;
+                                     tool-caller asks for the tools it is offered whose names the
+                                     question mentions, then answers from their results;
+                                     chat answers by the conversation so far (it remembers a name);
+                                     research-planner splits a topic into questions (JSON),
+                                     researcher answers one; drafter drafts, and with feedback
+                                     revises, judge reviews a draft (JSON); moderator screens a
+                                     request (JSON); rag-answerer answers from the context it is
+                                     given, citing it; helpdesk answers with contact details;
+                                     coder writes a Java file (the first time with a missing
+                                     semicolon), then compiles, fixes, runs, commits and pushes
+                                     through the tools it is offered, as their results say;
+                                     flaky always fails (HTTP 500);
                                      any other model summarizes what it was sent
+  POST /api/embed                    Ollama-compatible embeddings, for the server's Ollama provider
+                                     (conductor.ai.ollama.baseURL): a 256-dimension bag of words, so
+                                     texts sharing words are near each other
   GET  /orders/<id>                  an order, as JSON (the HTTP example)
   POST /shipments                    creates a shipment for the order in the body; echoes the
                                      X-Request-Id header
@@ -32,6 +47,7 @@ A message in a known context gets the number of its turn; an Authorization heade
 Standard library only. Not a real MCP or A2A implementation: just enough of each protocol for
 Conductor's LIST_MCP_TOOLS, CALL_MCP_TOOL and AGENT tasks.
 """
+import hashlib
 import json
 import re
 import sys
@@ -145,19 +161,166 @@ def plan(prompt):
 SHIPMENTS = []
 
 
+def tool_calls(req, messages):
+    """The tool-caller: on a question, calls the tools it is offered whose names it mentions (an
+    order number fills an id); with the tools' results, answers from them."""
+    results = [m for m in messages if m.get("role") == "tool"]
+    if results:
+        found = []
+        for m in results:
+            try:
+                out = json.loads(text_of(m.get("content")) or "{}")
+            except ValueError:
+                out = text_of(m.get("content"))
+            if isinstance(out, dict):
+                out = out["result"] if "result" in out else ", ".join(f"{k} {v}" for k, v in out.items())
+            found.append(out)
+        return None, "Here is what I found: " + "; ".join(str(f) for f in found) + "."
+    question = " ".join(text_of(m.get("content")) for m in messages if m.get("role") == "user").lower()
+    number = re.search(r"\d+", question)
+    calls = []
+    for tool in req.get("tools") or []:
+        fn = tool.get("function") or {}
+        words = [w for w in (fn.get("name") or "").split("_") if len(w) > 3 and not re.match(r"ex\d+", w)]
+        if not any(w in question for w in words):
+            continue
+        args = {}
+        for prop in ((fn.get("parameters") or {}).get("properties") or {}):
+            if "id" in prop.lower() and number:
+                args[prop] = number.group(0)
+            else:
+                args[prop] = question
+        calls.append({"id": f"call_{len(calls) + 1}", "type": "function",
+                      "function": {"name": fn.get("name"), "arguments": json.dumps(args)}})
+    return (calls or None), (None if calls else "I can only help with orders.")
+
+
+FIRST_DRAFT = """public class Reverse {
+    static String reverse(String s) {
+        return new StringBuilder(s).reverse().toString()
+    }
+
+    public static void main(String[] args) {
+        System.out.println(reverse("conductor"));
+    }
+}
+"""
+
+
+def coding(req, messages):
+    """The coder: writes a file, then follows the results of the tools it calls. Returns the tool
+    calls to make, or the text to answer with."""
+    offered = [(t.get("function") or {}).get("name") or "" for t in req.get("tools") or []]
+
+    def tool(suffix):
+        return next((n for n in offered if n.endswith(suffix)), suffix)
+
+    def call(name, args):
+        return [{"id": "call_" + uuid.uuid4().hex[:8], "type": "function",
+                 "function": {"name": name, "arguments": json.dumps(args)}}], None
+
+    users = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
+    saved = next((re.search(r"Saved (\S+?)\.(?:\s|$)", u) for u in reversed(users) if u.startswith("Saved")), None)
+    file = saved.group(1) if saved else "Reverse.java"
+    branch = next((b.group(1) for u in reversed(users) for b in [re.search(r"branch (\S+?)\.?$", u.strip())] if b), "main")
+    # after a tool result the server adds a user turn asking the model to go on; it says nothing new
+    said = [m for m in messages if not (m.get("role") == "user" and text_of(m.get("content")).startswith("Please continue"))]
+    last = said[-1] if said else {}
+    if last.get("role") == "tool":
+        try:
+            out = json.loads(text_of(last.get("content")) or "{}")
+        except ValueError:
+            out = {}
+        step, ok = out.get("tool"), out.get("ok")
+        if step in ("compile", "run") and not ok:
+            fixed = FIRST_DRAFT.replace(".toString()\n", ".toString();\n")
+            return None, f"The build said: {out.get('output')}. Fixed:\n```java\n{fixed}```"
+        if step == "compile":
+            return call(tool("_run"), {"file": file})
+        if step == "run":
+            return call(tool("git_commit"), {"message": "Add Reverse.reverse"})
+        if step == "commit":
+            return call(tool("git_push"), {"branch": branch})
+        return None, f"Done: {out.get('output')}."
+    if last.get("role") == "user" and text_of(last.get("content")).startswith("Saved"):
+        return call(tool("compile"), {"file": file})
+    return None, f"Here is a first version:\n```java\n{FIRST_DRAFT}```"
+
+
+def converse(messages):
+    """The chat model: answers the last message, knowing the conversation before it."""
+    users = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
+    last = users[-1] if users else ""
+    name = None
+    for u in users:
+        said = re.search(r"(?i:my name is|i'm|i am) ([A-Z][a-z]+)", u)
+        if said:
+            name = said.group(1)
+    if re.search(r"what'?s my name|who am i", last.lower()):
+        return f"Your name is {name}." if name else "You have not told me your name."
+    if re.search(r"(?i:my name is|i'm|i am) [A-Z]", last):
+        return f"Nice to meet you, {name}."
+    return f"You asked: {last} (message {len(users)} of our conversation)."
+
+
+def answer_from_context(text):
+    """The RAG answerer: answers with the first document of the context, citing its id."""
+    doc = re.search(r"\[([^\]]+)\] ([^\n]+)", text)
+    return f"According to [{doc.group(1)}]: {doc.group(2)}" if doc else "The context does not say."
+
+
 def chat(req):
     """An OpenAI chat completion: a stand-in model that routes support tickets or drafts replies."""
     messages = req.get("messages") or []
     user = " ".join(text_of(m.get("content")) for m in messages if m.get("role") == "user")
-    if "router" in (req.get("model") or ""):
+    model = req.get("model") or ""
+    if model == "flaky":
+        return None
+    if model == "tool-caller":
+        calls, content = tool_calls(req, messages)
+        if calls:
+            return {"id": "chatcmpl-" + uuid.uuid4().hex[:12], "object": "chat.completion", "model": model,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": calls},
+                                 "finish_reason": "tool_calls"}],
+                    "usage": {"prompt_tokens": len(user.split()), "completion_tokens": 10, "total_tokens": len(user.split()) + 10}}
+    elif model == "coder":
+        calls, content = coding(req, messages)
+        if calls:
+            return {"id": "chatcmpl-" + uuid.uuid4().hex[:12], "object": "chat.completion", "model": model,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": calls},
+                                 "finish_reason": "tool_calls"}],
+                    "usage": {"prompt_tokens": len(user.split()), "completion_tokens": 10, "total_tokens": len(user.split()) + 10}}
+    elif model == "chat":
+        content = converse(messages)
+    elif model == "research-planner":
+        asked = re.split(r"\s*Formatting instruction:", user)[0]  # the server's JSON instruction follows
+        named = re.search(r"Topic:\s*([^\n]+?)\s*(?:\n|$)", asked)
+        topic = named.group(1).strip() if named else "the topic"
+        content = json.dumps({"questions": [f"What is {topic}?", f"How is {topic} used?", f"What are the risks of {topic}?"]})
+    elif model == "researcher":
+        content = f"Finding: {user.strip()}"
+    elif model == "drafter":
+        content = ("Durable workflows survive crashes because every step is recorded. Sources: Conductor docs."
+                   if "feedback:" in user.lower() else "Durable workflows survive crashes because every step is recorded.")
+    elif model == "judge":
+        approved = "sources:" in user.lower()
+        content = json.dumps({"approved": approved, "feedback": "" if approved else "Cite your sources."})
+    elif model == "moderator":
+        bad = next((w for w in ("password", "credentials", "hack") if w in user.lower()), None)
+        content = json.dumps({"allowed": bad is None, "reason": f"it asks about {bad}" if bad else ""})
+    elif model == "rag-answerer":
+        content = answer_from_context(user)
+    elif model == "helpdesk":
+        content = "Write to help@example.com or call +1 555 0100, any weekday."
+    elif "router" in model:
         lowered = user.lower()
         team = next((t for t, words in ROUTES if any(w in lowered for w in words)), "human")
         word = next((w for t, words in ROUTES if t == team for w in words if w in lowered), None)
         reason = f"the ticket mentions '{word}'" if word else "the ticket fits no team"
         content = json.dumps({"team": team, "reason": reason, "urgent": "urgent" in lowered or "asap" in lowered})
-    elif "planner" in (req.get("model") or ""):
+    elif "planner" in model:
         content = json.dumps(plan(user))
-    elif "support-writer" in (req.get("model") or ""):
+    elif "support-writer" in model:
         content = f"Dear customer, thank you for reaching out. {user.strip()} Kind regards, Support"
     else:
         content = f"In short: {user.strip()[:120]}"
@@ -165,6 +328,26 @@ def chat(req):
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": len(user.split()), "completion_tokens": len(content.split()),
                       "total_tokens": len(user.split()) + len(content.split())}}
+
+
+STOP_WORDS = {"the", "are", "and", "for", "with", "within", "how", "what", "when", "does", "long", "take",
+              "can", "you", "your", "our", "its", "into", "from", "this", "that", "has", "have", "will"}
+
+
+def embed(req):
+    """Ollama /api/embed: one 256-dimension bag-of-words vector per input, normalized; common words
+    are left out, so texts sharing words that matter are near each other."""
+    inputs = req.get("input")
+    inputs = inputs if isinstance(inputs, list) else [inputs or req.get("prompt") or ""]
+    vectors = []
+    for text in inputs:
+        v = [0.0] * 256
+        for word in re.findall(r"[a-z0-9]+", str(text).lower()):
+            if len(word) > 2 and word not in STOP_WORDS:
+                v[int(hashlib.md5(word.encode()).hexdigest(), 16) % 256] += 1.0
+        norm = sum(x * x for x in v) ** 0.5 or 1.0
+        vectors.append([x / norm for x in v])
+    return {"model": req.get("model"), "embeddings": vectors}
 
 
 def a2a(req, headers, agent=None):
@@ -242,10 +425,30 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not found"})
 
+    def body(self):
+        """The request body, sent with a Content-Length or in chunks (as the Ollama client sends it)."""
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            data = b""
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    self.rfile.readline()  # the empty line after the last chunk
+                    return data
+                data += self.rfile.read(size)
+                self.rfile.readline()  # the line end after a chunk
+        return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+
     def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        req = json.loads(self.body() or b"{}")
         if self.path.startswith("/v1/chat/completions"):
-            self._send(200, chat(req))
+            answer = chat(req)
+            if answer is None:
+                self._send(500, {"error": {"message": "the model is unavailable", "type": "server_error"}})
+            else:
+                self._send(200, answer)
+            return
+        if self.path.startswith("/api/embed"):
+            self._send(200, embed(req))
             return
         if self.path.startswith("/shipments"):
             with LOCK:

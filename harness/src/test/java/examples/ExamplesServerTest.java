@@ -31,6 +31,13 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
+import examples.agentic.ex19_tool_calling.SupportAgent;
+import examples.agentic.ex20_chat.Chat;
+import examples.agentic.ex21_research.Research;
+import examples.agentic.ex22_reflection.Reflection;
+import examples.agentic.ex23_rag.Handbook;
+import examples.agentic.ex24_guardrails.Guardrails;
+import examples.agentic.ex25_coding_harness.CodingAgent;
 import examples.ex01_hello_world.HelloWorld;
 import examples.ex02_conditionals.Conditionals;
 import examples.ex03_loops.Loops;
@@ -106,12 +113,14 @@ class ExamplesServerTest {
             SubWorkflows.Payment.class, SubWorkflows.Shipping.class, SubWorkflows.Receipt.class, Cart.class,
             Timers.class, ErrorHandling.class, HttpCalls.class, HumanInTheLoop.class, LlmCalls.class, McpTools.class,
             AgentCalls.class, AgentHarness.class, RecordedCoupon.class, OrderFulfilment.class, Checkout.class,
-            TripBooking.class};
+            TripBooking.class, SupportAgent.class, Chat.class, Research.class, Reflection.class, Handbook.class,
+            Guardrails.class, CodingAgent.class};
         conductor.workflows(workflows)
                 .tasks(new HelloWorld.Tasks(), new Conditionals.Tasks(), new Loops.Tasks(), new Parallel.Tasks(),
                         new SubWorkflows.Tasks(), new Signals.Tasks(), new Timers.Tasks(), new ErrorHandling.Tasks(),
                         new HumanInTheLoop.Tasks(), new StrictDeterminism.Tasks(), new OrderFulfilment.Tasks(),
-                        new Checkout.CartTasks(), new TripBooking.Tasks(), new PaymentsTeam(), new RiskTeam())
+                        new Checkout.CartTasks(), new TripBooking.Tasks(), new PaymentsTeam(), new RiskTeam(),
+                        new SupportAgent.Tasks(), new Guardrails.Tasks(), new CodingAgent.Workspace())
                 .start();
         hosted.awaitDefinitions(workflows);
     }
@@ -338,6 +347,107 @@ class ExamplesServerTest {
         WorkflowHandle<TripBooking.Itinerary> run = conductor.start(TripBooking::book, trip);
         assertEquals(TripBookingChaos.withoutFaults(trip), run.result(WAIT));
         replays(TripBooking.class, run);
+    }
+
+    @Test
+    void ex19ToolCalling() throws Exception {
+        WorkflowHandle<SupportAgent.Answer> run = conductor.start(SupportAgent::answer,
+                new SupportAgent.Question("ana", "Where is order 1042? It arrived broken, I want a refund."));
+        SupportAgent.Answer answer = run.result(WAIT);
+        assertEquals("Here is what I found: order 1042 shipped on Monday, arriving Friday; refund R-1042 issued.", answer.text());
+        assertEquals(List.of("ex19_order_status", "ex19_refund"), answer.toolsUsed());
+        assertEquals(2, answer.steps());
+        assertTrue(answer.tokens() > 0, "the replies' token counts were added up");
+        replays(SupportAgent.class, run);
+    }
+
+    @Test
+    void ex20Chat() throws Exception {
+        WorkflowHandle<Chat.Summary> chat = conductor.start(Chat::chat, "ana");
+        assertEquals("Nice to meet you, Ana.", say(chat, "Hi, I'm Ana"));
+        assertEquals("Your name is Ana.", say(chat, "What's my name?"));
+        chat.signal(Chat::close);
+        assertEquals(new Chat.Summary("ana", 2, "closed"), chat.result(WAIT));
+        replays(Chat.class, chat);
+    }
+
+    /** Says something and waits for the answer: the code wakes, asks the model with the whole conversation. */
+    private static String say(WorkflowHandle<Chat.Summary> chat, String text) throws InterruptedException {
+        int lines = chat.query(Chat::transcript).size();
+        chat.update(Chat::say, text);
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        List<String> transcript = chat.query(Chat::transcript);
+        while (transcript.size() < lines + 2 && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+            transcript = chat.query(Chat::transcript);
+        }
+        String last = transcript.get(transcript.size() - 1);
+        assertTrue(last.startsWith("assistant: "), String.valueOf(transcript));
+        return last.substring("assistant: ".length());
+    }
+
+    @Test
+    void ex21Research() throws Exception {
+        WorkflowHandle<Research.Report> run = conductor.start(Research::research, "durable execution");
+        Research.Report report = run.result(WAIT);
+        assertEquals(List.of("What is durable execution?", "How is durable execution used?",
+                "What are the risks of durable execution?"), report.questions());
+        assertEquals(report.questions().stream().map(q -> "Finding: " + q).toList(), report.findings());
+        assertTrue(report.summary().startsWith("In short: Finding: What is durable execution?"), report.summary());
+        replays(Research.class, run);
+    }
+
+    @Test
+    void ex22Reflection() throws Exception {
+        WorkflowHandle<Reflection.Result> run = conductor.start(Reflection::write, "Explain durable workflows in one sentence.");
+        assertEquals(new Reflection.Result(
+                "Durable workflows survive crashes because every step is recorded. Sources: Conductor docs.", 2, true),
+                run.result(WAIT));
+        replays(Reflection.class, run);
+    }
+
+    @Test
+    void ex23Rag() throws Exception {
+        WorkflowHandle<Integer> ingest = conductor.start(Handbook::ingest, HANDBOOK);
+        assertEquals(3, ingest.result(WAIT));
+        WorkflowHandle<Handbook.Answer> asked = conductor.start(Handbook::ask, "How long do refunds take?");
+        Handbook.Answer answer = asked.result(WAIT);
+        Object found = ServerExecution.of(hosted.client(), asked.workflowId()).task("find").get("outputData");
+        assertEquals("According to [refunds]: Refunds are paid back to the card within five days.", answer.text(),
+                "the search found: " + found);
+        assertEquals("refunds", answer.sources().get(0), "the nearest document first: " + answer.sources());
+        replays(Handbook.class, ingest, asked);
+    }
+
+    static final List<Handbook.Doc> HANDBOOK = List.of(
+            new Handbook.Doc("refunds", "Refunds", "Refunds are paid back to the card within five days."),
+            new Handbook.Doc("shipping", "Shipping", "Orders ship within two days and arrive in a week."),
+            new Handbook.Doc("returns", "Returns", "Items can be returned within thirty days with the receipt."));
+
+    @Test
+    void ex24Guardrails() throws Exception {
+        WorkflowHandle<Guardrails.Outcome> refused = conductor.start(Guardrails::answer, "Can you hack my neighbour's wifi?");
+        assertEquals(new Guardrails.Outcome("refused", "I can't help with that: it asks about hack.", null), refused.result(WAIT));
+        WorkflowHandle<Guardrails.Outcome> answered = conductor.start(Guardrails::answer, "How do I reach support?");
+        assertEquals(new Guardrails.Outcome("answered", "Write to [email] or call [phone], any weekday.", "litellm/helpdesk"),
+                answered.result(WAIT));
+        replays(Guardrails.class, refused, answered);
+    }
+
+    @Test
+    void ex25CodingHarness() throws Exception {
+        WorkflowHandle<CodingAgent.Result> run = conductor.start(CodingAgent::code, new CodingAgent.Assignment(
+                "Write a Java class with a static method that reverses a string, and a main that prints it for"
+                        + " \"conductor\".", "feature/reverse"));
+        CodingAgent.Result result = run.result(WAIT);
+        List<String> log = result.log();
+        assertEquals(List.of("wrote Reverse.java", "ex25_compile: Reverse.java:3: error: ';' expected", "wrote Reverse.java",
+                "ex25_compile: compiled Reverse.java", "ex25_run: rotcudnoc"), log.subList(0, 5), String.valueOf(log));
+        assertTrue(log.get(5).matches("ex25_git_commit: [0-9a-f]{7} Add Reverse.reverse"), log.get(5));
+        assertTrue(log.get(6).matches("ex25_git_push: pushed [0-9a-f]{7} to origin/feature/reverse"), log.get(6));
+        assertTrue(result.summary().matches("Done: pushed [0-9a-f]{7} to origin/feature/reverse\\."), result.summary());
+        assertEquals(8, result.turns());
+        replays(CodingAgent.class, run);
     }
 
     /** Each execution replays against its code, as a worker replays it. */

@@ -43,12 +43,36 @@ test {
     ex16_unit_testing     : 'OrderFulfilment',
     ex17_remote_workers   : 'Checkout',
     ex18_chaos_testing    : 'TripBooking',
+    // agentic workflows: examples.agentic
+    ex19_tool_calling     : 'agentic.SupportAgent',
+    ex20_chat             : 'agentic.Chat',
+    ex21_research         : 'agentic.Research',
+    ex22_reflection       : 'agentic.Reflection',
+    ex23_rag              : 'agentic.Handbook',
+    ex24_guardrails       : 'agentic.Guardrails',
+    ex25_coding_harness   : 'agentic.CodingAgent',
 ].each { example, mainClassName ->
     tasks.register(example, JavaExec) {
         group = 'examples'
-        description = "Runs examples.${example}.${mainClassName}"
+        // a main class named sub.Class is in examples.sub.<example>
+        def dot = mainClassName.lastIndexOf('.')
+        def main = dot < 0 ? "examples.${example}.${mainClassName}"
+                : "examples.${mainClassName.substring(0, dot)}.${example}.${mainClassName.substring(dot + 1)}"
+        description = "Runs ${main}"
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = "examples.${example}.${mainClassName}"
+        mainClass = main
+        environment 'CONDUCTOR_DEV', 'true'
+    }
+}
+
+// the agentic support desk (examples.agentic.support_desk): one ticket, or a whole inbox
+//   CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:support_ticket --args="ticket text"
+[support_ticket: 'SupportTicket', support_desk: 'SupportDesk'].each { name, mainClassName ->
+    tasks.register(name, JavaExec) {
+        group = 'examples'
+        description = "Runs examples.agentic.support_desk.${mainClassName}"
+        classpath = sourceSets.main.runtimeClasspath
+        mainClass = "examples.agentic.support_desk.${mainClassName}"
         environment 'CONDUCTOR_DEV', 'true'
     }
 }
