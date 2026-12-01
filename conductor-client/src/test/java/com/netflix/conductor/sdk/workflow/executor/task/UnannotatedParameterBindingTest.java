@@ -138,6 +138,17 @@ class UnannotatedParameterBindingTest {
     }
 
     @Test
+    void aNullArgumentOfANativeWorkflowsCallIsNull() {
+        // a native workflow leaves a null argument out of the input: it is null, not the whole input
+        TaskResult greeted = new AnnotatedWorker("greet", method("greet"), notifier).execute(nativeTask(Map.of("times", 2)));
+        assertEquals(TaskResult.Status.COMPLETED, greeted.getStatus(), greeted.getReasonForIncompletion());
+        assertEquals("null x2", greeted.getOutputData().get("result"));
+        TaskResult none = new AnnotatedWorker("greet", method("greet"), notifier).execute(nativeTask(Map.of()));
+        assertEquals(TaskResult.Status.COMPLETED, none.getStatus(), none.getReasonForIncompletion());
+        assertEquals("null x0", none.getOutputData().get("result"));
+    }
+
+    @Test
     void scalarParametersBindByNameFromAnyWorkflow() {
         AnnotatedWorker worker = new AnnotatedWorker("greet", method("greet"), notifier);
 

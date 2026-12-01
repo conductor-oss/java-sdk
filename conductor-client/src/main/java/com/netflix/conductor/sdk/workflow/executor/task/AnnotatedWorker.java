@@ -148,6 +148,10 @@ public class AnnotatedWorker implements Worker {
                 // binding the whole input, as it always has, also when one of the object's fields
                 // has the parameter's name.
                 values[i] = convertNamed(task.getInputData().get(parameters[i].getName()), parameters[i]);
+            } else if (parameters[i].isNamePresent() && calledByNativeWorkflow(task)) {
+                // A native workflow sends every argument under its parameter's name and leaves a
+                // null one out: the argument was null, never the whole input
+                values[i] = convertNamed(null, parameters[i]);
             } else {
                 values[i] = convertValue(task.getInputData(), parameterTypes[i]);
             }
