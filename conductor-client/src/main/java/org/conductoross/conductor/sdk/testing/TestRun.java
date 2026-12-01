@@ -14,17 +14,25 @@ package org.conductoross.conductor.sdk.testing;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
+import org.conductoross.conductor.sdk.Functions.Fn0;
 import org.conductoross.conductor.sdk.Functions.Fn1;
 import org.conductoross.conductor.sdk.Functions.Proc0;
 import org.conductoross.conductor.sdk.Functions.Proc1;
+import org.conductoross.conductor.sdk.Query;
 import org.conductoross.conductor.sdk.Signal;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.Update;
 import org.conductoross.conductor.sdk.WorkflowFailedException;
+import org.conductoross.conductor.sdk.WorkflowHandle;
 import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.Replayer;
@@ -44,26 +52,73 @@ public final class TestRun<R> {
     private Object instance;
     private R result;
     private RuntimeException failure;
+    /** The execution on the in-memory server; null in memory. */
+    private WorkflowHandle<R> handle;
+    private final Fn1<?, ?, R> workflow;
+    private int generation;
+    private boolean finished;
 
-    TestRun(DurableTestEnvironment env, Method method, Object input) {
+    TestRun(DurableTestEnvironment env, Method method, Object input, WorkflowHandle<R> handle, Fn1<?, ?, R> workflow) {
         this.env = env;
         this.method = method;
         this.input = input;
+        this.handle = handle;
+        this.workflow = workflow;
+        this.generation = env.realPath() ? env.generation() : 0;
     }
 
+    /** The execution's handle, through the environment's client now: made again after a restart. */
+    private WorkflowHandle<R> handle() {
+        env.ensureHosted();
+        if (generation != env.generation()) {
+            handle = env.attach(workflow, handle.workflowId());
+            generation = env.generation();
+        }
+        return handle;
+    }
+
+    /** The execution's id: on the in-memory server, the server's; in memory, a test id. */
+    public String workflowId() {
+        return handle != null ? handle.workflowId() : engineId();
+    }
+
+    private String engineId() {
+        run();
+        return engine.workflowId();
+    }
+
+    /**
+     * Sends a signal. In memory signals are applied before the code starts; on the in-memory
+     * server, as a client sends one, to the running execution.
+     */
     public <T, A> TestRun<R> signal(Proc1<T, A> handler, A argument) {
+        if (handle != null) {
+            handle().signal(handler, argument);
+            return this;
+        }
         signals.add(new Object[] {MethodRefs.resolve(handler), argument});
         return this;
     }
 
     public <T> TestRun<R> signal(Proc0<T> handler) {
+        if (handle != null) {
+            handle().signal(handler);
+            return this;
+        }
         signals.add(new Object[] {MethodRefs.resolve(handler), null});
         return this;
     }
 
-    /** Applies an update to the instance before the run (or after it, on the finished instance). */
+    /**
+     * Sends an update and returns the handler's value. In memory it is applied to the instance
+     * before the run (or after it, on the finished instance); on the in-memory server, as a client
+     * sends one, through the execution's handler lane.
+     */
     @SuppressWarnings("unchecked")
     public <T, A, V> V update(Fn1<T, A, V> handler, A argument) {
+        if (handle != null) {
+            return handle().update(handler, argument);
+        }
         Method m = MethodRefs.resolve(handler);
         if (m.getAnnotation(Update.class) == null) {
             throw new IllegalArgumentException(m.getName() + " is not an @Update handler");
@@ -71,9 +126,43 @@ public final class TestRun<R> {
         return (V) Replayer.invokeHandler(instance(), m, Json.plain(argument));
     }
 
-    /** Runs the workflow to the end and returns its result. */
+    /**
+     * Runs a {@code @Query} handler on the workflow's state as it is now: before {@link #result},
+     * with the signals and updates given so far; after it, as the run left it.
+     */
     @SuppressWarnings("unchecked")
+    public <T, V> V query(Fn0<T, V> handler) {
+        if (handle != null) {
+            return handle().query(handler);
+        }
+        Method m = MethodRefs.resolve(handler);
+        if (m.getAnnotation(Query.class) == null) {
+            throw new IllegalArgumentException(m.getName() + " is not a @Query handler");
+        }
+        Object value = Replayer.invokeHandler(instance(), m, null);
+        return (V) Json.convert(Json.plain(value), m.getGenericReturnType());
+    }
+
+    /**
+     * Runs the workflow to the end and returns its result. A run that fails throws what a client of
+     * a server gets: {@link WorkflowFailedException}, with the reason the execution failed with (for
+     * an exception the code threw, {@code "<SimpleName>: <message>"}, the exception as its cause).
+     */
     public R result() {
+        run();
+        if (failure != null) {
+            throw failure;
+        }
+        return result;
+    }
+
+    /** Runs the workflow to the end once; a failure is kept for {@link #result}. */
+    @SuppressWarnings("unchecked")
+    private void run() {
+        if (handle != null) {
+            awaitServer();
+            return;
+        }
         if (engine == null) {
             WorkflowSpec spec = WorkflowSpec.forMethod(method);
             engine = new DirectEngine(env, "test-" + UUID.randomUUID());
@@ -90,32 +179,148 @@ public final class TestRun<R> {
                 result = (R) Json.decodeOutput(Json.encodeOutput(value), method.getGenericReturnType());
             } catch (TaskFailure | WorkflowFailedException e) {
                 failure = new WorkflowFailedException(e.getMessage());
+            } catch (DurableTestEnvironment.SetupError e) {
+                throw e; // the test is missing something: not how the execution ends
             } catch (RuntimeException e) {
-                failure = e;
+                // as the server fails the execution: Replayer.errorOf
+                failure = new WorkflowFailedException(e.getClass().getSimpleName() + ": " + e.getMessage());
+                failure.initCause(e);
             }
         }
-        if (failure != null) {
-            throw failure;
+    }
+
+    /** Waits for the execution on the in-memory server, letting its clock skip idle time meanwhile. */
+    private void awaitServer() {
+        if (finished) {
+            return;
         }
-        return result;
+        WorkflowHandle<R> h = handle();
+        InMemoryServer server = env.server();
+        server.waitingForResult(true);
+        try {
+            var future = h.resultAsync();
+            long deadline = System.currentTimeMillis() + env.resultTimeout().toMillis();
+            while (true) {
+                try {
+                    result = future.get(50, TimeUnit.MILLISECONDS);
+                    break;
+                } catch (TimeoutException e) {
+                    if (server.stuck()) {
+                        future.cancel(false);
+                        throw new AssertionError("workflow " + handle.workflowId()
+                                + " can never finish: nothing runs, nothing is due; the in-memory server holds:\n"
+                                + server.describe(handle.workflowId()));
+                    }
+                    if (System.currentTimeMillis() > deadline) {
+                        throw e;
+                    }
+                }
+            }
+        } catch (ExecutionException e) {
+            if (!(e.getCause() instanceof WorkflowFailedException)) {
+                throw e.getCause() instanceof RuntimeException re ? re : new IllegalStateException(e.getCause());
+            }
+            // the reason alone, as in memory: what the code threw, or the task failure it did not catch
+            Object reason = server.call(() -> server.engine.workflowJson(handle.workflowId(), false))
+                    .get("reasonForIncompletion");
+            failure = new WorkflowFailedException(String.valueOf(reason));
+            failure.initCause(e.getCause());
+        } catch (TimeoutException e) {
+            throw new AssertionError("workflow " + handle.workflowId() + " did not finish within "
+                    + env.resultTimeout() + "; the in-memory server holds:\n" + server.describe(handle.workflowId()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } finally {
+            server.waitingForResult(false);
+        }
+        finished = true;
+    }
+
+    /** On the in-memory server: the execution's tasks, in the order they were scheduled. */
+    private List<ServerEngine.Row> serverRows() {
+        InMemoryServer server = env.server();
+        return server.call(() -> {
+            List<ServerEngine.Row> rows = new ArrayList<>(server.engine.runs.get(handle.workflowId()).rows);
+            rows.sort((a, b) -> Integer.compare(a.seq, b.seq));
+            return rows;
+        });
+    }
+
+    private List<String> ranRefs() {
+        if (handle == null) {
+            return engine.ran;
+        }
+        LinkedHashSet<String> refs = new LinkedHashSet<>();
+        for (ServerEngine.Row row : serverRows()) {
+            refs.add(row.ref);
+        }
+        return new ArrayList<>(refs);
+    }
+
+    /**
+     * What ran, for a test that needs to see why: on the in-memory server, every task it holds for
+     * the execution with its status, input and output, and anything it could not do (a missing
+     * stub, a task no worker polls); in memory, the reference names in the order they ran.
+     */
+    public String describe() {
+        if (handle == null) {
+            run();
+            StringBuilder sb = new StringBuilder();
+            for (String ref : engine.ran) {
+                sb.append(ref);
+                Map<String, Object> in = engine.inputs.get(ref);
+                if (in != null) {
+                    sb.append(" in=").append(in);
+                }
+                sb.append('\n');
+            }
+            return sb.toString();
+        }
+        return env.server().describe(handle.workflowId());
     }
 
     /** Whether a server step with this reference name ran (or was attempted). */
     public boolean ran(String ref) {
-        result();
-        return engine.ran.contains(ref);
+        run();
+        return ranRefs().contains(ref);
     }
 
     /** Reference names that ran with this base: {@code base}, {@code base_2}, and so on. */
     public List<String> tasks(String base) {
-        result();
-        return engine.ran.stream().filter(r -> r.equals(base) || r.matches(Pattern.quote(base) + "_\\d+")).toList();
+        run();
+        return ranRefs().stream().filter(r -> r.equals(base) || r.matches(Pattern.quote(base) + "_\\d+")).toList();
     }
 
-    /** All reference names, in the order they ran. */
+    /**
+     * The input a task was called with, as its worker would receive it ({@code ref} as {@link
+     * #ranTasks} names it); null when no task of that name ran.
+     */
+    public Map<String, Object> inputOf(String ref) {
+        run();
+        if (handle != null) {
+            Map<String, Object> input = null;
+            for (ServerEngine.Row row : serverRows()) {
+                if (row.ref.equals(ref)) {
+                    input = row.input;
+                }
+            }
+            return input;
+        }
+        return engine.inputs.get(ref);
+    }
+
+    /**
+     * All reference names, in the order the in-memory engine ran them. It runs each lane started
+     * with {@code async} to its end, one after another, and lists the fork and its join after them
+     * ({@code [ta, tb, fork, fork_join]}); a server lists the fork first, and orders the lanes'
+     * tasks as they happen to run. A server also adds a JOIN {@code <fork>_wait} when the code
+     * joins a lane that is still running after its fork has moved on, which depends on timing and
+     * is not listed here.
+     */
     public List<String> ranTasks() {
-        result();
-        return List.copyOf(engine.ran);
+        run();
+        return List.copyOf(ranRefs());
     }
 
     private Object instance() {

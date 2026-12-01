@@ -270,21 +270,31 @@ cd order-service && ./mvnw -q compile exec:java
 
 ### Testing
 
-- Tier 1, in memory: `DurableTestEnvironment.inMemory()` runs the workflow code in process and
-  simulates server steps. The task class is a Mockito mock, and `tasks.task1(...)`
-  in the workflow lands on it. Milliseconds per test. `KitchenSinkTest` shows it.
-- Tier 2, embedded: same API on the real server in the same JVM, in-memory persistence; timers run
-  in real time.
-- The graph is assertable: `run.ran("forkx")`, `run.tasks("sub_flow_1")`, `run.task("charge").input()`;
-  a `switchOn` counts as ran under its name (`run.ran("route")`), and in memory
-  (`DirectEngine.switchOn`) the taken body simply runs; a plain `if` or `switch` is code there,
-  not a step.
-- The definition is assertable too, with no server: `Conductor.definitions(Fulfilment.class)`
-  returns the JSON that would be registered (`DiscoveryTest` checks the task names, the fork
-  branches, the switch cases, `inputParameters` and the handler inventory).
-- Replay tests: `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code
-  against an execution exported with `conductor workflow export <id>` and reports divergence.
-- Task classes are plain classes; test them with nothing.
+- **Tier 1, in memory:** `DurableTestEnvironment.inMemory()` runs the workflow code in process and simulates server steps. Milliseconds per test; `KitchenSinkTest` shows it.
+  - **Your task classes:** a call such as `tasks.task1(...)` lands on the registered object: the real class, or a Mockito mock.
+  - **Workers that run elsewhere** (another service or language): stub them by name with `env.task("charge")`. Its methods are `.respond(output)`, `.answer(input -> output)`, `.fail(reason)` (retried as the server retries it, then FAILED) and `.terminal(reason)` (FAILED_WITH_TERMINAL_ERROR at once); `env.task("charge_2")` answers one call.
+  - **Server steps:** HTTP, human, external waits, LLM, MCP and agent steps answer from `env.http(...)`, `env.human(...)` and the other stubs.
+  - **Timers:** skipped, and the run's `now()` moves by what they skipped.
+  - **Failures:** a failed run throws `WorkflowFailedException` with the reason a server gives (`"IllegalStateException: boom"` for an exception the code threw).
+- **Tier 2, the real path:** `DurableTestEnvironment.inMemoryServer()`, the same test API, as Temporal's test environment does it.
+  - **What runs:** a Conductor server for native workflows inside the test's process, with the SDK's real workers, replay and in-memory parking talking to it over HTTP. Task objects run as polled workers. Continuations are offered, leased, fenced and batched as on a server.
+  - **Clock:** while a test waits on `result()`, the server's clock jumps over idle time, so a month-long sleep takes milliseconds.
+  - **What it catches:** what tier 1 cannot, such as replay divergence, lanes and joins across continuations, parking, and how task input reaches a worker. Running the examples' suites this way found that a `null` argument failed its task on a worker.
+  - **Cost:** about 50 ms per test.
+  - **A whole suite:** `CONDUCTOR_TEST_ENGINE=server` runs a suite written for tier 1 this way.
+  - **Differences from tier 1:**
+    - signals and updates go to the running execution;
+    - `ranTasks()` lists the server's tasks: forks first, loop passes as `ref__n`, and a `throw` task where the code threw; `now`, `random` and `once` are not tasks there.
+  - **Failover:** `ParkedFailoverTest` uses it to check that:
+    - an execution held in memory is handed over within the 5 s pin timeout when its worker goes quiet;
+    - a zombie worker's late completion is refused, and a returning worker replays rather than continuing its stale copy.
+- **What to assert:** the graph, with `run.ran("forkx")`, `run.tasks("sub_flow_1")` and `run.inputOf("charge")`. A failed run can be inspected too. `run.query(...)` reads a `@Query`, and `run.describe()` says what ran (on the server, with inputs and outputs). In tier 1:
+  - a `switchOn` counts as ran under its name (`run.ran("route")`), and the taken body simply runs (`DirectEngine.switchOn`);
+  - a plain `if` or `switch` is code, not a step.
+- **The definition, with no server:** `Conductor.definitions(Fulfilment.class)` returns the JSON that would be registered. `DiscoveryTest` checks the task names, the fork branches, the switch cases, `inputParameters` and the handler inventory.
+- **Replay tests:** `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code against an execution exported with `conductor workflow export <id>`, and reports divergence.
+- **Under faults, on a real server:** `native-examples/workflow-chaos.sh` runs every branches and conformance case on several worker processes while workers are killed, paused and cut off. Each must end exactly as without faults: same result, same drawing, a replay that matches.
+- **Task classes:** they're plain classes; test them with nothing.
 
 ### Deploying
 

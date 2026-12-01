@@ -71,6 +71,17 @@ import org.slf4j.LoggerFactory;
  */
 public final class Replayer {
 
+    /**
+     * Where {@code Conductor.now()} reads the time when the code records it: the clock of this
+     * process, or, for the in-memory test server, the server's clock, which skips idle time.
+     */
+    private static volatile java.util.function.Supplier<Instant> CLOCK = Instant::now;
+
+    /** Sets the clock {@code now()} records; null for this process's. For the test environment. */
+    public static void clock(java.util.function.Supplier<Instant> clock) {
+        CLOCK = clock == null ? Instant::now : clock;
+    }
+
     private static final Logger LOGGER = LoggerFactory.getLogger(Replayer.class);
 
     private enum Mode {
@@ -1006,7 +1017,7 @@ public final class Replayer {
 
         @Override
         public Instant now() {
-            return (Instant) recordValue(alloc("now"), Instant::now);
+            return (Instant) recordValue(alloc("now"), CLOCK);
         }
 
         @Override
