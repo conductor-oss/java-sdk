@@ -73,7 +73,7 @@ public final class MethodRefs {
     }
 
     /** The method a bytecode method handle names, or null when it cannot be loaded. */
-    static Method method(ClassLoader loader, Handle handle) {
+    public static Method method(ClassLoader loader, Handle handle) {
         try {
             return find(loader, handle.getOwner(), handle.getName(), handle.getDesc());
         } catch (ReflectiveOperationException | TypeNotPresentException e) {

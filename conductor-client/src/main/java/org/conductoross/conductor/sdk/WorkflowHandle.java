@@ -138,7 +138,44 @@ public final class WorkflowHandle<R> {
         if (execution.getStatus() == WorkflowStatus.COMPLETED) {
             return (R) Json.decodeOutput(execution.getOutput(), resultType);
         }
-        throw new WorkflowFailedException(workflowId, execution.getStatus(), execution.getReasonForIncompletion());
+        throw new WorkflowFailedException(workflowId, execution.getStatus(), reasonOf(execution));
+    }
+
+    private static final java.util.regex.Pattern SERVER_TASK_FAILURE = java.util.regex.Pattern.compile(
+            "Task (\\S+) failed with status: \\S+ and reason: '.*'", java.util.regex.Pattern.DOTALL);
+
+    /**
+     * Why an execution failed, in the native engine's words: a compiled workflow fails on a task as
+     * the server words it, {@code Task <id> failed with status: ... and reason: '...'}, which is told
+     * here as the code would have: {@code task <ref> <STATUS>: <reason>}; a glue task's reason is the
+     * code's own exception.
+     */
+    private String reasonOf(Workflow execution) {
+        String reason = execution.getReasonForIncompletion();
+        java.util.regex.Matcher m = reason == null ? null : SERVER_TASK_FAILURE.matcher(reason);
+        if (m == null || !m.matches()) {
+            return reason;
+        }
+        try {
+            Workflow full = execution(true);
+            if (full.getWorkflowDefinition() == null || full.getWorkflowDefinition().getMetadata() == null
+                    || !(full.getWorkflowDefinition().getMetadata().get("compiled") instanceof java.util.Map<?, ?> compiled)) {
+                return reason;
+            }
+            for (com.netflix.conductor.common.metadata.tasks.Task t : full.getTasks()) {
+                if (t.getTaskId().equals(m.group(1))) {
+                    String own = t.getReasonForIncompletion();
+                    if (String.valueOf(compiled.get("glueTask")).equals(t.getTaskDefName())) {
+                        return own;
+                    }
+                    return "task " + t.getReferenceTaskName() + " " + t.getStatus()
+                            + (own == null || own.isBlank() ? "" : ": " + own);
+                }
+            }
+        } catch (RuntimeException e) {
+            // the server's own words, then
+        }
+        return reason;
     }
 
     public <T, A> void signal(Proc1<T, A> handler, A argument) {
@@ -223,7 +260,8 @@ public final class WorkflowHandle<R> {
         while (true) {
             Workflow execution = execution(true);
             boolean pending = execution.getTasks().stream().anyMatch(t -> taskReferenceName.equals(t.getReferenceTaskName())
-                    && (t.getStatus() == Task.Status.IN_PROGRESS || t.getStatus() == Task.Status.SCHEDULED));
+                    && (t.getStatus() == Task.Status.IN_PROGRESS
+                            || t.getStatus() == Task.Status.SCHEDULED && !startedByTheDecide(t)));
             if (pending) {
                 TaskClient tasks = new TaskClient(conductor.client());
                 Http.retrying(() -> {
@@ -240,6 +278,15 @@ public final class WorkflowHandle<R> {
             }
             sleep(250);
         }
+    }
+
+    /**
+     * A HUMAN or WAIT task is started by the decide that schedules it, which writes it once more,
+     * IN_PROGRESS, without looking at what is stored: a completion sent while it is still SCHEDULED
+     * would be overwritten, and the execution would wait on it forever. It is completed once started.
+     */
+    private static boolean startedByTheDecide(Task task) {
+        return "HUMAN".equals(task.getTaskType()) || "WAIT".equals(task.getTaskType());
     }
 
     /**

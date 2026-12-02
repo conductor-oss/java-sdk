@@ -497,9 +497,29 @@ public final class DurableTestEnvironment implements AutoCloseable {
         for (Class<?> type : types) {
             if (!workflowTypes.contains(type)) {
                 workflowTypes.add(type);
+                compileIfCompiled(type);
             }
         }
         return this;
+    }
+
+    /**
+     * A compiled workflow ({@code @Workflow(compiled = true)}) is compiled here, as a host compiles it
+     * when it starts: a method the compiler refuses fails the test now, with each line and why. Its
+     * runs here run its code, as a native workflow's do; that the compiled graph ends alike is the
+     * compiler's to keep.
+     */
+    @SuppressWarnings("unchecked")
+    private void compileIfCompiled(Class<?> type) {
+        for (WorkflowSpec spec : WorkflowSpec.of(type)) {
+            if (spec.method.getAnnotation(org.conductoross.conductor.sdk.Workflow.class).compiled()) {
+                Supplier<?> factory = factories.get(type);
+                if (factory != null) {
+                    spec.factory((Supplier<Object>) factory);
+                }
+                org.conductoross.conductor.sdk.internal.compiled.Compiler.compile(spec);
+            }
+        }
     }
 
     /** A workflow class created by {@code factory}; {@code Conductor.stub(Tasks.class)} gives it task stubs. */

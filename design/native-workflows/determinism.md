@@ -111,7 +111,7 @@ In detail, for a decision made in code:
   code, not to the operator;
 - restart decides again.
 
-`harness` `operator.OperatorServerTest` checks each of these against a server in Docker.
+`harness` `operator.OperatorServerTest` checks each of these against a real server.
 
 Note what a retry does **not** do: it does not jump into the middle of the method. The code before
 the failed task runs again. It does no work, since every call is answered from the recording, but
@@ -177,7 +177,7 @@ public Coupon issue(String customer) {
 ```
 
 Both versions are in `native-examples`,
-[`examples/ex15_strict_determinism/StrictDeterminism.java`](../../native-examples/src/main/java/examples/ex15_strict_determinism/StrictDeterminism.java).
+[`examples/StrictDeterminism.java`](../../native-examples/src/main/java/examples/StrictDeterminism.java).
 
 Things that need a time derived from a clock take the recorded one:
 `LocalDate.ofInstant(now(), zone)`, or `LocalDate.now(Clock.fixed(now(), zone))`. A `Random` made
@@ -340,7 +340,7 @@ replay test finds it before production does.
   catches the code changes of rule 7 in CI. `harness` `KitchenSinkTest` has one.
 - **A start test** asserts a workflow passes the check: host it with the setting on and no server;
   a refusal is thrown before anything is sent. `native-examples`
-  `examples/ex15_strict_determinism/StrictDeterminismTest` shows both outcomes.
+  `examples/StrictDeterminismTest` shows both outcomes.
 - **The in-memory environment** (`DurableTestEnvironment.inMemory()`) runs the method once, start
   to end, with no replay: it tests what the workflow does, not whether it is deterministic. It
   does not run the check either.

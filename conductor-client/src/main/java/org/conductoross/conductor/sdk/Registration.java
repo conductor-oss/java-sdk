@@ -47,6 +47,17 @@ final class Registration {
     static void register(ConductorClient client, Collection<WorkflowSpec> specs, List<Object> taskObjects,
             ToLongFunction<WorkflowSpec> continuationTimeoutSeconds, ToIntFunction<WorkflowSpec> continuationBatch,
             boolean discover) {
+        register(client, specs, taskObjects, continuationTimeoutSeconds, continuationBatch, discover, Map.of());
+    }
+
+    /**
+     * Registers as above; a workflow in {@code compiled} is registered with its compiled definition
+     * instead of the native one. Compiling a name and version the server has as a native workflow is
+     * refused: a native execution restarted later would run the compiled definition.
+     */
+    static void register(ConductorClient client, Collection<WorkflowSpec> specs, List<Object> taskObjects,
+            ToLongFunction<WorkflowSpec> continuationTimeoutSeconds, ToIntFunction<WorkflowSpec> continuationBatch,
+            boolean discover, Map<WorkflowSpec, Map<String, Object>> compiled) {
         Schemas schemas = new Schemas(client);
         // each task's input and output schema references, by task name
         Map<String, Map<String, Object>> taskSchemas = new LinkedHashMap<>();
@@ -87,8 +98,13 @@ final class Registration {
         }
         List<Map<String, Object>> workflowDefs = new ArrayList<>();
         for (WorkflowSpec spec : specs) {
-            Map<String, Object> def = skeleton(spec, continuationTimeoutSeconds.applyAsLong(spec),
-                    continuationBatch.applyAsInt(spec), discover);
+            Map<String, Object> compiledDef = compiled.get(spec);
+            if (compiledDef != null) {
+                // only a compiled workflow pays for this read: native registration is as it was
+                refuseKindChange(client, spec);
+            }
+            Map<String, Object> def = compiledDef != null ? new LinkedHashMap<>(compiledDef)
+                    : skeleton(spec, continuationTimeoutSeconds.applyAsLong(spec), continuationBatch.applyAsInt(spec), discover);
             def.putAll(schemas.refs(
                     spec.name,
                     JsonSchemas.workflowInput(spec.method),
@@ -105,6 +121,28 @@ final class Registration {
             Http.put(client, "/metadata/workflow", workflowDefs);
         }
         registerSchedules(client, specs);
+    }
+
+    /**
+     * Refuses to turn a registered native definition into a compiled one at the same version: a
+     * native execution restarted or rerun reloads its definition from the registry, and would then
+     * run the compiled one.
+     */
+    private static void refuseKindChange(ConductorClient client, WorkflowSpec spec) {
+        Map<String, Object> existing = registered(client, spec);
+        if (existing != null && existing.get("metadata") instanceof Map<?, ?> meta && meta.containsKey("native")) {
+            throw new IllegalStateException("workflow " + spec.name + " version " + spec.version + " is registered as a"
+                    + " native workflow; register the compiled one as a new version, so executions already running keep"
+                    + " the definition they started with");
+        }
+    }
+
+    private static Map<String, Object> registered(ConductorClient client, WorkflowSpec spec) {
+        try {
+            return Http.getMap(client, "/metadata/workflow/" + spec.name, Map.of("version", String.valueOf(spec.version)));
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** The input of each {@code @Schedule} on a workflow method, as JSON objects; fails on one that is not. */

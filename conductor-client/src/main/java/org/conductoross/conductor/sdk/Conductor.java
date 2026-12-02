@@ -586,8 +586,12 @@ public final class Conductor implements AutoCloseable {
     public static List<Map<String, Object>> definitions(Class<?> workflow) {
         List<Map<String, Object>> defs = new ArrayList<>();
         for (WorkflowSpec spec : WorkflowSpec.of(workflow)) {
-            defs.add(Registration.skeleton(spec, continuationTimeoutSeconds(spec),
-                    Workers.continuationBatch(System::getProperty, spec), true));
+            if (spec.method.getAnnotation(Workflow.class).compiled()) {
+                defs.add(org.conductoross.conductor.sdk.internal.compiled.Compiler.compile(spec).definition);
+            } else {
+                defs.add(Registration.skeleton(spec, continuationTimeoutSeconds(spec),
+                        Workers.continuationBatch(System::getProperty, spec), true));
+            }
         }
         return defs;
     }
