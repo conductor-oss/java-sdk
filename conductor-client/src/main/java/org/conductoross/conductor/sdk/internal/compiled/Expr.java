@@ -39,7 +39,8 @@ sealed interface Expr {
         private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
         Path field(String name) {
-            return new Path(NAME.matcher(name).matches() ? path + "." + name : path + "['" + name.replace("'", "\\'") + "']");
+            return new Path(NAME.matcher(name).matches() ? path + "." + name
+                    : path + "['" + name.replace("\\", "\\\\").replace("'", "\\'") + "']");
         }
 
         Path index(int i) {

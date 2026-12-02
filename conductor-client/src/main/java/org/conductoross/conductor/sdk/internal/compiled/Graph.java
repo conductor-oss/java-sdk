@@ -27,11 +27,19 @@ import org.conductoross.conductor.sdk.internal.Entries;
  */
 final class Graph {
 
-    private final Set<String> used = new HashSet<>();
+    /**
+     * Names a reference can't have: those the server reads as the start of a path ({@code
+     * ${workflow.input}}, {@code ${env.x}}), and the cases a glue step's SWITCH has besides its
+     * calls ({@code throw}, {@code return}).
+     */
+    private final Set<String> used = new HashSet<>(Set.of("workflow", "env", "secrets", "throw", "return", "fail", "ok"));
 
-    /** A reference name from {@code base}: {@code base}, then {@code base_2}, {@code base_3}. */
+    /**
+     * A reference name from {@code base}: {@code base}, then {@code base_2}, {@code base_3}. Only
+     * letters, digits and {@code _}: a dot would be read as a path inside {@code ${ref.output}}.
+     */
     String alloc(String base) {
-        String clean = base == null || base.isBlank() ? "step" : base.replaceAll("[^A-Za-z0-9_.-]", "_");
+        String clean = base == null || base.isBlank() ? "step" : base.replaceAll("[^A-Za-z0-9_]", "_");
         String ref = clean;
         for (int n = 2; used.contains(ref); n++) {
             ref = clean + "_" + n;

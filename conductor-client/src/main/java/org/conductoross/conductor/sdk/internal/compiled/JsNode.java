@@ -63,8 +63,9 @@ sealed interface JsNode {
                     if (v instanceof Character ch) {
                         yield String.valueOf((int) ch);
                     }
-                    // longs, doubles and strings travel as bindings: their text is never JavaScript
-                    yield "$." + bind(v);
+                    // longs, doubles and strings travel as bindings: their text is never JavaScript;
+                    // a binding is a task input, which the server reads for ${...}: escaped
+                    yield "$." + bind(v instanceof String str ? org.conductoross.conductor.sdk.internal.Entries.escape(str) : v);
                 }
                 case Call c -> {
                     StringBuilder sb = new StringBuilder("J.").append(c.fn()).append('(');
@@ -102,6 +103,8 @@ sealed interface JsNode {
         Map<String, String> h = new LinkedHashMap<>();
         h.put("nn", "function (v) { if (v === null || v === undefined) { throw FAIL; } return v; }");
         h.put("fail", "function () { throw FAIL; }");
+        // checks made for their failure alone, all of them: a path's own, chosen by its tests
+        h.put("all", "function () { return true; }");
         h.put("eq", "function (a, b) { return a === b; }");
         h.put("oeq", "function (a, b) { return a === b || (a !== null && a !== undefined && a === b); }");
         h.put("seq", "function (a, b) { return J.nn(a) === b; }");
@@ -118,6 +121,15 @@ sealed interface JsNode {
         h.put("dcmpg", "function (a, b) { return a > b ? 1 : a === b ? 0 : a < b ? -1 : 1; }");
         h.put("key", "function (v) { return v === null || v === undefined ? 'null' : String(v); }");
         h.put("str", "function (v) { return v === null || v === undefined ? 'null' : String(v); }");
+        // a boolean javac computed as 1 or 0, as Java has it; a char as its code
+        h.put("z", "function (v) { return v === true || v === 1; }");
+        h.put("num", "function (v) { return typeof v === 'string' ? Number(v) : v; }");
+        // a cast Java checks: a value of another kind fails where Java throws ClassCastException
+        h.put("ck", "function (v, t) { if (v !== null && v !== undefined && typeof v !== t) { throw FAIL; } return true; }");
+        // Objects.equals of values of different classes: equal only when both are null
+        h.put("bothnull", "function (a, b) { return (a === null || a === undefined) && (b === null || b === undefined); }");
+        h.put("zstr", "function (v) { return v === true || v === 1 ? 'true' : 'false'; }");
+        h.put("cstr", "function (v) { return String.fromCharCode(v); }");
         return h;
     }
 

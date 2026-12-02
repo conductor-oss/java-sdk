@@ -118,9 +118,52 @@ final class Registration {
             Http.post(client, "/metadata/taskdefs", taskDefs, String.class);
         }
         if (!workflowDefs.isEmpty()) {
-            Http.put(client, "/metadata/workflow", workflowDefs);
+            putEach(client, workflowDefs);
         }
         registerSchedules(client, specs);
+    }
+
+    /**
+     * Definitions the server refuses (a 4xx): no retry registers them. The others are registered;
+     * this names those refused, and why.
+     */
+    static final class Refused extends RuntimeException {
+        Refused(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Registers the definitions together; when the server refuses the batch, one by one, so that
+     * a definition it refuses does not keep the others from being registered.
+     */
+    private static void putEach(ConductorClient client, List<Map<String, Object>> workflowDefs) {
+        try {
+            Http.put(client, "/metadata/workflow", workflowDefs);
+            return;
+        } catch (RuntimeException e) {
+            if (!Http.isRefusal(e)) {
+                throw e;
+            }
+        }
+        List<String> refused = new ArrayList<>();
+        for (Map<String, Object> def : workflowDefs) {
+            try {
+                Http.put(client, "/metadata/workflow", List.of(def));
+            } catch (RuntimeException e) {
+                if (!Http.isRefusal(e)) {
+                    throw e;
+                }
+                String why = e instanceof com.netflix.conductor.client.exception.ConductorClientException ce
+                        && ce.getValidationErrors() != null && !ce.getValidationErrors().isEmpty()
+                        ? ce.getValidationErrors().toString() : e.getMessage();
+                refused.add(def.get("name") + " v" + def.get("version") + ": " + why);
+            }
+        }
+        if (!refused.isEmpty()) {
+            throw new Refused("the server refused " + refused.size() + " definition(s), which are not registered: "
+                    + String.join("; ", refused));
+        }
     }
 
     /**

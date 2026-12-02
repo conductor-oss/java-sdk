@@ -48,6 +48,8 @@ sealed interface Value {
         final List<Value> items = new ArrayList<>();
         final Map<Object, Value> entries = new LinkedHashMap<>();
         final Class<?> javaType;
+        /** Held by a record or another collection: its contents were taken as they were then. */
+        boolean held;
 
         Fresh(boolean map, Class<?> javaType) {
             this.map = map;

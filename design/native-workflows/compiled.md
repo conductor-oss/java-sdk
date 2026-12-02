@@ -27,11 +27,11 @@ traced graph would be wrong without a sign. The compiler instead:
 | Code | Definition |
 |---|---|
 | a call (task stub, `task(..)`, `llm`, `http`, `child`, `sleep`, `event`, `startWorkflow`, `mcp`, `index`, `search`) | its task, not optional: a task that fails fails the workflow, as uncaught code does |
-| a value passed on | `${ref.output...}`, `${workflow.input...}`; `a + x + b` as `"a ${x} b"` where the server writes `x` as Java does |
+| a value passed on | `${ref.output...}`, `${workflow.input...}`; `a + x + b` as `"a ${x} b"` where `x` is a number, boolean or enum, which the server writes as Java does; with text in it (a template unescapes a `$${` in a value, and a `$` before `${` is an escape), in JavaScript |
 | `new Record(...)`, `List.of`, `Map.of`, a fresh list or map | an object or list of values |
 | `if`, `switch`, `?:`, `&&`, `||`, `switchOn` | a SWITCH (graaljs), one case per arm; arms that call nothing fold into the value |
 | a value that differs where arms meet | a workflow variable holding *where* it is: `${${workflow.variables.phi_1}}` |
-| `int`/`double` arithmetic, comparisons, `equals`, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `/ by zero`) |
+| `int`/`double` arithmetic, comparisons, `equals` of values of one class, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `/ by zero`, `equals` false across classes) |
 | anything else (regex, parsing, streams, `String.format`, `==` on strings, long math...) | a glue task |
 | `return` | the output (`outputParameters`), or `TERMINATE(COMPLETED)` from inside an arm |
 | `throw` | `TERMINATE(FAILED)` with the native reason (`IllegalStateException: msg`) |
@@ -44,19 +44,27 @@ ever code. A small prelude (`J`) gives Java's behaviour where JavaScript's diffe
 | Where Java and the server could differ | What the compiler does |
 |---|---|
 | a run's input, and results of calls the code does not own (`task(..).as(T)`, `http`, `llm..as(T)`) | a **check** task decodes the value into the Java type and encodes it again, as the native run receives it; a value Jackson refuses fails the run with Jackson's message. Results of stubs and children are the code's own types, already in that form |
-| dereferencing a value that can be null (`a.b().c()`, `s.equals(..)`, unboxing, a switch on a null) | a guard; a null sends the run to glue, which throws the JDK's own NullPointerException, message and all |
+| dereferencing a value that can be null (`a.b().c()`, `s.equals(..)`, unboxing, a switch on a null, `List.of(x)`) | a guard, made only on the path that dereferences (`s == null \|\| s.isEmpty()` never checks `s` when it is null); a null sends the run to glue, which throws the JDK's own NullPointerException, message and all |
+| Java that may throw, even when its value is not used (a validation helper, `Integer.parseInt(s);`, `list.get(i)`) | owed by the path: its next call, decision, return or throw is made by a glue task, which runs that Java and throws where Java throws, before any later task |
+| a cast (`(String) map.get(k)`) | checked: a value of another class fails as Java's ClassCastException does |
+| a `double` | written into text, or passed where its type is not declared a double (an `Object`, a `Number` result): glue, for JSON does not keep Java's form (`3.0` comes back as `3`); passed to a `double` parameter, as it is |
+| narrowing and truncating (`d.intValue()`, `n.byteValue()`) | glue |
+| `equals` across classes (`zone.equals("EU")` on an enum, `Objects.equals(2, 2.0)`) | false where both classes are known, glue where only the running code knows them |
+| a static final field | read when compiling only if it cannot change (text, numbers, enums, immutable lists and maps, records of those, task stubs); a map filled after start is read when the code runs |
+| text in the definition (`${...}` in a constant, a throw message) | escaped (`$${`), so the server reads it as text |
 | a value written into text | only types the server writes as Java does (strings, numbers, booleans, plain enums, lists and maps of those); a record (`Order[id=1]`), a float, a date, an enum with its own `toString`: glue |
 | `==` on strings or boxed numbers, `long` arithmetic, locale-dependent text (`toUpperCase()`) | glue |
 | a record with logic in its constructor or accessors, or Jackson annotations other than a name | glue |
 | an exception Java throws | glue reproduces it; the workflow fails with the native reason |
 | a task that fails | the server says `Task <id> failed with status...`; `WorkflowHandle` tells it as native does, `task <ref> FAILED: <reason>` (the UI keeps the server's text) |
 | a native output drops null fields | the compiled output keeps them; the value the client decodes is the same |
-| reference names | unique across the definition: a task called in two arms is `x` in one and `x_2` in the other, where a native run names the one it took `x` |
+| reference names | unique across the definition: a task called in two arms is `x` in one and `x_2` in the other, where a native run names the one it took `x`; a failure is told with the run's own numbering, as native tells it. Names a path would misread (a `.`, `workflow`, `env`) and the compiler's own cases (`throw`, `return`, `fail`) are never refs |
 
 ## Glue
 
 A glue task runs the workflow method on a host from the top. Each call the execution already made
-returns its recorded output (matched by its line and how many times that line called on this path),
+returns its recorded output (matched by its line, the method it invokes there, and how many times that
+call was made on this path: not the bytecode index, which an agent instrumenting classes moves),
 and the first call it has not made stops the run: the task answers with which call (`path`) and its
 input, computed by the real Java, and a SWITCH on `path` runs that call. A run that returns or throws
 answers with the output or the error.
@@ -76,6 +84,8 @@ answers with the output or the error.
 - `@Workflow(compiled = true)`, or `conductor.workflow.<name|all>.compiled=true`. Off by default.
 - The host compiles when it starts; a method that cannot be compiled fails the start with every line
   and why, before anything is registered or polled.
+- A definition the server refuses does not keep the host's others from being registered: they are
+  registered one by one, and the host logs which the server refused and why.
 - Compiling a name and version already registered as a native workflow is refused: give the compiled
   workflow a new version (a native execution restarted later would otherwise run the compiled
   definition). Only compiled workflows pay for this check; native registration is unchanged.
@@ -88,7 +98,11 @@ answers with the output or the error.
 Loops that call tasks; `forEach`, `repeatUntil`, `doWhile`; `async`, `join`, `fanOut`; try/catch or
 finally around calls; signals, updates, queries, `@Variable`, `awaitCondition`; `once`, `now`,
 `random`; human and external waits (their result is an `Optional`); helpers that call tasks; lambdas kept
-as data and called later. Of the 32 example workflows, 8 compile today (`CompileReportTest` prints
+as data and called later, or run by Java code (`Optional.map(n -> tasks.x(n))`, `Function f = tasks::x`);
+two calls of one method on one line that Java chooses between (a glue task tells calls apart by line and
+method); a call made a different number of times on the paths that meet before it; a list changed after
+a record holds it; a call inside a lambda right after a decision only Java makes. Of the 32 example
+workflows, 8 compile today (`CompileReportTest` prints
 the list and every refusal).
 
 Next, in order of what the examples need: loops (DO_WHILE, with loop state held as paths like the
@@ -108,3 +122,11 @@ glue that runs only its own region instead of the method from the top.
   failing task.
 - `CompileReportTest` (native-examples): every example compiles or says why not, and none crashes the
   compiler.
+- `compiled.fuzz.CompiledFuzzTest` (harness, `./gradlew :harness:compiledFuzz -PfuzzSeed=N`): random
+  programs (calls, decisions of every kind, int and double arithmetic, text, nulls, enums, records, early
+  returns, throws), each run native and compiled with typed inputs and with raw JSON from another
+  client, compared on the outcome and on every task's input as its worker decodes it. Each seed's
+  sources, compiled definitions and report are in `build/fuzz/seed-<seed>`.
+- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 46 cases written to break the compiler
+  (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing, lambdas,
+  static state, crashes); each matches native, or is refused at start.

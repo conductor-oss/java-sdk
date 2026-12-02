@@ -747,6 +747,11 @@ public final class Workers implements AutoCloseable {
                 registered = true;
                 LOGGER.info("Registered the definitions of {} after {} attempt(s)", specsByCodeType.keySet(), attempt);
                 return;
+            } catch (Registration.Refused e) {
+                // the others are registered; a definition the server refuses, no retry registers
+                registered = true;
+                LOGGER.error("Registered the definitions of {}, except: {}", specsByCodeType.keySet(), e.getMessage());
+                return;
             } catch (RuntimeException e) {
                 if (!running) {
                     // closed while registering: the call failed because this host stopped it

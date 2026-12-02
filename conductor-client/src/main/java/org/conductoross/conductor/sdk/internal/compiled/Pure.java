@@ -108,6 +108,15 @@ final class Pure {
                 && args[0] instanceof Sym) {
             switch (key) {
                 case "equals(Ljava/lang/Object;)Z" -> {
+                    // equal only to a String: another class is never equal, an unknown one Java tells
+                    Class<?> other = exactClass(args[0]);
+                    if (other == null) {
+                        return null;
+                    }
+                    if (other != String.class) {
+                        nn(ev, s, recv);
+                        return new Concrete(0);
+                    }
                     if (recv instanceof Sym) {
                         return ev.js(new JsNode.Call("seq", List.of(ev.jsOf(recv), ev.jsOf(args[0]))), boolean.class, recv, args[0]);
                     }
@@ -155,17 +164,30 @@ final class Pure {
             return new Sym(sym.expr(), ev.loadType(Type.getReturnType(mi.desc)), false);
         }
         if (boxOwner(owner0) && mi.name.endsWith("Value") && args.length == 0 && recv instanceof Sym sym) {
-            nn(ev, s, recv);
             Class<?> prim = ev.loadType(ret);
             Class<?> raw = Evaluator.rawOf(sym.type());
-            if (prim == double.class && (raw == Integer.class || raw == int.class)) {
-                return new Sym(sym.expr(), double.class, false);
+            // the value as it is: its own primitive, or an int widened (a long, a double); anything
+            // that narrows or truncates (2.5 to 2, 300 to 44) is Java's
+            boolean same = box(raw) == box(prim) || (raw == Integer.class || raw == int.class)
+                    && (prim == long.class || prim == double.class);
+            if (!same) {
+                return null;
             }
+            nn(ev, s, recv);
             return new Sym(sym.expr(), prim, false);
         }
         // objects
         if (owner0.equals("java/util/Objects")) {
             if (key.equals("equals(Ljava/lang/Object;Ljava/lang/Object;)Z") && ev.scalar(args[0]) && ev.scalar(args[1])) {
+                Class<?> a = exactClass(args[0]);
+                Class<?> b = exactClass(args[1]);
+                if (a == null || b == null) {
+                    return null; // a class known only at run time: Java tells
+                }
+                if (a != b && a != Void.class && b != Void.class) {
+                    // values of different classes are never equal: only two nulls are
+                    return ev.js(new JsNode.Call("bothnull", List.of(ev.jsOf(args[0]), ev.jsOf(args[1]))), boolean.class, args);
+                }
                 return ev.js(new JsNode.Call("oeq", List.of(ev.jsOf(args[0]), ev.jsOf(args[1]))), boolean.class, args);
             }
             if (mi.name.equals("requireNonNull") && args.length >= 1) {
@@ -176,7 +198,14 @@ final class Pure {
         }
         if (key.equals("equals(Ljava/lang/Object;)Z") && recv instanceof Sym sym && Evaluator.rawOf(sym.type()).isEnum()
                 && Evaluator.plainEnum(Evaluator.rawOf(sym.type()))) {
+            Class<?> other = exactClass(args[0]);
+            if (other == null) {
+                return null;
+            }
             nn(ev, s, recv);
+            if (other != Evaluator.rawOf(sym.type())) {
+                return new Concrete(0); // a constant of this enum only
+            }
             return ev.js(new JsNode.Op("===", ev.jsOf(recv), ev.jsOf(args[0])), boolean.class, recv, args[0]);
         }
         // immutable lists and maps of values: the server builds them
@@ -186,6 +215,7 @@ final class Pure {
                 if (a instanceof Concrete c && c.value() == null) {
                     return null; // List.of throws on null: Java's
                 }
+                nn(ev, s, a); // and on a value that is null when it runs
                 items.add(exprOf(a));
             }
             return new Sym(new Expr.Arr(items), List.class, false);
@@ -197,6 +227,7 @@ final class Pure {
                         || args[i + 1] instanceof Concrete c && c.value() == null) {
                     return null;
                 }
+                nn(ev, s, args[i + 1]);
                 fields.put(name, exprOf(args[i + 1]));
             }
             return new Sym(new Expr.Obj(fields), Map.class, false);
@@ -224,7 +255,8 @@ final class Pure {
                 }
             }
             if (Map.class.isAssignableFrom(raw) && key.equals("get(Ljava/lang/Object;)Ljava/lang/Object;")
-                    && args[0] instanceof Concrete c && c.value() instanceof String k) {
+                    && args[0] instanceof Concrete c && c.value() instanceof String k && !k.contains("{") && !k.contains("}")) {
+                // (a key with a brace would end the server's ${...} early: Java reads it)
                 nn(ev, s, recv);
                 return new Sym(p.field(k), elementType(sym.type(), 1), true);
             }
@@ -248,15 +280,52 @@ final class Pure {
         return sym;
     }
 
+    /**
+     * A value's text, made in JavaScript: a template that is one ${...} would be the value itself,
+     * raw (a null stays null, a number a number). Only for {@code templateSafe} values.
+     */
     private static Expr text(Sym s) {
-        return s.expr() instanceof Expr.Js js ? new Expr.Js(new JsNode.Call("str", List.of(js.node())))
-                : new Expr.Tmpl(List.of(s.expr()));
+        JsNode v = s.expr() instanceof Expr.Js js ? js.node() : new JsNode.Bind(s.expr());
+        Class<?> raw = Evaluator.rawOf(s.type());
+        String fn = s.expr() instanceof Expr.Js && (raw == boolean.class || raw == Boolean.class) ? "zstr"
+                : s.expr() instanceof Expr.Js && (raw == char.class || raw == Character.class) ? "cstr" : "str";
+        return new Expr.Js(new JsNode.Call(fn, List.of(v)));
     }
 
     private static void nn(Evaluator ev, Evaluator.State s, Value v) {
         if (v instanceof Sym sym && sym.nullable()) {
             s.guards.add(new JsNode.Call("nn", List.of(ev.jsOf(v))));
         }
+    }
+
+    /**
+     * The class a value has when it runs, where that is known now: a constant's own, or a final
+     * class (String, a box, an enum, a record) a value of the type always has. Void for a constant
+     * null, null when only the running code knows.
+     */
+    static Class<?> exactClass(Value v) {
+        if (v instanceof Concrete c) {
+            Object o = c.value();
+            return o == null ? Void.class : o instanceof Enum<?> e ? e.getDeclaringClass() : o.getClass();
+        }
+        if (v instanceof Sym s && Evaluator.taintOf(v) == null) {
+            Class<?> raw = Evaluator.rawOf(s.type());
+            if (raw.isPrimitive()) {
+                return box(raw);
+            }
+            if (raw == String.class || raw.isEnum() || raw.isRecord()
+                    || java.lang.reflect.Modifier.isFinal(raw.getModifiers()) && (Number.class.isAssignableFrom(raw)
+                            || raw == Boolean.class || raw == Character.class)) {
+                return raw;
+            }
+        }
+        return null;
+    }
+
+    static Class<?> box(Class<?> c) {
+        return !c.isPrimitive() ? c : c == int.class ? Integer.class : c == long.class ? Long.class : c == double.class ? Double.class
+                : c == boolean.class ? Boolean.class : c == char.class ? Character.class : c == float.class ? Float.class
+                : c == short.class ? Short.class : c == byte.class ? Byte.class : Void.class;
     }
 
     private static boolean boxOwner(String owner) {

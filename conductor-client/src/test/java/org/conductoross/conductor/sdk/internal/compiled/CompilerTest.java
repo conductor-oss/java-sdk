@@ -228,7 +228,9 @@ class CompilerTest {
         assertTrue(c.hasGlue());
         Evaluator.GluePoint g = c.gluePoints.values().stream().filter(p -> !p.frontiers.isEmpty()).findFirst().orElseThrow();
         assertEquals(List.of("ct_shout", "ct_greet_2"), List.copyOf(g.frontiers.values()));
-        assertTrue(c.notes.stream().anyMatch(n -> n.contains("Matcher.find")), c.notes.toString());
+        // the first Java that may throw is the matcher: Java decides from there
+        assertTrue(c.notes.stream().anyMatch(n -> n.contains("Pattern.matcher") && n.contains("a glue task decides it")),
+                c.notes.toString());
     }
 
     @Test

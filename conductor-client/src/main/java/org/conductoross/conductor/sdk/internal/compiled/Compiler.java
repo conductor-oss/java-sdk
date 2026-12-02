@@ -40,7 +40,7 @@ import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
 public final class Compiler {
 
     /** Changes when what the compiler writes changes: part of the code's hash. */
-    static final String VERSION = "1";
+    static final String VERSION = "2";
 
     private Compiler() {}
 
@@ -117,6 +117,9 @@ public final class Compiler {
         meta.put("source", className + "#" + spec.method.getName());
         meta.put("hash", hash);
         meta.put("glueTask", glueType);
+        // the native engine numbers a ref by the calls of the run (base, base_2, ...), the graph by
+        // all of its arms: a failure is told with the run's own numbering
+        meta.put("refs", ev.nativeBases);
         def.put("metadata", Map.of("compiled", meta));
         def.put("inputParameters", inputParameters(spec));
         def.put("tasks", tasks);

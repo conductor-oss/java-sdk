@@ -80,6 +80,11 @@ public final class GlueWorker implements Worker {
             Object[] args = WorkflowSpec.decodeInput(method, input);
             Object returned = method.invoke(spec.newInstance(), args);
             engine.checkNothingSkipped();
+            if (!point.mayReturn) {
+                // the graph ends here only where Java throws: Java returned
+                return diverged(result, new GlueEngine.Divergence("compiled decision disagreed with Java at " + at
+                        + ": the compiled workflow expects the code to throw or call a task there, and the code returns"));
+            }
             out.put("path", "return");
             out.put("output", Json.encodeOutput(returned));
         } catch (InvocationTargetException e) {

@@ -75,7 +75,7 @@ final class GlueEngine implements Engine {
 
     @Override
     public Object call(Command cmd) {
-        String site = Entries.site();
+        String site = Entries.callSite();
         int n = counts.merge(String.valueOf(site), 1, Integer::sum);
         String key = site + "#" + n;
         for (String ref : compiled.siteRefs.getOrDefault(key, List.of())) {
