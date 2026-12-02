@@ -38,7 +38,7 @@ compileTestJava.options.compilerArgs << '-parameters'
 // Server-free: the tests tagged "server" run in serverTest, below
 test {
     useJUnitPlatform {
-        excludeTags 'server'
+        excludeTags 'server', 'fuzz'
     }
 }
 
@@ -123,13 +123,14 @@ def serverImage = tasks.register('serverImage', Exec) {
             context.get().asFile.path
 }
 
-tasks.register('serverTest', Test) {
-    description = 'Runs the correctness suites against a Conductor server on this machine'
+// a test task against a server: the one serverTest and compiledFuzz share
+def againstAServer = { Test test, String tag ->
+  configure(test) {
     group = 'verification'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform {
-        includeTags 'server'
+        includeTags tag
     }
     // it tests a server, which changes without this build knowing: never up to date
     outputs.upToDateWhen { false }
@@ -165,6 +166,30 @@ tasks.register('serverTest', Test) {
     testLogging {
         events 'failed'
         exceptionFormat 'full'
+    }
+  }
+}
+
+tasks.register('serverTest', Test) {
+    description = 'Runs the correctness suites against a Conductor server on this machine'
+    againstAServer(it, 'server')
+}
+
+// Differential fuzzing of compiled workflows: random programs run native and compiled, which must
+// end alike. Sources and a report in build/fuzz/seed-<seed>.
+//   ./gradlew :harness:compiledFuzz -PfuzzSeed=7 -PfuzzPrograms=80 -PfuzzInputs=4 -PfuzzRaw=2
+tasks.register('compiledFuzz', Test) {
+    description = 'Runs random programs as native and as compiled workflows, which must end alike'
+    againstAServer(it, 'fuzz')
+    [fuzzSeed: 'fuzz.seed', fuzzPrograms: 'fuzz.programs', fuzzInputs: 'fuzz.inputs', fuzzRaw: 'fuzz.raw',
+     fuzzOnly: 'fuzz.only'].each { property, key ->
+        def value = providers.gradleProperty(property)
+        if (value.isPresent()) {
+            systemProperty key, value.get()
+        }
+    }
+    testLogging {
+        showStandardStreams = true
     }
 }
 

@@ -203,8 +203,11 @@ public final class LiveServer {
             if (CLEARED.compareAndSet(false, true)) {
                 Files.deleteIfExists(LOG);
                 Files.deleteIfExists(STUB_LOG);
+                deleteTree(STATE);
             }
-            Path state = Files.createTempDirectory("conductor-server-test");
+            // each server's database, kept after the run to look at what an execution did; the next
+            // run clears them
+            Path state = Files.createDirectories(STATE.resolve("server-" + SERVERS.incrementAndGet()));
             int stubPort = freePort();
             Process stub = new ProcessBuilder("python3", "-u", System.getProperty("ai.stub.script"), String.valueOf(stubPort))
                     .redirectErrorStream(true)
@@ -234,7 +237,7 @@ public final class LiveServer {
             }
             Process server = new ProcessBuilder(command).redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(LOG.toFile())).start();
-            stopAtExit(server, state);
+            stopAtExit(server, null);
             String api = "http://localhost:" + port;
             awaitHealthy(api, server);
             return new LiveServer(api + "/api", aiUrl, vectors != null && !vectors.isBlank());
@@ -305,6 +308,20 @@ public final class LiveServer {
 
     /** The logs are cleared once a run, by the first server: every server of the run appends to them. */
     private static final java.util.concurrent.atomic.AtomicBoolean CLEARED = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicInteger SERVERS = new java.util.concurrent.atomic.AtomicInteger();
+    /** The servers' databases (SQLite), one directory each. */
+    private static final Path STATE = Path.of("build", "server-state").toAbsolutePath();
+
+    private static void deleteTree(Path root) throws IOException {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (java.util.stream.Stream<Path> files = Files.walk(root)) {
+            for (Path f : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(f);
+            }
+        }
+    }
 
     /** A server in Docker, with a vector database: only when an image is asked for. */
     private static LiveServer startDocker(String image) {

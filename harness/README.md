@@ -36,8 +36,9 @@ default the jar in the conductor checkout next to this repository, built with
 `cd ../../conductor && ./gradlew :conductor-server:bootJar`. Beside it
 `native-examples/stubs/ai_stub.py` runs as a Python process for the AI and HTTP steps, each on a
 free port. Conformance (158 workflows to register) and the kitchensink get a server of their own,
-so that no suite waits on another's load; the rest share one. Nothing is left behind: the
-processes stop and their databases are deleted when the run ends.
+so that no suite waits on another's load; the rest share one. The processes stop when the run
+ends; their databases stay in `build/server-state`, to look at what an execution did, until the
+next run clears them.
 
 | Property | |
 |---|---|
