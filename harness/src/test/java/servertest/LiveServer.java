@@ -60,10 +60,21 @@ public final class LiveServer {
 
     private final String apiUrl;
     private final String aiUrl;
+    private final boolean vectorDb;
 
     private LiveServer(String apiUrl, String aiUrl) {
+        this(apiUrl, aiUrl, Boolean.getBoolean("conductor.server.vectordb"));
+    }
+
+    private LiveServer(String apiUrl, String aiUrl, boolean vectorDb) {
         this.apiUrl = apiUrl;
         this.aiUrl = aiUrl;
+        this.vectorDb = vectorDb;
+    }
+
+    /** Whether the server has the vector database {@code docs}, which the RAG steps need. */
+    public boolean hasVectorDb() {
+        return vectorDb;
     }
 
     /** Started on first use, once for the JVM, without a lock: the holder class initialises once. */
@@ -73,6 +84,18 @@ public final class LiveServer {
 
     public static LiveServer get() {
         return Holder.SERVER;
+    }
+
+    /**
+     * A server of the suite's own, for a suite that loads a server alone (many workflows to register,
+     * many executions at once): on this machine, a second server process and stub, so the suites do not
+     * wait on each other's load. With a given server ({@code conductor.server.url}) or image, the shared one.
+     */
+    public static LiveServer own() {
+        if (System.getProperty("conductor.server.url") != null || System.getProperty("conductor.server.image") != null) {
+            return get();
+        }
+        return startLocal();
     }
 
     /** The server's API, as this JVM reaches it: {@code http://localhost:<port>/api}. */
@@ -158,9 +181,133 @@ public final class LiveServer {
         }
         String image = System.getProperty("conductor.server.image");
         if (image == null) {
-            throw new IllegalStateException("run the server tests with ./gradlew :harness:serverTest,"
-                    + " which builds the server image; or set -Dconductor.server.image or -Dconductor.server.url");
+            return startLocal();
         }
+        return startDocker(image);
+    }
+
+    /**
+     * A server on this machine: the server jar run with {@code java -jar}, its state in SQLite, and the
+     * AI stub as a Python process, each on a free port. Both stop when the tests do. A vector database
+     * is used only when one is given ({@code conductor.server.vectordb.url}): the RAG steps need one.
+     */
+    private static LiveServer startLocal() {
+        String jar = System.getProperty("conductor.server.jar");
+        String java = System.getProperty("conductor.server.java", "java");
+        if (jar == null) {
+            throw new IllegalStateException("run the server tests with ./gradlew :harness:serverTest, which finds the"
+                    + " server jar; or set -Dconductor.server.jar, -Dconductor.server.url or -Dconductor.server.image");
+        }
+        try {
+            Files.createDirectories(LOG.toAbsolutePath().getParent());
+            if (CLEARED.compareAndSet(false, true)) {
+                Files.deleteIfExists(LOG);
+                Files.deleteIfExists(STUB_LOG);
+            }
+            Path state = Files.createTempDirectory("conductor-server-test");
+            int stubPort = freePort();
+            Process stub = new ProcessBuilder("python3", "-u", System.getProperty("ai.stub.script"), String.valueOf(stubPort))
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(STUB_LOG.toFile()))
+                    .start();
+            stopAtExit(stub, null);
+            int port = freePort();
+            String aiUrl = "http://localhost:" + stubPort;
+            List<String> command = new java.util.ArrayList<>(List.of(java, "-jar", jar,
+                    "--server.port=" + port,
+                    "--spring.datasource.url=jdbc:sqlite:" + state.resolve("conductor.db")
+                            + "?busy_timeout=15000&journal_mode=WAL&synchronous=NORMAL",
+                    "--conductor.workflow-message-queue.enabled=true",
+                    "--conductor.ai.litellm.baseURL=" + aiUrl,
+                    // embeddings come from the stub too, through the server's Ollama provider
+                    "--conductor.ai.ollama.baseURL=" + aiUrl,
+                    "--conductor.a2a.callback.url=http://localhost:" + port));
+            String vectors = System.getProperty("conductor.server.vectordb.url");
+            if (vectors != null && !vectors.isBlank()) {
+                command.add("--conductor.vectordb.instances[0].name=docs");
+                command.add("--conductor.vectordb.instances[0].type=postgres");
+                command.add("--conductor.vectordb.instances[0].postgres.datasourceURL=" + vectors);
+                command.add("--conductor.vectordb.instances[0].postgres.user="
+                        + System.getProperty("conductor.server.vectordb.user", "postgres"));
+                command.add("--conductor.vectordb.instances[0].postgres.password="
+                        + System.getProperty("conductor.server.vectordb.password", "postgres"));
+            }
+            Process server = new ProcessBuilder(command).redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(LOG.toFile())).start();
+            stopAtExit(server, state);
+            String api = "http://localhost:" + port;
+            awaitHealthy(api, server);
+            return new LiveServer(api + "/api", aiUrl, vectors != null && !vectors.isBlank());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static int freePort() throws IOException {
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
+    }
+
+    /**
+     * Stops a process when the tests end: asked first, then forced if it has not stopped in 15
+     * seconds. Its state directory, if it has one, goes with it.
+     */
+    private static void stopAtExit(Process process, Path state) {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            process.descendants().forEach(ProcessHandle::destroy);
+            process.destroy();
+            try {
+                if (!process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) {
+                    process.destroyForcibly().waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                }
+            } catch (InterruptedException e) {
+                process.destroyForcibly();
+            }
+            if (state != null) {
+                try (java.util.stream.Stream<Path> files = Files.walk(state)) {
+                    files.sorted(java.util.Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
+                } catch (IOException ignored) {
+                    // a temporary directory: the system clears it in time
+                }
+            }
+        }));
+    }
+
+    /** Waits for the server's health check, for up to two minutes; fails at once if it exits. */
+    private static void awaitHealthy(String api, Process server) {
+        java.net.http.HttpClient http = java.net.http.HttpClient.newHttpClient();
+        java.net.http.HttpRequest health = java.net.http.HttpRequest.newBuilder(java.net.URI.create(api + "/health")).build();
+        long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (!server.isAlive()) {
+                throw new IllegalStateException("the server exited with " + server.exitValue() + "; its log is " + LOG.toAbsolutePath());
+            }
+            try {
+                if (http.send(health, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode() == 200) {
+                    return;
+                }
+            } catch (IOException e) {
+                // not listening yet
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+        throw new IllegalStateException("the server was not healthy within two minutes; its log is " + LOG.toAbsolutePath());
+    }
+
+    /** The logs are cleared once a run, by the first server: every server of the run appends to them. */
+    private static final java.util.concurrent.atomic.AtomicBoolean CLEARED = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** A server in Docker, with a vector database: only when an image is asked for. */
+    private static LiveServer startDocker(String image) {
         try {
             Files.createDirectories(LOG.toAbsolutePath().getParent());
             Files.deleteIfExists(LOG);
@@ -216,6 +363,6 @@ public final class LiveServer {
                 .withLogConsumer(frame -> append(LOG, frame.getUtf8String()))
                 .waitingFor(Wait.forHttp("/health").forPort(PORT).withStartupTimeout(Duration.ofMinutes(2)));
         server.start();
-        return new LiveServer("http://" + server.getHost() + ":" + server.getMappedPort(PORT) + "/api", aiUrl);
+        return new LiveServer("http://" + server.getHost() + ":" + server.getMappedPort(PORT) + "/api", aiUrl, true);
     }
 }

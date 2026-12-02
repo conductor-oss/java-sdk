@@ -54,14 +54,20 @@ tasks.register('kitchensink', JavaExec) {
 }
 
 // The correctness suites against a real Conductor server (conformance, branches, primitives, loops,
-// switches, operator, failures, retrythrow, hold, agents.Agents), each a test tagged "server":
+// switches, operator, failures, retrythrow, hold, agents.Agents, the examples, compiled workflows),
+// each a test tagged "server":
 //   ./gradlew :harness:serverTest
-// They start the server in Docker once per run (servertest.LiveServer), beside a container of
-// native-examples/stubs/ai_stub.py for the AI and HTTP steps. The server image is built from a server jar of the
-// conductor repository's design/native-workflows branch: by default the one built in the
-// conductor checkout next to this repository (../../conductor), or -PconductorServerJar=<path>.
-// -PconductorServerImage=<image> uses an image as it is instead, and -PconductorServerUrl=<url>
-// a running server (with its AI stub at -PaiStubUrl, as the server reaches it).
+// They start servers on this machine (servertest.LiveServer): the server jar run with java -jar
+// (JDK 25), its state in SQLite, and native-examples/stubs/ai_stub.py as a Python process for the AI
+// and HTTP steps, each on a free port; one shared, and one each for conformance and the kitchensink. The jar is a server built from the conductor repository's
+// design/native-workflows branch: by default the one in the conductor checkout next to this repository
+// (../../conductor), or -PconductorServerJar=<path>; its Java is -PserverJava=<path to java>, else
+// $CONDUCTOR_SERVER_JAVA, else a JDK 25 in the usual places.
+//   -PconductorServerUrl=<url>   a running server instead (its AI stub at -PaiStubUrl, as the server reaches it)
+//   -PvectorDbUrl=jdbc:postgresql://...  a pgvector database as the server's "docs", for the RAG example
+//                                (-PvectorDbUser, -PvectorDbPassword); without one that test is skipped
+//   -PdockerServer               the server, the stub and pgvector in Docker instead (a built image), or
+//   -PconductorServerImage=<image>  an image as it is
 def serverImageTag = 'conductor-native-server:test'
 def givenImage = providers.gradleProperty('conductorServerImage')
 def givenUrl = providers.gradleProperty('conductorServerUrl')
@@ -76,6 +82,19 @@ def serverJar = providers.gradleProperty('conductorServerJar').map { file(it) }.
     jars.first()
 })
 
+// the server's Java: a JDK 25
+def serverJava = providers.gradleProperty('serverJava').orElse(providers.environmentVariable('CONDUCTOR_SERVER_JAVA'))
+        .orElse(providers.provider {
+            def homes = [System.getenv('JAVA_HOME_25_X64'), System.getenv('JAVA_HOME_25_ARM64'), '/opt/homebrew/opt/openjdk@25',
+                         '/usr/local/opt/openjdk@25', '/usr/lib/jvm/java-25-openjdk-amd64', '/usr/lib/jvm/temurin-25-jdk-amd64']
+            def java = homes.findAll { it }.collect { new File(it, 'bin/java') }.find { it.canExecute() }
+            if (java == null) {
+                throw new GradleException('no JDK 25 for the server: pass -PserverJava=<path to java> or set CONDUCTOR_SERVER_JAVA')
+            }
+            java.path
+        })
+def dockerServer = givenImage.isPresent() || providers.gradleProperty('dockerServer').map { it != 'false' }.getOrElse(false)
+
 // the Gradle daemon's PATH may lack the directory docker is in: -Pdocker=<path> names it
 def docker = providers.gradleProperty('docker').getOrElse(
         ((System.getenv('PATH') ?: '').split(File.pathSeparator).toList() + ['/usr/local/bin', '/opt/homebrew/bin', '/usr/bin'])
@@ -88,7 +107,7 @@ def serverImage = tasks.register('serverImage', Exec) {
     inputs.file(serverJar)
     inputs.file('server/Dockerfile')
     outputs.file(imageId)
-    onlyIf { !givenImage.isPresent() && !givenUrl.isPresent() }
+    onlyIf { dockerServer && !givenImage.isPresent() && !givenUrl.isPresent() }
     doFirst {
         copy {
             from serverJar
@@ -105,20 +124,34 @@ def serverImage = tasks.register('serverImage', Exec) {
 }
 
 tasks.register('serverTest', Test) {
-    description = 'Runs the correctness suites against a Conductor server in Docker'
+    description = 'Runs the correctness suites against a Conductor server on this machine'
     group = 'verification'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform {
         includeTags 'server'
     }
-    dependsOn serverImage
     // it tests a server, which changes without this build knowing: never up to date
     outputs.upToDateWhen { false }
-    systemProperty 'conductor.server.image', givenImage.getOrElse(serverImageTag)
+    def vectorDbUrl = providers.gradleProperty('vectorDbUrl')
     if (givenUrl.isPresent()) {
         systemProperty 'conductor.server.url', givenUrl.get()
         systemProperty 'ai.stub.url', providers.gradleProperty('aiStubUrl').getOrElse('http://localhost:8765')
+        systemProperty 'conductor.server.vectordb', vectorDbUrl.isPresent()
+    } else if (dockerServer) {
+        dependsOn serverImage
+        systemProperty 'conductor.server.image', givenImage.getOrElse(serverImageTag)
+    } else {
+        // resolved when the task runs, so a build that does not run it needs neither the jar nor JDK 25
+        doFirst {
+            systemProperty 'conductor.server.jar', serverJar.get().path
+            systemProperty 'conductor.server.java', serverJava.get()
+        }
+        if (vectorDbUrl.isPresent()) {
+            systemProperty 'conductor.server.vectordb.url', vectorDbUrl.get()
+            systemProperty 'conductor.server.vectordb.user', providers.gradleProperty('vectorDbUser').getOrElse('postgres')
+            systemProperty 'conductor.server.vectordb.password', providers.gradleProperty('vectorDbPassword').getOrElse('postgres')
+        }
     }
     systemProperty 'ai.stub.script', rootProject.file('native-examples/stubs/ai_stub.py').absolutePath
     // workers poll every 10 ms instead of 100: a task waits less for its worker
