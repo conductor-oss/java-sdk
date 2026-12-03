@@ -18,11 +18,10 @@ repositories {
 dependencies {
     implementation project(':conductor-client')
     implementation project(':conductor-client-metrics')
-    implementation "ch.qos.logback:logback-classic:1.5.6"
-    // example 18's trip booking, run by the chaos runner; logging is logback's here
-    implementation(project(':native-examples')) {
-        exclude group: 'org.slf4j', module: 'slf4j-simple'
-    }
+    implementation "ch.qos.logback:logback-classic:1.5.32"
+    // example 18's trip booking, run by the chaos runner. The examples' jar has no logback.xml:
+    // the one in src/main/resources here is the only one
+    implementation project(':native-examples')
 
     testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
     testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${versions.junit}"
