@@ -467,6 +467,152 @@ class PlainBranchesTest {
         assertNull(metadata(fragment.get(0)).get("after"));
     }
 
+    // ------------------------------------------------------------------ an if is not a step of the recording
+
+    public static class Flagged {
+        private final Tasks tasks;
+
+        public Flagged(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "pb_flagged")
+        public String run(@InputParam("score") Integer score) {
+            boolean flagged = score > 50;
+            if (flagged) {
+                tasks.a("x");
+            }
+            return tasks.done("z");
+        }
+    }
+
+    /** {@link Flagged} after its local variable was renamed: the if is now named if_risky. */
+    public static class Renamed {
+        private final Tasks tasks;
+
+        public Renamed(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "pb_flagged")
+        public String run(@InputParam("score") Integer score) {
+            boolean risky = score > 50;
+            if (risky) {
+                tasks.a("x");
+            }
+            return tasks.done("z");
+        }
+    }
+
+    /** {@link Flagged} with the if removed: the same calls. */
+    public static class WithoutTheIf {
+        private final Tasks tasks;
+
+        public WithoutTheIf(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "pb_flagged")
+        public String run(@InputParam("score") Integer score) {
+            tasks.a("x");
+            return tasks.done("z");
+        }
+    }
+
+    /** {@link Renamed} with the condition turned around: with score 80 it no longer calls pb_a. */
+    public static class TurnedAround {
+        private final Tasks tasks;
+
+        public TurnedAround(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "pb_flagged")
+        public String run(@InputParam("score") Integer score) {
+            boolean risky = score <= 50;
+            if (risky) {
+                tasks.a("x");
+            }
+            return tasks.done("z");
+        }
+    }
+
+    public static class WithSwitchOn {
+        private final Tasks tasks;
+
+        public WithSwitchOn(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "pb_switch_on")
+        public String run(@InputParam("route") String route) {
+            Conductor.switchOn("route", route).when("a", () -> tasks.a("x")).otherwise(() -> tasks.b("y")).get();
+            return tasks.done("z");
+        }
+    }
+
+    /** {@link WithSwitchOn} with the switchOn removed: the same calls. */
+    public static class WithoutSwitchOn {
+        private final Tasks tasks;
+
+        public WithoutSwitchOn(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "pb_switch_on")
+        public String run(@InputParam("route") String route) {
+            tasks.a("x");
+            return tasks.done("z");
+        }
+    }
+
+    /** What {@code type} recorded in its first continuation, a decision {@code decision} that took {@code taken}, once pb_a finished. */
+    private static Execution afterAIn(Class<?> type, Map<String, Object> input, String decision, String taken) {
+        List<Map<String, Object>> recorded = fragment(first(type, input));
+        assertEquals(List.of(decision), refs(recorded));
+        return execution(input, recorded,
+                List.of(done(decision, "SWITCH", 1, Map.of("selectedCase", taken), null),
+                        done("pb_a", "pb_a", 2, Map.of("result", "x"), marker(2, "LEASED", 0))),
+                marker(1, "APPLIED", 1));
+    }
+
+    private static Execution flaggedAfterA() {
+        return afterAIn(Flagged.class, Map.of("score", 80), "if_flagged", "true");
+    }
+
+    @Test
+    void aRenamedIfKeepsItsRecordedNameAndTheNextCallGoesAfterIt() {
+        WorkflowSpec spec = spec(Renamed.class);
+        Replayer.Outcome out = new Replayer(spec, spec.newInstance(), flaggedAfterA()).process("main", 2);
+        List<Map<String, Object>> fragment = fragment(out);
+        assertEquals(List.of("pb_done"), refs(fragment)); // no second if for the same decision
+        assertEquals("if_flagged", metadata(fragment.get(0)).get("after"));
+    }
+
+    @Test
+    void anIfTheCodeNoLongerHasIsNotADivergence() {
+        WorkflowSpec spec = spec(WithoutTheIf.class);
+        Replayer.Outcome out = new Replayer(spec, spec.newInstance(), flaggedAfterA()).process("main", 2);
+        assertEquals(List.of("pb_done"), refs(fragment(out)));
+    }
+
+    @Test
+    void anIfThatNowTakesAnotherArmIsADivergenceAtTheCallThatDiffers() {
+        WorkflowSpec spec = spec(TurnedAround.class);
+        NonDeterminismException e = assertThrows(NonDeterminismException.class,
+                () -> new Replayer(spec, spec.newInstance(), flaggedAfterA()).process(null, 0));
+        assertTrue(e.getMessage().contains("it calls pb_done, but the recording has pb_a"), e.getMessage());
+    }
+
+    @Test
+    void aSwitchOnTheCodeNoLongerHasIsStillADivergence() {
+        Execution recorded = afterAIn(WithSwitchOn.class, Map.of("route", "a"), "route", "a");
+        WorkflowSpec spec = spec(WithoutSwitchOn.class);
+        NonDeterminismException e = assertThrows(NonDeterminismException.class,
+                () -> new Replayer(spec, spec.newInstance(), recorded).process(null, 0));
+        assertTrue(e.getMessage().contains("the recorded execution has route but the code no longer reaches it"), e.getMessage());
+    }
+
     @Test
     void anIfPassedAfterTheLastCallIsDrawnWhenTheCodeReturns() {
         Execution exec = execution(Map.of("route", "y"),
