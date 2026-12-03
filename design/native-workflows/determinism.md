@@ -71,10 +71,10 @@ with backoff, until a build that agrees with the recording runs it. This is a *d
 | `doWhile(name, body, condition)` | the outcome of the condition for each pass | **the recorded number of passes run** |
 | `forEach`, `repeatUntil`, `fanOut` | the tasks the server ran for them | the results are returned |
 | a `@Variable` field | its value at each continuation | restored to what it was at that point |
-| a plain `if` or `switch` whose arms call tasks | the arm taken | **compared**: another arm is a divergence |
+| a plain `if` or `switch` whose arms call tasks | the arm taken, for the diagram | **compared** while the code has it under the same name: another arm is a divergence. It is not a step: the code may rename or remove it |
 | any other plain Java | nothing | it simply runs again |
 
-Three of these rows are worth a closer look.
+Four of these rows are worth a closer look.
 
 **`switchOn` and `doWhile` follow the recording.** The SDK is handed their cases and their body as
 lambdas, so it chooses what runs. Once a `switchOn` has been decided, every later run takes the
@@ -88,6 +88,21 @@ recorded.
 at run time can make an `if` take the other arm. They take the same path only when what they test
 is the same on every run. When it is not, the code calls something the recording does not have,
 and the execution is held.
+
+**A plain `if` or `switch` is drawn, not required.** The SDK records it as a SWITCH so that the
+diagram shows the decision, and marks it (`metadata.plain`). Its name is read from the compiled
+code: `if (flagged)` is `if_flagged`. A refactor changes that name, so replay does not depend on it:
+
+- a recorded `if` that the code no longer reaches is not a divergence, whether it was renamed or
+  removed;
+- an `if` renamed since it was recorded keeps its recorded name. Replay takes the next `if` the
+  recording has for that lane, when it took the same arm, so the diagram does not get a second one;
+- an `if` that now takes another arm is caught, at the `if` when its name is the same, and
+  otherwise at the next call, which is not the one the recording has.
+
+Only what has an effect outside the code is required: tasks, timers, waits, and `switchOn` and
+`doWhile`, which have the names you gave them. A recording made by a build that did not write the
+mark is checked as before: there a renamed `if` holds the execution.
 
 **A value is recorded when the continuation that produced it completes.** If a worker dies in the
 middle of a continuation, nothing that continuation did was kept, and another worker runs it
@@ -256,6 +271,7 @@ A new build runs against the recordings of the executions the old build started.
 | Change | Executions in flight |
 |---|---|
 | a log line, a refactoring, a renamed local variable or method | unaffected |
+| a plain `if` or `switch` renamed, added or removed, with the same calls made | unaffected |
 | a call added, removed or reordered **after** the point they have reached | unaffected |
 | a call added, removed or reordered **before** the point they have reached | held: the code and the recording disagree |
 | the condition of a plain `if` changed so that it takes another arm for them | held |
