@@ -61,7 +61,9 @@ def relocateBundled = { task ->
     task.relocate 'net.bytebuddy', 'org.conductoross.conductor.shaded.bytebuddy'
     task.relocate 'org.objectweb.asm', 'org.conductoross.conductor.shaded.asm'
     task.exclude 'module-info.class', 'META-INF/versions/*/module-info.class'
-    // ByteBuddy is a multi-release jar: keep its Java 9 and Java 24 classes in use
+    // ByteBuddy is a multi-release jar. It has all its classes two times: for Java 5, and again
+    // for Java 8 in META-INF/versions/9. Keep one copy, and the few Java 24 classes.
+    task.exclude 'META-INF/versions/9/**'
     task.manifest { attributes 'Multi-Release': 'true' }
 }
 
