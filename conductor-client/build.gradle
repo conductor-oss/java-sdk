@@ -21,6 +21,8 @@ configurations {
     bundled
     compileOnly.extendsFrom bundled
     testImplementation.extendsFrom bundled
+    // what goes into the jar: the bundled libraries, with ByteBuddy repackaged (see byteBuddyJava8)
+    inJar
 }
 
 dependencies {
@@ -61,15 +63,31 @@ def relocateBundled = { task ->
     task.relocate 'net.bytebuddy', 'org.conductoross.conductor.shaded.bytebuddy'
     task.relocate 'org.objectweb.asm', 'org.conductoross.conductor.shaded.asm'
     task.exclude 'module-info.class', 'META-INF/versions/*/module-info.class'
-    // ByteBuddy is a multi-release jar. It has all its classes two times: for Java 5, and again
-    // for Java 8 in META-INF/versions/9. Keep one copy, and the few Java 24 classes.
-    task.exclude 'META-INF/versions/9/**'
+    // ByteBuddy has a few classes only for Java 24 and later, in META-INF/versions/24
     task.manifest { attributes 'Multi-Release': 'true' }
+}
+
+// ByteBuddy is a multi-release jar. It has all its classes two times: for Java 5 at the root, and
+// again for Java 8 in META-INF/versions/9. This SDK needs Java 21, so the Java 5 copy is never
+// used. This jar has the Java 8 copy at the root and no Java 5 copy.
+def byteBuddyJava8 = tasks.register('byteBuddyJava8', Jar) {
+    from({ zipTree(configurations.bundled.find { it.name.startsWith('byte-buddy-') }) }) {
+        exclude 'net/**'
+        eachFile { it.path = it.path - 'META-INF/versions/9/' }
+        includeEmptyDirs = false
+    }
+    archiveFileName = 'byte-buddy-java8.jar'
+    destinationDirectory = layout.buildDirectory.dir('bundled')
+}
+
+dependencies {
+    inJar files(byteBuddyJava8)
+    inJar files(configurations.bundled.filter { !it.name.startsWith('byte-buddy-') })
 }
 
 shadowJar {
     archiveFileName = "conductor-client-$version-all.jar"
-    configurations = [project.configurations.runtimeClasspath, project.configurations.bundled]
+    configurations = [project.configurations.runtimeClasspath, project.configurations.inJar]
     mergeServiceFiles()
     relocateBundled(it)
 }
@@ -78,7 +96,7 @@ shadowJar {
 // for everything that uses this module, the published artifact and the other modules here alike.
 def bundledJar = tasks.register('bundledJar', ShadowJar) {
     from sourceSets.main.output
-    configurations = [project.configurations.bundled]
+    configurations = [project.configurations.inJar]
     archiveClassifier = ''
     mergeServiceFiles()
     relocateBundled(it)
