@@ -23,7 +23,7 @@ import java.util.Map;
 
 import com.netflix.conductor.client.exception.ConductorClientException;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * The client-side history, as Jepsen records it: every operation is an {@code invoke} followed by

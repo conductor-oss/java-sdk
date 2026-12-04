@@ -31,8 +31,8 @@ import org.conductoross.conductor.sdk.testing.DurableReplay;
 
 import com.netflix.conductor.client.http.ConductorClientRequest;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Runs every workflow of {@link Branches} on a server and checks each execution: its result, its

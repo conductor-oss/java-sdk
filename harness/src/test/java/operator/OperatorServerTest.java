@@ -34,10 +34,10 @@ import com.netflix.conductor.client.exception.ConductorClientException;
 import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.client.http.WorkflowClient;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import operator.ShipmentWorkflow.Order;
 import operator.ShipmentWorkflow.Shipment;
 import servertest.LiveServer;
+import tools.jackson.core.type.TypeReference;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 

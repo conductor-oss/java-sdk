@@ -25,7 +25,7 @@ import com.netflix.conductor.common.run.Workflow;
 
 import io.orkes.conductor.client.http.OrkesWorkflowClient;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.awaitility.Awaitility.await;
 
@@ -154,6 +154,11 @@ public class TestUtil {
                 .pollInterval(Duration.ofMillis(pollIntervalMs))
                 .ignoreExceptions()
                 .until(call, result -> true);
+    }
+
+    /** True when the suite runs against plain Conductor OSS, i.e. {@code CONDUCTOR_SERVER_TYPE=oss}. */
+    public static boolean isOssServer() {
+        return DisabledOnOssCondition.OSS.equals(System.getenv(DisabledOnOssCondition.SERVER_TYPE_ENV));
     }
 
     private static boolean isTerminalFailure(Workflow workflow) {

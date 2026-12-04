@@ -25,8 +25,9 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Checks a bench run. Inputs are the files the bench wrote: the client history, the worker ledgers,
@@ -770,7 +771,7 @@ public final class Checker {
             }
             try {
                 lines.add(JSON.readValue(line, new TypeReference<>() {}));
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 // a line cut short by SIGKILL; earlier lines are intact
             }
         }
