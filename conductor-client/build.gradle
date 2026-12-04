@@ -21,8 +21,6 @@ configurations {
     bundled
     compileOnly.extendsFrom bundled
     testImplementation.extendsFrom bundled
-    // what goes into the jar: the bundled libraries, with ByteBuddy repackaged (see byteBuddyJava8)
-    inJar
 }
 
 dependencies {
@@ -30,12 +28,11 @@ dependencies {
 
     // Bundled into the jar under org.conductoross.conductor.shaded (see bundledJar below), so they
     // are not dependencies of the published artifact and cannot clash with an application's own.
-    // ASM reads compiled workflow code to draw untaken branches and definitions; ByteBuddy
-    // generates the task stubs a workflow's task calls go through.
+    // ASM reads compiled workflow code to draw untaken branches and definitions, and writes the
+    // task stubs a workflow's task calls go through.
     bundled 'org.ow2.asm:asm:9.9'
     bundled 'org.ow2.asm:asm-tree:9.9'
     bundled 'org.ow2.asm:asm-analysis:9.9'
-    bundled 'net.bytebuddy:byte-buddy:1.18.3'
 
     // test dependencies
     testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
@@ -60,34 +57,13 @@ test {
 }
 
 def relocateBundled = { task ->
-    task.relocate 'net.bytebuddy', 'org.conductoross.conductor.shaded.bytebuddy'
     task.relocate 'org.objectweb.asm', 'org.conductoross.conductor.shaded.asm'
-    task.exclude 'module-info.class', 'META-INF/versions/*/module-info.class'
-    // ByteBuddy has a few classes only for Java 24 and later, in META-INF/versions/24
-    task.manifest { attributes 'Multi-Release': 'true' }
-}
-
-// ByteBuddy is a multi-release jar. It has all its classes two times: for Java 5 at the root, and
-// again for Java 8 in META-INF/versions/9. This SDK needs Java 21, so the Java 5 copy is never
-// used. This jar has the Java 8 copy at the root and no Java 5 copy.
-def byteBuddyJava8 = tasks.register('byteBuddyJava8', Jar) {
-    from({ zipTree(configurations.bundled.find { it.name.startsWith('byte-buddy-') }) }) {
-        exclude 'net/**'
-        eachFile { it.path = it.path - 'META-INF/versions/9/' }
-        includeEmptyDirs = false
-    }
-    archiveFileName = 'byte-buddy-java8.jar'
-    destinationDirectory = layout.buildDirectory.dir('bundled')
-}
-
-dependencies {
-    inJar files(byteBuddyJava8)
-    inJar files(configurations.bundled.filter { !it.name.startsWith('byte-buddy-') })
+    task.exclude 'module-info.class'
 }
 
 shadowJar {
     archiveFileName = "conductor-client-$version-all.jar"
-    configurations = [project.configurations.runtimeClasspath, project.configurations.inJar]
+    configurations = [project.configurations.runtimeClasspath, project.configurations.bundled]
     mergeServiceFiles()
     relocateBundled(it)
 }
@@ -96,7 +72,7 @@ shadowJar {
 // for everything that uses this module, the published artifact and the other modules here alike.
 def bundledJar = tasks.register('bundledJar', ShadowJar) {
     from sourceSets.main.output
-    configurations = [project.configurations.inJar]
+    configurations = [project.configurations.bundled]
     archiveClassifier = ''
     mergeServiceFiles()
     relocateBundled(it)
