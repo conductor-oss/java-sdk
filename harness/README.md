@@ -1,11 +1,52 @@
-# Java SDK Worker Harness
+# Java SDK Harness
 
-A self-feeding worker harness that runs indefinitely. On startup it registers five simulated tasks (`java_worker_0` through `java_worker_4`) and the `java_simulated_tasks_workflow`, then runs two background services:
+Two harnesses: the worker harness, and the [native workflow harness](#native-workflow-harness).
+
+The worker harness is a self-feeding worker harness that runs indefinitely. On startup it registers five simulated tasks (`java_worker_0` through `java_worker_4`) and the `java_simulated_tasks_workflow`, then runs two background services:
 
 - **WorkflowGovernor** -- starts a configurable number of `java_simulated_tasks_workflow` instances per second (default 2), indefinitely.
 - **SimulatedTaskWorkers** -- five task handlers, each with a codename and a default sleep duration. Each worker supports configurable delay types, failure simulation, and output generation via task input parameters. The workflow chains them in sequence: quickpulse (1s) → whisperlink (2s) → shadowfetch (3s) → ironforge (4s) → deepcrawl (5s).
 
 All resource names use a `java_` prefix so multiple SDK harnesses (C#, Python, Go, etc.) can coexist on the same cluster.
+
+## Native workflow harness
+
+Besides the worker harness below, this module checks the SDK's native workflows (`@Workflow`
+methods). Its packages:
+
+| Package | What it checks |
+|---|---|
+| `conformance` | 160 cases, every SDK call shape in nested positions, each with its expected result and drawing |
+| `branches` | 126 cases, every if, switch, loop and lane shape, drawn with the markers in `Branches.java` |
+| `primitives` | one workflow per construct (task calls, decisions, loops, parallel, sub workflows, timers, messages, errors, side effects, system tasks) |
+| `loops`, `switches`, `failures`, `retrythrow` | loop shapes, `switchOn` edge cases, exceptions from workflow code, a retry after the code threw |
+| `hold` | a bad deploy holds an execution without failing it, and the rollback continues it |
+| `operator` | retry, rerun from a task and restart of native executions; `@Schedule` |
+| `agents` | AGENT tasks against the stub A2A agents: polled, called back, asking for input, failing |
+| `kitchensink` | the kitchensink workflow, 49 checks, on its odd, even and failing paths; a replay test against a recorded execution |
+| `examples` | every example of `native-examples` against a real server (`ExamplesServerTest`), with what its in-memory test expects |
+| `durability` | the durability bench, chaos runs, failover, latency ([DURABILITY-BENCH.md](DURABILITY-BENCH.md)); `independent/` and `mutants/` check the bench itself |
+| `drawing` | the host and replay check for the conductor spec's `check_drawing.py` |
+
+Each correctness suite runs in memory with `./gradlew :harness:test`, and against a real server
+with `./gradlew :harness:serverTest`: every `*ServerTest` against a Conductor server in Docker,
+about two and a half minutes in all, the kitchensink the longest. No published image has native workflows yet, so the build makes one
+([`server/Dockerfile`](server/Dockerfile)) from a server jar of the conductor repository's
+`design/native-workflows` branch: by default the one in the conductor checkout next to this
+repository, built with `cd ../../conductor && ./gradlew :conductor-server:bootJar` (JDK 25). Beside
+it a container runs `native-examples/stubs/ai_stub.py` for the AI and HTTP steps.
+
+| Property | |
+|---|---|
+| `-PconductorServerJar=<path>` | the server jar to build the image from |
+| `-PconductorServerImage=<image>` | an image to use as it is, built nowhere |
+| `-PconductorServerUrl=<url>` | a running server instead of Docker, with its AI stub at `-PaiStubUrl` (as the server reaches it) |
+| `-Pdocker=<path>` | the `docker` executable, when the Gradle daemon cannot find it |
+
+The server's log is written to `build/conductor-server.log`. The kitchensink runs against any
+server with `CONDUCTOR_SERVER_URL=... ./gradlew :harness:kitchensink`; the bench and chaos scripts
+here (`bench.sh`, `chaos.sh`, `workflow-chaos.sh`, `failover.sh`, `latency.sh`) after
+`./gradlew :harness:installDist`.
 
 ## Local Run
 
