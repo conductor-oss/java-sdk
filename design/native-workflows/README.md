@@ -16,10 +16,9 @@ whose calls schedule the task. A task with no Java method is called by name, `ta
 `switch`, loops, `try`/`catch`, local variables and helper methods. No base class, no interface,
 no compiler, no annotation processor. The SDK uses `SerializedLambda` to resolve method
 references, reflection on the referenced methods for input and output types, `StackWalker` for
-call sites, ASM to read compiled code when it draws the graph, and ByteBuddy for task stubs. ASM
-and ByteBuddy are bundled inside the `conductor-client` jar under
-`org.conductoross.conductor.shaded`, not dependencies of it, so an application's own versions
-never clash with them.
+call sites, and ASM to read compiled code when it draws the graph and to write the task stubs. ASM
+is bundled inside the `conductor-client` jar under `org.conductoross.conductor.shaded`, not a
+dependency of it, so an application's own version never clashes with it.
 
 **Task stubs.** The SDK creates the workflow object, a new one for each replay, and passes a stub
 for each constructor parameter whose class has `@WorkerTask` methods. A call on the stub schedules
