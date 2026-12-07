@@ -79,7 +79,12 @@ public final class GlueWorker implements Worker {
             Method method = spec.method;
             Object[] args = WorkflowSpec.decodeInput(method, input);
             Object returned = method.invoke(spec.newInstance(), args);
-            engine.checkNothingSkipped();
+            try {
+                engine.checkNothingSkipped();
+            } catch (GlueEngine.Divergence d) {
+                // the same answer on every retry: the workflow fails now, saying why
+                return diverged(result, d);
+            }
             if (!point.mayReturn) {
                 // the graph ends here only where Java throws: Java returned
                 return diverged(result, new GlueEngine.Divergence("compiled decision disagreed with Java at " + at

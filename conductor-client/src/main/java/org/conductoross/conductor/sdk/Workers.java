@@ -511,8 +511,7 @@ public final class Workers implements AutoCloseable {
 
     /** Whether a workflow is compiled: its annotation, unless {@code conductor.workflow.<name>.compiled} says otherwise. */
     private boolean compiledMode(WorkflowSpec spec) {
-        String value = setting(spec, "compiled");
-        return value != null ? Boolean.parseBoolean(value) : spec.method.getAnnotation(Workflow.class).compiled();
+        return spec.compiled(settings);
     }
 
     /** A workflow's setting: {@code conductor.workflow.<name>.<key>}, else {@code conductor.workflow.all.<key>}. */

@@ -575,8 +575,16 @@ public final class Conductor implements AutoCloseable {
         for (Class<?> type : workflows) {
             specs.addAll(WorkflowSpec.of(type));
         }
+        // a compiled workflow is registered compiled, as its host registers it: a method the
+        // compiler refuses fails here, with each line and why
+        Map<WorkflowSpec, Map<String, Object>> compiled = new java.util.IdentityHashMap<>();
+        for (WorkflowSpec spec : specs) {
+            if (spec.compiled(System::getProperty)) {
+                compiled.put(spec, org.conductoross.conductor.sdk.internal.compiled.Compiler.compile(spec).definition);
+            }
+        }
         Registration.register(client, specs, List.of(), Conductor::continuationTimeoutSeconds,
-                spec -> Workers.continuationBatch(System::getProperty, spec), true);
+                spec -> Workers.continuationBatch(System::getProperty, spec), true, compiled);
     }
 
     /**
@@ -586,7 +594,7 @@ public final class Conductor implements AutoCloseable {
     public static List<Map<String, Object>> definitions(Class<?> workflow) {
         List<Map<String, Object>> defs = new ArrayList<>();
         for (WorkflowSpec spec : WorkflowSpec.of(workflow)) {
-            if (spec.method.getAnnotation(Workflow.class).compiled()) {
+            if (spec.compiled(System::getProperty)) {
                 defs.add(org.conductoross.conductor.sdk.internal.compiled.Compiler.compile(spec).definition);
             } else {
                 defs.add(Registration.skeleton(spec, continuationTimeoutSeconds(spec),

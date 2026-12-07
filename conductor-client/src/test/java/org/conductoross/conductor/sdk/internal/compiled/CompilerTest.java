@@ -127,6 +127,25 @@ class CompilerTest {
         }
     }
 
+    /** Constants: some are the same on every JVM, some are not. */
+    public static class Constants {
+        private final Tasks tasks;
+
+        public Constants(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_constants")
+        public String run() {
+            tasks.greet(String.join(",", List.of("a", "b", "c")));
+            tasks.greet(String.valueOf("abc".hashCode()));
+            // a Set.of iterates in an order each JVM picks; an enum's hash is its identity
+            tasks.greet(String.join(",", Set.of("a", "b", "c")));
+            tasks.greet(String.valueOf(java.util.Objects.hashCode(Region.EU)));
+            return tasks.shout(String.valueOf(Set.of("a", "b").contains("a")));
+        }
+    }
+
     /** Everything this round does not compile, one of each. */
     public static class NotYet {
         private final Tasks tasks;
@@ -244,6 +263,25 @@ class CompilerTest {
         assertTrue(all.contains("System.currentTimeMillis"), all);
         assertTrue(r.refusals().stream().allMatch(x -> x.site() != null && x.site().startsWith("CompilerTest$NotYet.")),
                 r.refusals().toString());
+    }
+
+    @Test
+    void onlyConstantsTheSameOnEveryJvmAreWrittenIntoTheDefinition() {
+        List<Object> names = new ArrayList<>();
+        Entries.forEachEntry(tasks(compile(Constants.class)), e -> {
+            if ("ct_greet".equals(e.get("name")) || "ct_shout".equals(e.get("name"))) {
+                Map<?, ?> in = (Map<?, ?>) e.get("inputParameters");
+                names.add(in.containsKey("name") ? in.get("name") : in.get("text"));
+            }
+        });
+        assertEquals(5, names.size(), names.toString());
+        assertEquals("a,b,c", names.get(0));
+        assertEquals(String.valueOf("abc".hashCode()), names.get(1));
+        // Java computes these, on the host that runs the code: they are not written in
+        assertTrue(String.valueOf(names.get(2)).contains("${"), names.toString());
+        assertTrue(String.valueOf(names.get(3)).contains("${"), names.toString());
+        // whether a set holds a value does not depend on its order
+        assertEquals("true", names.get(4));
     }
 
     @Test

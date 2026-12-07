@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.conductoross.conductor.sdk.Functions.Fn0;
 import org.conductoross.conductor.sdk.Functions.Fn1;
@@ -192,7 +193,13 @@ public final class LlmCall {
                 throw new IllegalArgumentException("a tool needs a name");
             }
             Objects.requireNonNull(description, "description");
-            inputSchema = inputSchema == null ? Map.of("type", "object") : Map.copyOf(inputSchema);
+            // a schema may hold nulls ("default": null), which Map.copyOf refuses
+            inputSchema = inputSchema == null ? Map.of("type", "object") : unmodifiable(inputSchema);
+            if (inputSchema.get("properties") instanceof Map<?, ?> props && props.containsKey("method")) {
+                // the server writes the tool's name over an argument named "method": it never arrives
+                throw new IllegalArgumentException("tool " + name + " has an argument named method, which the server"
+                        + " replaces with the tool's name; give the argument another name");
+            }
         }
 
         /** A {@code @WorkerTask} method as a tool: {@code Tool.of(OrderTasks::status, "...")}. */
@@ -230,21 +237,41 @@ public final class LlmCall {
     }
 
     /**
-     * A tool the model asked to call: the id the model gave the call, the tool's name, and the
-     * arguments. {@link #run()} runs it, as the task of that name.
+     * A tool the model asked to call: the id the model gave the call, the tool's name, the
+     * arguments, and whether that tool was among those offered ({@link LlmCall#tools}). {@link
+     * #run()} runs it, as the task of that name.
      */
-    public record ToolCall(String id, String name, Map<String, Object> arguments) {
+    public record ToolCall(String id, String name, Map<String, Object> arguments, boolean offered) {
 
         public ToolCall {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(name, "name");
-            arguments = arguments == null ? Map.of() : Map.copyOf(arguments);
+            // a model sends null for an optional argument it leaves out, which Map.copyOf refuses
+            arguments = arguments == null ? Map.of() : unmodifiable(arguments);
         }
 
-        /** Runs the tool: the task named {@link #name}, with the arguments as its input; its output. */
+        /** A call of a tool that was offered. */
+        public ToolCall(String id, String name, Map<String, Object> arguments) {
+            this(id, name, arguments, true);
+        }
+
+        /**
+         * Runs the tool: the task named {@link #name}, with the arguments as its input; its output.
+         * A tool that was not offered is not run: the name is the model's, and a prompt can put any
+         * name there. Check {@link #offered()} to answer such a call with an error instead.
+         */
         public Map<String, Object> run() {
+            if (!offered) {
+                throw new IllegalStateException("the model asked to call " + name + ", which is not one of the tools"
+                        + " offered; it is not run");
+            }
             return Conductor.task(name).input(arguments).asMap();
         }
+    }
+
+    /** An unmodifiable copy that keeps its order and its null values. */
+    private static Map<String, Object> unmodifiable(Map<String, Object> map) {
+        return java.util.Collections.unmodifiableMap(new LinkedHashMap<>(map));
     }
 
     /**
@@ -365,19 +392,36 @@ public final class LlmCall {
         c.outputKey = null;
         c.resultType = Map.class;
         Map<String, Object> output = (Map<String, Object>) Engine.current().call(c);
-        return replyOf(output == null ? Map.of() : output);
+        Set<String> offered = new java.util.HashSet<>();
+        if (c.input.get("tools") instanceof List<?> tools) {
+            for (Object t : tools) {
+                if (t instanceof Map<?, ?> spec) {
+                    offered.add(String.valueOf(spec.get("name")));
+                }
+            }
+        }
+        return replyOf(output == null ? Map.of() : output, offered);
     }
 
-    @SuppressWarnings("unchecked")
     static Reply replyOf(Map<String, Object> output) {
+        return replyOf(output, Set.of());
+    }
+
+    /** @param offered the names of the tools offered */
+    @SuppressWarnings("unchecked")
+    static Reply replyOf(Map<String, Object> output, Set<String> offered) {
         List<ToolCall> calls = new ArrayList<>();
         if (output.get("toolCalls") instanceof List<?> list) {
             for (Object o : list) {
                 if (o instanceof Map<?, ?> m) {
+                    String name = String.valueOf(m.get("name"));
                     Map<String, Object> args = m.get("inputParameters") instanceof Map<?, ?> in
                             ? new LinkedHashMap<>((Map<String, Object>) in) : new LinkedHashMap<>();
-                    args.remove("method"); // the server adds the tool's name to the arguments
-                    calls.add(new ToolCall(String.valueOf(m.get("taskReferenceName")), String.valueOf(m.get("name")), args));
+                    // the server adds the tool's name to the arguments; no tool has an argument of
+                    // that name (Tool refuses one)
+                    args.remove("method");
+                    calls.add(new ToolCall(String.valueOf(m.get("taskReferenceName")), name, args,
+                            offered.contains(name)));
                 }
             }
         }

@@ -512,7 +512,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
     @SuppressWarnings("unchecked")
     private void compileIfCompiled(Class<?> type) {
         for (WorkflowSpec spec : WorkflowSpec.of(type)) {
-            if (spec.method.getAnnotation(org.conductoross.conductor.sdk.Workflow.class).compiled()) {
+            if (spec.compiled(this::settingOf)) {
                 Supplier<?> factory = factories.get(type);
                 if (factory != null) {
                     spec.factory((Supplier<Object>) factory);

@@ -29,6 +29,7 @@ import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -117,6 +118,42 @@ class AgenticCallsTest {
         assertEquals("STOP", reply.finishReason());
         assertEquals(15, reply.totalTokens());
         assertTrue(!reply.wantsTools());
+    }
+
+    @Test
+    void aToolCallKeepsANullArgumentAndLosesTheNameTheServerAdds() {
+        Map<String, Object> args = new java.util.LinkedHashMap<>();
+        args.put("orderId", "7");
+        args.put("note", null); // a model leaves an optional argument out this way
+        args.put("method", "ac_order_status");
+        Reply reply = LlmCall.replyOf(Map.of("toolCalls",
+                List.of(Map.of("taskReferenceName", "c1", "name", "ac_order_status", "inputParameters", args))),
+                java.util.Set.of("ac_order_status"));
+        ToolCall call = reply.toolCalls().get(0);
+        Map<String, Object> expected = new java.util.LinkedHashMap<>();
+        expected.put("orderId", "7");
+        expected.put("note", null);
+        assertEquals(expected, call.arguments());
+        assertTrue(call.offered());
+    }
+
+    @Test
+    void aToolTheModelNamesButWasNotOfferedIsNotRun() {
+        Reply reply = LlmCall.replyOf(Map.of("toolCalls",
+                List.of(Map.of("taskReferenceName", "c1", "name", "refund_order", "inputParameters", Map.of("orderId", "7")))),
+                java.util.Set.of("ac_order_status"));
+        ToolCall call = reply.toolCalls().get(0);
+        assertFalse(call.offered());
+        IllegalStateException e = assertThrows(IllegalStateException.class, call::run);
+        assertTrue(e.getMessage().contains("refund_order, which is not one of the tools offered"), e.getMessage());
+    }
+
+    @Test
+    void aToolWithAnArgumentNamedMethodIsRefused() {
+        // the server writes the tool's name over it: the tool would never receive it
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new Tool("pay", "Charges an order", Map.of("type", "object", "properties", Map.of("method", Map.of()))));
+        assertTrue(e.getMessage().contains("argument named method"), e.getMessage());
     }
 
     @Test

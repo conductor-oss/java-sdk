@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.conductoross.conductor.sdk.Query;
@@ -48,6 +49,21 @@ public final class WorkflowSpec {
     public final Map<String, Method> updates = new LinkedHashMap<>();
     public final Map<String, Method> queries = new LinkedHashMap<>();
     private Supplier<Object> factory;
+
+    /**
+     * Whether this workflow runs compiled: its annotation, unless {@code
+     * conductor.workflow.<name>.compiled}, else {@code conductor.workflow.all.compiled}, says
+     * otherwise. One answer for the host, {@code Conductor.register}, {@code definitions} and tests.
+     */
+    public boolean compiled(Function<String, String> settings) {
+        for (String key : List.of("conductor.workflow." + name + ".compiled", "conductor.workflow.all.compiled")) {
+            String value = settings.apply(key);
+            if (value != null && !value.isBlank()) {
+                return Boolean.parseBoolean(value.trim());
+            }
+        }
+        return method.getAnnotation(Workflow.class).compiled();
+    }
 
     /**
      * @param type the workflow class: the one hosted and made, which may inherit {@code method}

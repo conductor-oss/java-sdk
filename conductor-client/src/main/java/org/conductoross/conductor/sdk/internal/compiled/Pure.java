@@ -45,13 +45,13 @@ final class Pure {
 
     /** Methods of those that are not: they read the locale, the clock, randomness, or change state. */
     private static final Set<String> IMPURE = Set.of(
-            "format", "formatted", "toUpperCase()", "toLowerCase()", "random", "getBytes()", "intern", "hashCode()Object",
+            "format", "formatted", "toUpperCase()", "toLowerCase()", "random", "getBytes()", "intern",
             "shuffle", "sort", "add", "put", "remove", "clear", "set", "addAll", "putAll", "replaceAll");
 
     static Value call(Evaluator ev, Evaluator.State s, MethodInsnNode mi, Class<?> owner, Value recv, Value[] args, Type ret,
             String site) {
         boolean allConcrete = (recv == null || recv instanceof Concrete) && java.util.Arrays.stream(args).allMatch(a -> a instanceof Concrete);
-        if (allConcrete && pureOnConstants(mi)) {
+        if (allConcrete && pureOnConstants(mi) && sameOnEveryHost(mi, recv, args)) {
             return runReal(ev, mi, owner, recv, args, ret);
         }
         return symbolic(ev, s, mi, owner, recv, args, ret, site);
@@ -63,6 +63,94 @@ final class Pure {
         }
         String noArgs = mi.name + (mi.desc.startsWith("()") ? "()" : "");
         return !IMPURE.contains(mi.name) && !IMPURE.contains(noArgs);
+    }
+
+    /** Methods whose answer does not depend on the order a set or map iterates in. */
+    private static final Set<String> ORDER_BLIND = Set.of(
+            "contains", "containsAll", "containsKey", "containsValue", "get", "getOrDefault", "size", "isEmpty", "equals",
+            "hashCode", "hash", "requireNonNull", "requireNonNullElse", "isNull", "nonNull");
+
+    /**
+     * Whether running the call gives the same answer on every JVM: a definition is registered by
+     * many hosts, and a glue task may run the code on another. Two things vary between JVMs: an
+     * identity hash (an enum's, an object's), and the order of a set or map whose order the JDK
+     * leaves unspecified ({@code Set.of} and {@code Map.of} change it with each JVM's salt).
+     */
+    private static boolean sameOnEveryHost(MethodInsnNode mi, Value recv, Value[] args) {
+        List<Object> inputs = new java.util.ArrayList<>();
+        if (recv != null) {
+            inputs.add(((Concrete) recv).value());
+        }
+        for (Value a : args) {
+            inputs.add(((Concrete) a).value());
+        }
+        if ((mi.name.equals("hashCode") || mi.name.equals("hash")) && !inputs.stream().allMatch(Pure::valueHashed)) {
+            return false;
+        }
+        if ((mi.name.equals("toString") || mi.name.equals("valueOf") || mi.name.equals("join"))
+                && inputs.stream().anyMatch(Pure::identityPrinted)) {
+            return false;
+        }
+        return ORDER_BLIND.contains(mi.name) || inputs.stream().noneMatch(Pure::unordered);
+    }
+
+    /** A value that is, or holds, an object printed as Object prints it: with its identity hash. */
+    private static boolean identityPrinted(Object v) {
+        if (v == null || v instanceof String || v instanceof Number || v instanceof Boolean || v instanceof Character
+                || v instanceof Enum<?>) {
+            return false;
+        }
+        if (v instanceof java.util.Collection<?> c) {
+            return c.stream().anyMatch(Pure::identityPrinted);
+        }
+        if (v instanceof java.util.Map<?, ?> m) {
+            return m.entrySet().stream().anyMatch(e -> identityPrinted(e.getKey()) || identityPrinted(e.getValue()));
+        }
+        if (v instanceof Object[]) {
+            return true; // an array prints as [Ljava.lang.String;@1b6d3586
+        }
+        try {
+            return v.getClass().getMethod("toString").getDeclaringClass() == Object.class;
+        } catch (NoSuchMethodException e) {
+            return true;
+        }
+    }
+
+    /** A value whose hash is computed from its contents, the same on every JVM. */
+    private static boolean valueHashed(Object v) {
+        if (v == null || v instanceof String || v instanceof Number && v.getClass().getName().startsWith("java.lang.")
+                || v instanceof Boolean || v instanceof Character) {
+            return true;
+        }
+        if (v instanceof Object[] array) {
+            return java.util.Arrays.stream(array).allMatch(Pure::valueHashed);
+        }
+        if (v instanceof java.util.Collection<?> c) {
+            return c.stream().allMatch(Pure::valueHashed);
+        }
+        if (v instanceof java.util.Map<?, ?> m) {
+            return m.entrySet().stream().allMatch(e -> valueHashed(e.getKey()) && valueHashed(e.getValue()));
+        }
+        return false;
+    }
+
+    /** A value that is, or holds, a set or map that iterates in no order the JDK specifies. */
+    private static boolean unordered(Object v) {
+        if (v instanceof java.util.Set<?> set) {
+            return !(set instanceof java.util.SortedSet<?> || set instanceof java.util.LinkedHashSet<?>)
+                    || set.stream().anyMatch(Pure::unordered);
+        }
+        if (v instanceof java.util.Map<?, ?> m) {
+            return !(m instanceof java.util.SortedMap<?, ?> || m instanceof java.util.LinkedHashMap<?, ?>)
+                    || m.entrySet().stream().anyMatch(e -> unordered(e.getKey()) || unordered(e.getValue()));
+        }
+        if (v instanceof java.util.Collection<?> c) {
+            return c.stream().anyMatch(Pure::unordered);
+        }
+        if (v instanceof Object[] array) {
+            return java.util.Arrays.stream(array).anyMatch(Pure::unordered);
+        }
+        return false;
     }
 
     private static Value runReal(Evaluator ev, MethodInsnNode mi, Class<?> owner, Value recv, Value[] args, Type ret) {
