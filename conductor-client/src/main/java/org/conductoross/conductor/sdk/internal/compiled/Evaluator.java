@@ -500,9 +500,6 @@ final class Evaluator {
             m.put("result", placed);
             return m;
         }
-        if (placed instanceof Map<?, ?>) {
-            return dropConcreteNulls(placed);
-        }
         if (v instanceof Sym sym && sym.expr() instanceof Expr.Path p && !Map.class.isAssignableFrom(raw) && raw != Object.class) {
             Map<String, Object> m = new LinkedHashMap<>();
             for (String name : jsonProperties(raw)) {
@@ -511,21 +508,6 @@ final class Evaluator {
             return m;
         }
         // a map or an object: the whole value, which TERMINATE spreads into the output
-        return placed;
-    }
-
-    /** Native encoding leaves out fields that are null; a constant null is left out here too. */
-    @SuppressWarnings("unchecked")
-    private static Object dropConcreteNulls(Object placed) {
-        if (placed instanceof Map<?, ?> m) {
-            Map<String, Object> out = new LinkedHashMap<>();
-            ((Map<String, Object>) m).forEach((k, v) -> {
-                if (v != null) {
-                    out.put(k, dropConcreteNulls(v));
-                }
-            });
-            return out;
-        }
         return placed;
     }
 
@@ -3822,8 +3804,7 @@ final class Evaluator {
     /** The names the SDK's encoder writes for a type's properties. */
     static List<String> jsonProperties(Class<?> type) {
         List<String> names = new ArrayList<>();
-        var desc = Json.MAPPER._serializationContext().introspectBeanDescription(Json.MAPPER.constructType(type));
-        desc.findProperties().forEach(p -> {
+        Json.serializedProperties(Json.MAPPER.constructType(type)).forEach(p -> {
             if (p.couldSerialize()) {
                 names.add(p.getName());
             }

@@ -153,6 +153,28 @@ class CompilerTest {
         }
     }
 
+    /** A map returned with a null value, and a record with a null field. */
+    public static class Nulls {
+        private final Tasks tasks;
+
+        public Nulls(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_null_map")
+        public Map<String, Object> map(@InputParam("name") String name) {
+            Map<String, Object> m = new java.util.HashMap<>();
+            m.put("name", tasks.greet(name));
+            m.put("note", null);
+            return m;
+        }
+
+        @Workflow(name = "ct_null_record")
+        public Shipment record(@InputParam("name") String name) {
+            return new Shipment(tasks.greet(name), null, "today");
+        }
+    }
+
     /** Constants: some are the same on every JVM, some are not. */
     public static class Constants {
         private final Tasks tasks;
@@ -304,6 +326,18 @@ class CompilerTest {
         assertTrue(c.siteRefs.values().stream().anyMatch(refs -> refs.size() == 2 && refs.stream().allMatch(r -> r.startsWith("ct_greet"))),
                 c.siteRefs.toString());
         assertTrue(c.siteRefs.keySet().stream().noneMatch(k -> k.endsWith("#2")), c.siteRefs.toString());
+    }
+
+    @Test
+    void aMapKeepsItsNullValuesAndARecordLeavesItsNullFieldsOutAsNativeEncodingDoes() {
+        List<WorkflowSpec> specs = WorkflowSpec.of(Nulls.class);
+        WorkflowSpec map = specs.stream().filter(s -> s.name.equals("ct_null_map")).findFirst().orElseThrow();
+        WorkflowSpec record = specs.stream().filter(s -> s.name.equals("ct_null_record")).findFirst().orElseThrow();
+        Map<?, ?> mapOut = (Map<?, ?>) Compiler.compile(map).definition.get("outputParameters");
+        assertTrue(mapOut.containsKey("note") && mapOut.get("note") == null, mapOut.toString());
+        Map<?, ?> recordOut = (Map<?, ?>) Compiler.compile(record).definition.get("outputParameters");
+        assertFalse(recordOut.containsKey("label"), recordOut.toString());
+        assertEquals("today", recordOut.get("delivery"));
     }
 
     @Test
