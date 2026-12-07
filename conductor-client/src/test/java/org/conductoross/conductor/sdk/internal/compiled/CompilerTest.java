@@ -53,6 +53,16 @@ class CompilerTest {
             return text.toUpperCase();
         }
 
+        @WorkerTask("ct_billing")
+        public String billing() {
+            return "billing";
+        }
+
+        @WorkerTask("ct_shipping")
+        public String shipping() {
+            return "shipping";
+        }
+
         @WorkerTask("ct_book")
         public String book(@InputParam("carrier") String carrier, @InputParam("orderId") String orderId) {
             return carrier + ":" + orderId;
@@ -124,6 +134,22 @@ class CompilerTest {
                 return tasks.shout(m.group(1));
             }
             return tasks.greet("no code in " + reply);
+        }
+    }
+
+    /** switchOn cases that are method references to tasks, and one lambda serving two cases. */
+    public static class Cases {
+        private final Tasks tasks;
+
+        public Cases(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_cases")
+        public String run(@InputParam("team") String team) {
+            String routed = switchOn("route", team).when("billing", tasks::billing).when("shipping", tasks::shipping).get();
+            org.conductoross.conductor.sdk.Functions.CaseBody<String> person = () -> tasks.greet(team);
+            return routed + switchOn("assign", team).when("a", person).when("b", person).get();
         }
     }
 
@@ -263,6 +289,21 @@ class CompilerTest {
         assertTrue(all.contains("System.currentTimeMillis"), all);
         assertTrue(r.refusals().stream().allMatch(x -> x.site() != null && x.site().startsWith("CompilerTest$NotYet.")),
                 r.refusals().toString());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void eachCaseOfASwitchOnIsItsOwnArmAndCountsItsCallsFromBeforeTheSwitch() {
+        Compiler.Compiled c = compile(Cases.class);
+        Map<String, Object> route = tasks(c).stream().filter(t -> "route".equals(t.get("taskReferenceName"))).findFirst()
+                .orElseThrow(() -> new AssertionError("no SWITCH for the method reference cases: " + tasks(c)));
+        Map<String, List<Map<String, Object>>> arms = (Map<String, List<Map<String, Object>>>) route.get("decisionCases");
+        assertEquals("ct_billing", arms.get("billing").get(0).get("name"));
+        assertEquals("ct_shipping", arms.get("shipping").get(0).get("name"));
+        // only one case runs: a glue task rerunning the code finds either case's call as the first
+        assertTrue(c.siteRefs.values().stream().anyMatch(refs -> refs.size() == 2 && refs.stream().allMatch(r -> r.startsWith("ct_greet"))),
+                c.siteRefs.toString());
+        assertTrue(c.siteRefs.keySet().stream().noneMatch(k -> k.endsWith("#2")), c.siteRefs.toString());
     }
 
     @Test

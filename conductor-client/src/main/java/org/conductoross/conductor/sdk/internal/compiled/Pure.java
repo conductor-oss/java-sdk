@@ -333,7 +333,9 @@ final class Pure {
                     return ev.js(new JsNode.Op("===", new JsNode.Bind(new Expr.Path(p.path() + ".length()")), new JsNode.Const(0)),
                             boolean.class, recv);
                 }
-                if (key.equals("get(I)Ljava/lang/Object;") && args[0] instanceof Concrete c) {
+                if (key.equals("get(I)Ljava/lang/Object;") && args[0] instanceof Concrete c
+                        && Evaluator.intOf(c.value()) >= 0) {
+                    // a negative index is Java's: it throws, where the server's [-1] is the last element
                     int i = Evaluator.intOf(c.value());
                     nn(ev, s, recv);
                     s.guards.add(new JsNode.Call("nn", List.of(new JsNode.Cond(

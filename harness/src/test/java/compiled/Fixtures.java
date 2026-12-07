@@ -13,10 +13,13 @@
 package compiled;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.conductoross.conductor.sdk.Functions;
 import org.conductoross.conductor.sdk.Workflow;
 
 import com.netflix.conductor.sdk.workflow.task.InputParam;
@@ -68,6 +71,16 @@ public final class Fixtures {
         @SuppressWarnings("unchecked")
         public Map<String, Object> raw(@InputParam("json") String json) throws Exception {
             return new ObjectMapper().readValue(json, Map.class);
+        }
+
+        @WorkerTask("cf_billing")
+        public String billing() {
+            return "billing";
+        }
+
+        @WorkerTask("cf_shipping")
+        public String shipping() {
+            return "shipping";
         }
 
         @WorkerTask(value = "cf_fail", retryCount = 0)
@@ -366,6 +379,61 @@ public final class Fixtures {
                 trail = trail + "/" + (100 / divisor);
             }
             return tasks.echo(first + " " + trail);
+        }
+    }
+
+    // ------------------------------------------------------------------ switchOn cases, and list indexes
+
+    /**
+     * Cases that are method references to tasks; one lambda serving several cases, then a step only
+     * Java computes (a glue task, which counts the calls the code made to get there).
+     */
+    public static class SwitchOnCases {
+        private final Tasks tasks;
+
+        public SwitchOnCases(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_switch_on_native")
+        public String nativeRun(@InputParam("team") String team) {
+            String routed = switchOn("route", team).when("billing", tasks::billing).when("shipping", tasks::shipping)
+                    .otherwise(() -> "nobody").get();
+            Functions.CaseBody<String> person = () -> tasks.echo("person for " + team);
+            String assigned = switchOn("assign", team).when("billing", person).when("shipping", person)
+                    .otherwise(() -> "none").get();
+            return tasks.echo(routed + " / " + assigned.toUpperCase(Locale.ROOT).replaceAll("[AEIOU]", ""));
+        }
+
+        @Workflow(name = "cf_switch_on", compiled = true)
+        public String compiledRun(@InputParam("team") String team) {
+            String routed = switchOn("route", team).when("billing", tasks::billing).when("shipping", tasks::shipping)
+                    .otherwise(() -> "nobody").get();
+            Functions.CaseBody<String> person = () -> tasks.echo("person for " + team);
+            String assigned = switchOn("assign", team).when("billing", person).when("shipping", person)
+                    .otherwise(() -> "none").get();
+            return tasks.echo(routed + " / " + assigned.toUpperCase(Locale.ROOT).replaceAll("[AEIOU]", ""));
+        }
+    }
+
+    /** A negative index: Java throws, where the server's JSONPath reads [-1] as the last element. */
+    public static class Indexes {
+        private final Tasks tasks;
+
+        public Indexes(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_indexes_native")
+        public String nativeRun(@InputParam("items") List<String> items) {
+            String first = tasks.echo(items.get(0));
+            return tasks.echo(first + " " + items.get(-1));
+        }
+
+        @Workflow(name = "cf_indexes", compiled = true)
+        public String compiledRun(@InputParam("items") List<String> items) {
+            String first = tasks.echo(items.get(0));
+            return tasks.echo(first + " " + items.get(-1));
         }
     }
 

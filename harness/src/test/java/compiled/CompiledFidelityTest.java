@@ -58,7 +58,7 @@ class CompiledFidelityTest {
         conductor = hosted.conductor();
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
-            Fixtures.Ordering.class};
+            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -159,6 +159,24 @@ class CompiledFidelityTest {
             report.same(() -> conductor.start(Fixtures.Switches::nativeRun, (String) in[0], (Integer) in[1], (Integer) in[2]),
                     () -> conductor.start(Fixtures.Switches::compiledRun, (String) in[0], (Integer) in[1], (Integer) in[2]));
         }
+        report.check();
+    }
+
+    @Test
+    void switchOnCases() {
+        Pairs report = new Pairs();
+        for (String team : List.of("billing", "shipping", "sales")) {
+            report.same(() -> conductor.start(Fixtures.SwitchOnCases::nativeRun, team),
+                    () -> conductor.start(Fixtures.SwitchOnCases::compiledRun, team));
+        }
+        report.check();
+    }
+
+    @Test
+    void indexes() {
+        Pairs report = new Pairs();
+        report.same(() -> conductor.start(Fixtures.Indexes::nativeRun, List.of("a", "b", "c")),
+                () -> conductor.start(Fixtures.Indexes::compiledRun, List.of("a", "b", "c")));
         report.check();
     }
 

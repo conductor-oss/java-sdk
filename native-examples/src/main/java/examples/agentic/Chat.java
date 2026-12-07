@@ -15,6 +15,7 @@ package examples.agentic;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.LlmCall.Message;
@@ -75,7 +76,7 @@ public class Chat {
     public List<String> transcript() {
         List<String> lines = new ArrayList<>();
         for (Message m : history) {
-            lines.add(m.role().name().toLowerCase() + ": " + m.text());
+            lines.add(m.role().name().toLowerCase(Locale.ROOT) + ": " + m.text());
         }
         return lines;
     }

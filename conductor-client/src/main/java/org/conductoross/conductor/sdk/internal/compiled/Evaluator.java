@@ -2168,19 +2168,32 @@ final class Evaluator {
         Map<String, List<Map<String, Object>>> arms = new LinkedHashMap<>();
         List<Object> results = new ArrayList<>();
         List<List<Map<String, Object>>> seqs = new ArrayList<>();
+        // only one case runs: each starts from the calls made before the switch, as a glue task
+        // rerunning the code counts them, and where the cases meet they are merged as paths are
+        Map<String, Integer> before = new LinkedHashMap<>(s.sites);
+        Map<String, Integer> met = null;
         armDepth++;
         try {
             for (Map.Entry<String, Supplier<?>> e : cases.entrySet()) {
                 List<Map<String, Object>> seq = new ArrayList<>();
-                results.add(compileArm(seq, e.getValue()));
+                s.sites.clear();
+                s.sites.putAll(before);
+                Object result = compileArm(seq, e.getValue());
+                results.add(result);
+                met = result == ENDED ? met : meet(met, s.sites);
                 arms.put(e.getKey(), seq);
                 seqs.add(seq);
             }
             List<Map<String, Object>> dflt = new ArrayList<>();
             if (otherwise != null) {
-                results.add(compileArm(dflt, otherwise));
+                s.sites.clear();
+                s.sites.putAll(before);
+                Object result = compileArm(dflt, otherwise);
+                results.add(result);
+                met = result == ENDED ? met : meet(met, s.sites);
                 seqs.add(dflt);
             } else {
+
                 // native fails an unmatched value with this text
                 Map<String, Object> bindings = new LinkedHashMap<>(script.bindings);
                 Object keyText = "switch " + name + " has no case for ${" + ref + ".output.evaluationResult[0]}";
@@ -2189,6 +2202,8 @@ final class Evaluator {
             out().add(graph.decision(ref, JsNode.program(body), script.bindings, arms, dflt, site));
         } finally {
             armDepth--;
+            s.sites.clear();
+            s.sites.putAll(met != null ? met : before);
         }
         // the value the taken case returned
         List<Value> values = new ArrayList<>();
@@ -2225,10 +2240,23 @@ final class Evaluator {
         }
     }
 
+    /** The call counts of cases met so far, merged with those of one more case. */
+    private static Map<String, Integer> meet(Map<String, Integer> met, Map<String, Integer> arm) {
+        if (met == null) {
+            return new LinkedHashMap<>(arm);
+        }
+        mergeSites(met, arm);
+        return met;
+    }
+
     private Object compileArm(List<Map<String, Object>> seq, Supplier<?> body) {
         outs.push(seq);
         try {
             return body.get();
+        } catch (Command.Capture cap) {
+            // a case that is a method reference to a task ({@code .when("a", tasks::billing)}): its
+            // call, made in this case, at the line of the switch, where a running frame makes it too
+            return markers.objectOf(emitCall(cap.command));
         } catch (EndedHere e) {
             return ENDED;
         } finally {
