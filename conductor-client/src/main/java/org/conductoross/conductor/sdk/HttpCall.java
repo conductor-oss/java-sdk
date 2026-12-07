@@ -21,7 +21,7 @@ import org.conductoross.conductor.sdk.internal.Engine;
 import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.internal.Json;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** An HTTP call executed by the server: no worker, no client library in workflow code. */
 public final class HttpCall {

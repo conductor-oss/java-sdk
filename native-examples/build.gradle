@@ -6,7 +6,7 @@ plugins {
 
 dependencies {
     implementation project(':conductor-client')
-    implementation 'org.slf4j:slf4j-simple:2.0.13'
+    implementation 'ch.qos.logback:logback-classic:1.5.32'
 
     testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
     testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${versions.junit}"
@@ -20,6 +20,12 @@ compileTestJava.options.compilerArgs << '-parameters'
 
 test {
     useJUnitPlatform()
+}
+
+// logback.xml is for running the examples from here or from an IDE. It stays out of the jar, so a
+// module that depends on the examples (the harness) keeps its own logging configuration.
+jar {
+    exclude 'logback.xml'
 }
 
 // The examples, each a task named after its class (README.md):

@@ -36,6 +36,7 @@ import javax.tools.ToolProvider;
 
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.WorkflowHandle;
+import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal;
 import org.conductoross.conductor.sdk.internal.compiled.Compiler;
@@ -46,11 +47,10 @@ import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import compiled.fuzz.FuzzTypes.In;
 import servertest.LiveServer;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -70,8 +70,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CompiledFuzzTest {
 
     private static final Duration WAIT = Duration.ofMinutes(2);
-    private static final ObjectMapper MAPPER =
-            new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final ObjectMapper MAPPER = Json.MAPPER; // the mapper workers decode with
 
     @Test
     void compiledRunsEndAsNativeRunsDo() throws Exception {
@@ -299,7 +298,7 @@ class CompiledFuzzTest {
                 }
                 try {
                     decoded.put(name, MAPPER.writeValueAsString(MAPPER.convertValue(value, MAPPER.constructType(p.getParameterizedType()))));
-                } catch (IllegalArgumentException | com.fasterxml.jackson.core.JsonProcessingException e) {
+                } catch (IllegalArgumentException | tools.jackson.core.JacksonException e) {
                     decoded.put(name, "!undecodable " + value);
                 }
             }

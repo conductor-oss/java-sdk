@@ -35,10 +35,10 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import com.netflix.conductor.client.http.ConductorClientRequest;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import compiled.AdversarialFixtures.Level;
 import compiled.AdversarialFixtures.Zone;
 import servertest.LiveServer;
+import tools.jackson.core.type.TypeReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 

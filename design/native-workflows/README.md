@@ -16,10 +16,9 @@ whose calls schedule the task. A task with no Java method is called by name, `ta
 `switch`, loops, `try`/`catch`, local variables and helper methods. No base class, no interface,
 no compiler, no annotation processor. The SDK uses `SerializedLambda` to resolve method
 references, reflection on the referenced methods for input and output types, `StackWalker` for
-call sites, ASM to read compiled code when it draws the graph, and ByteBuddy for task stubs. ASM
-and ByteBuddy are bundled inside the `conductor-client` jar under
-`org.conductoross.conductor.shaded`, not dependencies of it, so an application's own versions
-never clash with them.
+call sites, and ASM to read compiled code when it draws the graph and to write the task stubs. ASM
+is bundled inside the `conductor-client` jar under `org.conductoross.conductor.shaded`, not a
+dependency of it, so an application's own version never clashes with it.
 
 **Task stubs.** The SDK creates the workflow object, a new one for each replay, and passes a stub
 for each constructor parameter whose class has `@WorkerTask` methods. A call on the stub schedules
@@ -448,6 +447,9 @@ graph of the program:
    of an exhaustive switch (`throw new MatchException`) is the `default` arm, which only throws.
    A branch is named after what it decides on: the last method its condition calls, else a field,
    else a local variable (`if_flagged`, `switch_kind`, `if_pass`), numbered when repeated (`if_pass_2`).
+   The name is for the drawing only. The entry is marked `metadata.plain`, and replay does not
+   require it: a renamed branch keeps the name it was recorded with, and a removed one is not a
+   divergence (determinism.md, "What is recorded").
 
 While the code runs, each call reports the lines its workflow frames are on (`StackWalker`), and
 those lines say which arms it is in, since no other code of the method calls from an arm's lines.

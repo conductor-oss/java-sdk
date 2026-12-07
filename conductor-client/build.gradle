@@ -28,12 +28,11 @@ dependencies {
 
     // Bundled into the jar under org.conductoross.conductor.shaded (see bundledJar below), so they
     // are not dependencies of the published artifact and cannot clash with an application's own.
-    // ASM reads compiled workflow code to draw untaken branches and definitions; ByteBuddy
-    // generates the task stubs a workflow's task calls go through.
+    // ASM reads compiled workflow code to draw untaken branches and definitions, and writes the
+    // task stubs a workflow's task calls go through.
     bundled 'org.ow2.asm:asm:9.9'
     bundled 'org.ow2.asm:asm-tree:9.9'
     bundled 'org.ow2.asm:asm-analysis:9.9'
-    bundled 'net.bytebuddy:byte-buddy:1.18.3'
 
     // test dependencies
     testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
@@ -44,7 +43,6 @@ dependencies {
     testImplementation 'org.spockframework:spock-core:2.3-groovy-3.0'
     testImplementation 'org.codehaus.groovy:groovy:3.0.25'
     testImplementation 'ch.qos.logback:logback-classic:1.5.32'
-    testImplementation "com.fasterxml.jackson.datatype:jackson-datatype-jdk8:${versions.jackson}"
 }
 
 java {
@@ -58,11 +56,8 @@ test {
 }
 
 def relocateBundled = { task ->
-    task.relocate 'net.bytebuddy', 'org.conductoross.conductor.shaded.bytebuddy'
     task.relocate 'org.objectweb.asm', 'org.conductoross.conductor.shaded.asm'
-    task.exclude 'module-info.class', 'META-INF/versions/*/module-info.class'
-    // ByteBuddy is a multi-release jar: keep its Java 9 and Java 24 classes in use
-    task.manifest { attributes 'Multi-Release': 'true' }
+    task.exclude 'module-info.class'
 }
 
 shadowJar {

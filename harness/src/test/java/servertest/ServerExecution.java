@@ -23,8 +23,8 @@ import org.conductoross.conductor.sdk.testing.DurableReplay;
 import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.client.http.ConductorClientRequest;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /** An execution as the server recorded it, with its tasks, read over the REST API. */
 public record ServerExecution(Map<String, Object> workflow) {

@@ -39,14 +39,15 @@ import java.util.stream.Stream;
 
 import org.conductoross.conductor.sdk.testing.DurableReplay;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import durability.FailoverTargets.Fault;
 import durability.FailoverTargets.Handover;
 import durability.FailoverTargets.Outcome;
 import durability.Processes.Workers.Slot;
 import kitchensink.KitchenSinkWorkflow;
 import kitchensink.SubFlow;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.SerializationFeature;
 
 /**
  * Worker failover, end to end, under Jepsen-style faults on the workers: the kitchensink runs on
@@ -774,7 +775,7 @@ public class Failover {
     private static Map<String, Object> json(String body) {
         try {
             return body == null ? Map.of() : Bench.JSON.readValue(body, new TypeReference<Map<String, Object>>() {});
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

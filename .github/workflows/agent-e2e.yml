@@ -21,7 +21,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CONDUCTOR_SERVER_VERSION: ${{ vars.CONDUCTOR_SERVER_VERSION || '3.32.1' }}
+  # Tracks the org-level E2E_TEST_OSS_CONDUCTOR_VERSION, set by conductor's
+  # publish.yml on each release (shared with the pull_request.yml docker e2e).
+  # Fork PRs can't read org vars, so they fall back to the pinned default.
+  CONDUCTOR_SERVER_VERSION: ${{ vars.E2E_TEST_OSS_CONDUCTOR_VERSION || '3.33.0' }}
 
 jobs:
   agent-e2e:
@@ -31,15 +34,57 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       CONDUCTOR_SERVER_URL: http://localhost:8080/api
+      # Default model for every suite. Tracks the org-level E2E_TEST_OPENAI_MODEL
+      # (shared with python-sdk), with gpt-6-luna as the pinned fallback for fork
+      # PRs that can't read org vars. The Orkes-Developers OpenAI project only
+      # allows the gpt-5.6 / gpt-6 families; gpt-6-luna is OpenAI's replacement
+      # for gpt-4o-mini, which shuts down on 2027-01-14.
+      CONDUCTOR_AGENT_LLM_MODEL: ${{ vars.E2E_TEST_OPENAI_MODEL || 'openai/gpt-6-luna' }}
+      SKIP_IMAGE_GEN: 'true'  # no image models in the Orkes-Developers OpenAI project; dall-e-3 is retired, so re-enabling also needs gpt-image-1
     steps:
+      # A dead key, exhausted quota, retired model or provider outage makes
+      # every agent test wait out its timeout — the job then hits timeout-minutes
+      # before the runner reports a single failure. Call the model the suites use
+      # directly, before any setup: the HTTP status and body name the cause in
+      # seconds. No suite calls Anthropic through the server, so only OpenAI is
+      # checked.
+      - name: LLM provider check
+        timeout-minutes: 1
+        run: |
+          fail=0
+          probe() {  # label, url, curl args...
+            local label=$1 url=$2; shift 2
+            local code
+            code=$(curl -sS -m 15 -o "$RUNNER_TEMP/probe.json" -w '%{http_code}' "$url" "$@" \
+              -H 'content-type: application/json') || true
+            echo "$label: HTTP $code"
+            if [ "$code" != 200 ]; then
+              echo "::error::$label check failed (HTTP $code; 000 = no response in 15s)"
+              cat "$RUNNER_TEMP/probe.json" 2>/dev/null || true; echo
+              fail=1
+            fi
+          }
+          # Responses API, as the server uses; 16 is its minimum max_output_tokens.
+          openai_model=${CONDUCTOR_AGENT_LLM_MODEL#openai/}
+          probe "OpenAI $openai_model" https://api.openai.com/v1/responses \
+            -H "authorization: Bearer $OPENAI_API_KEY" \
+            -d "{\"model\":\"$openai_model\",\"input\":\"ping\",\"max_output_tokens\":16,\"reasoning\":{\"effort\":\"none\"}}"
+          exit $fail
+
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # Two JDKs: the Conductor server needs Java 25 (3.34.0-rc3 onwards are class
+      # file version 69), but this repo's Gradle 8.14.3 cannot run on 25. 21 is
+      # listed last so it stays the default JAVA_HOME for the Gradle build;
+      # "Start server" runs the JAR with JAVA_HOME_25_X64.
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: |
+            25
+            21
 
       # Python is only needed for mcp-testkit and the XML guard.
       # No `cache: pip` — it hard-fails without a requirements file.
@@ -73,7 +118,7 @@ jobs:
 
       - name: Start server
         run: |
-          java -jar conductor-server.jar --server.port=8080 > server.log 2>&1 &
+          "$JAVA_HOME_25_X64/bin/java" -jar conductor-server.jar --server.port=8080 > server.log 2>&1 &
 
       - name: Wait for server health
         run: |
@@ -89,6 +134,16 @@ jobs:
 
       - name: Run e2e suites
         run: ./gradlew :e2e:test -Pe2e
+
+      # The uploaded server.log is lost when the run is re-run, and a run
+      # killed at timeout-minutes never reports its test failures — keep the
+      # server's own errors in the job log, which survives both.
+      - name: Show server errors
+        if: failure() || cancelled()
+        run: |
+          [ -f server.log ] || exit 0
+          grep -nE ' (ERROR|WARN) |Exception|[Qq]uota|rate.?limit|\b(401|403|404|429)\b' server.log \
+            | grep -vE 'cannot init (Cohere|Mistral)' | tail -150 || true
 
       # BaseTest assumeTrue-skips every suite when the server is unreachable —
       # without this guard a boot failure after the health gate (or a future

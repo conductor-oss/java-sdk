@@ -35,7 +35,7 @@ import org.testcontainers.utility.MountableFile;
 import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.client.http.ConductorClientRequest;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 
 /**
  * The Conductor server the server tests run against, one for the whole test run: a container of

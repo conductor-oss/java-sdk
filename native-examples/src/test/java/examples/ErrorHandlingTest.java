@@ -13,6 +13,7 @@
 package examples;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import examples.ErrorHandling.Trip;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,5 +43,34 @@ class ErrorHandlingTest {
         WorkflowFailedException failure = assertThrows(WorkflowFailedException.class,
                 () -> env.start(ErrorHandling::book, new Trip("big", 250_000)).result());
         assertTrue(failure.getMessage().contains("hotel cancelled; flight cancelled"), failure.getMessage());
+    }
+
+    @Test
+    void resultAsyncOfAFailedTripCompletesExceptionally() {
+        try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
+                .workflows(ErrorHandling.class).tasks(new ErrorHandling.Tasks())) {
+            var handle = server.conductor().start(ErrorHandling::book, new Trip("big-async", 250_000));
+            CompletableFuture<Throwable> error = handle.resultAsync().handle((r, t) -> t);
+            assertInstanceOf(WorkflowFailedException.class, error.join());
+        }
+    }
+
+    @Test
+    void sagaCompensationRunsThroughRealReplayPath() {
+        try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
+                .workflows(ErrorHandling.class).tasks(new ErrorHandling.Tasks())) {
+            WorkflowFailedException failure = assertThrows(WorkflowFailedException.class,
+                    () -> server.start(ErrorHandling::book, new Trip("big-server", 250_000)).result());
+            assertTrue(failure.getMessage().contains("hotel cancelled; flight cancelled"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void successfulTripRunsThroughRealReplayPath() {
+        try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
+                .workflows(ErrorHandling.class).tasks(new ErrorHandling.Tasks())) {
+            List<String> log = server.start(ErrorHandling::book, new Trip("ok-server", 45_000)).result();
+            assertEquals(List.of("fares found on attempt 3", "flight booked", "hotel booked", "charged 45000 cents"), log);
+        }
     }
 }

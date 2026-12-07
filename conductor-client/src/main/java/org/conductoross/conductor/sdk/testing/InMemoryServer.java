@@ -43,6 +43,7 @@ import org.conductoross.conductor.sdk.internal.Json;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import tools.jackson.core.JacksonException;
 
 /**
  * A Conductor server for native workflows in the test's own process, on an ephemeral local port:
@@ -666,7 +667,7 @@ final class InMemoryServer implements AutoCloseable {
         static Reply json(Object value) {
             try {
                 return new Reply(200, "application/json", Json.MAPPER.writeValueAsBytes(value));
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException(e);
             }
         }
@@ -836,7 +837,7 @@ final class InMemoryServer implements AutoCloseable {
     private static Object readBody(byte[] raw) {
         try {
             return Json.MAPPER.readValue(raw, Object.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return new String(raw, StandardCharsets.UTF_8);
         }
     }

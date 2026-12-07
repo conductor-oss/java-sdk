@@ -34,13 +34,14 @@ import org.conductoross.conductor.sdk.WorkflowHandle;
 
 import com.netflix.conductor.client.http.ConductorClient;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import durability.LedgerModel.LedgerInput;
 import durability.LedgerModel.LedgerResult;
 import durability.Processes.Dice;
 import durability.Processes.Workers.Slot;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * A Jepsen-style failure bench for native workflows. It runs the {@link LedgerWorkflow} workload on
@@ -89,7 +90,7 @@ import durability.Processes.Workers.Slot;
  */
 public class Bench {
 
-    static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    static final ObjectMapper JSON = JsonMapper.builder().enable(SerializationFeature.INDENT_OUTPUT).build();
 
     private final int serverPort = intEnv("BENCH_SERVER_PORT", 8099);
     private final List<Integer> clusterPorts = Arrays.stream(env("BENCH_CLUSTER", "").split(","))

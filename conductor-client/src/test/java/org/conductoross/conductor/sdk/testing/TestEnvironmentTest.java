@@ -12,16 +12,27 @@
  */
 package org.conductoross.conductor.sdk.testing;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.Signal;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.Workflow;
+import org.conductoross.conductor.sdk.internal.Json;
 import org.junit.jupiter.api.Test;
 
+import com.netflix.conductor.client.http.ConductorClient;
+import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 import com.netflix.conductor.sdk.workflow.task.WorkflowInstanceIdInputParam;
 
+import tools.jackson.core.type.TypeReference;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -182,6 +193,104 @@ class TestEnvironmentTest {
             signalled.signal(Gate::open);
             assertEquals("opened", signalled.result());
             assertEquals(id, signalled.workflowId());
+        }
+    }
+
+    // ── DurableReplay breaking-change detection ───────────────────────────────
+
+    public static class ReplayTasks {
+        @WorkerTask("rp_a")
+        public String a(@InputParam("x") String x) { return "a:" + x; }
+
+        @WorkerTask("rp_b")
+        public String b(@InputParam("x") String x) { return "b:" + x; }
+
+        @WorkerTask("rp_c")
+        public String c(@InputParam("x") String x) { return "c:" + x; }
+    }
+
+    public static class ReplayV1 {
+        private final ReplayTasks tasks;
+        public ReplayV1(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            return tasks.b(tasks.a(x));
+        }
+    }
+
+    /** Breaking: new task inserted before the recorded sequence. */
+    public static class ReplayV2Insert {
+        private final ReplayTasks tasks;
+        public ReplayV2Insert(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            tasks.c(x);
+            return tasks.b(tasks.a(x));
+        }
+    }
+
+    /** Breaking: first task removed. */
+    public static class ReplayV2Remove {
+        private final ReplayTasks tasks;
+        public ReplayV2Remove(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            return tasks.b(x);
+        }
+    }
+
+    /** Safe: local variable renamed — replay must still pass. */
+    public static class ReplayV2Rename {
+        private final ReplayTasks tasks;
+        public ReplayV2Rename(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            String resultOfA = tasks.a(x);   // was 'a', now 'resultOfA'
+            return tasks.b(resultOfA);
+        }
+    }
+
+    @Test
+    void insertingATaskBeforeExistingOnesIsDetectedAsABreakingChange() throws IOException {
+        Path exec = recordV1Execution();
+        assertThrows(AssertionError.class,
+            () -> DurableReplay.assertCompatible(ReplayV2Insert.class, exec));
+    }
+
+    @Test
+    void removingATaskIsDetectedAsABreakingChange() throws IOException {
+        Path exec = recordV1Execution();
+        assertThrows(AssertionError.class,
+            () -> DurableReplay.assertCompatible(ReplayV2Remove.class, exec));
+    }
+
+    @Test
+    void renamingALocalVariableIsCompatibleAndDoesNotBreakReplay() throws IOException {
+        Path exec = recordV1Execution();
+        assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplayV2Rename.class, exec));
+    }
+
+    private static Path recordV1Execution() throws IOException {
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()) {
+            env.workflows(ReplayV1.class).tasks(new ReplayTasks());
+            var run = env.start(ReplayV1::run, "hi");
+            run.result();
+            ConductorClient client = ConductorClient.builder().basePath(env.server().url()).build();
+            var resp = client.execute(
+                ConductorClientRequest.builder()
+                    .method(ConductorClientRequest.Method.GET)
+                    .path("/workflow/" + run.workflowId())
+                    .addQueryParam("includeTasks", true)
+                    .build(),
+                new TypeReference<Map<String, Object>>() {});
+            client.shutdown();
+            Path file = Files.createTempFile("rp-exec-", ".json");
+            Files.writeString(file, Json.MAPPER.writeValueAsString(resp.getData()));
+            return file;
         }
     }
 

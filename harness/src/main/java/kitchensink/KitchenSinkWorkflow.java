@@ -34,7 +34,6 @@ import org.conductoross.conductor.sdk.Variable;
 import org.conductoross.conductor.sdk.Workflow;
 import org.conductoross.conductor.sdk.WorkflowFailedException;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import kitchensink.KitchenSinkModel.Approval;
 import kitchensink.KitchenSinkModel.Callback;
 import kitchensink.KitchenSinkModel.CancelRequest;
@@ -48,6 +47,7 @@ import kitchensink.KitchenSinkModel.Stats;
 import kitchensink.KitchenSinkModel.SubFlowInput;
 import kitchensink.KitchenSinkModel.SubFlowResult;
 import kitchensink.KitchenSinkModel.Summary;
+import tools.jackson.databind.JsonNode;
 
 import static org.conductoross.conductor.sdk.Conductor.agent;
 import static org.conductoross.conductor.sdk.Conductor.async;
@@ -221,8 +221,8 @@ public class KitchenSinkWorkflow {
             JsonNode search = http("get_es_1")
                     .get("http://localhost:9200/conductor/_search?size=10")
                     .asJson();
-            statuses = search.findValuesAsText("status");         // ${get_es_1.output..status}
-            workflowIds = search.findValuesAsText("workflowId");   // ${get_es_1.output..workflowId}
+            statuses = search.findValuesAsString("status");         // ${get_es_1.output..status}
+            workflowIds = search.findValuesAsString("workflowId");   // ${get_es_1.output..workflowId}
         } catch (TaskFailure e) {
             notes.add("search unavailable: " + e.getMessage());
         }

@@ -28,12 +28,16 @@ import java.util.TreeSet;
 import java.util.UUID;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JavaType;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.type.TypeFactory;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JavaType;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.cfg.DateTimeFeature;
+import tools.jackson.databind.cfg.EnumFeature;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.type.TypeFactory;
 
 /**
  * JSON conventions shared by workflow code, workers and the client. Task output follows the same
@@ -46,20 +50,41 @@ public final class Json {
 
     private Json() {}
 
+    /**
+     * The settings name each Jackson 2 default that Jackson 3 changed, so the JSON of a task's
+     * input and output, and of a recorded value, is the same with both: enums by name, durations
+     * as numbers, properties in declaration order, getters and final fields as mutators.
+     */
     private static ObjectMapper create() {
-        ObjectMapper mapper = new ObjectMapper();
-        mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-        mapper.configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, false);
-        mapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
-        mapper.configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false);
-        mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
-        mapper.registerModule(new JavaTimeModule());
-        return mapper;
+        return JsonMapper.builder()
+                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+                .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
+                .disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
+                .enable(DateTimeFeature.WRITE_DURATIONS_AS_TIMESTAMPS)
+                .disable(EnumFeature.READ_ENUMS_USING_TO_STRING, EnumFeature.WRITE_ENUMS_USING_TO_STRING)
+                .enable(MapperFeature.USE_GETTERS_AS_SETTERS, MapperFeature.ALLOW_FINAL_FIELDS_AS_MUTATORS)
+                .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
+                .changeDefaultPropertyInclusion(v -> v.withValueInclusion(JsonInclude.Include.NON_NULL))
+                .build();
     }
 
     /** Converts a value to plain JSON structures: maps, lists, strings, numbers, booleans. */
     public static Object plain(Object value) {
-        return value == null ? null : MAPPER.convertValue(value, Object.class);
+        return value == null ? null : converted(value, MAPPER.constructType(Object.class));
+    }
+
+    /**
+     * A conversion that fails throws {@link IllegalArgumentException}, as the callers expect and as
+     * Jackson 2 did; Jackson 3 throws its own exception.
+     */
+    private static <T> T converted(Object value, JavaType type) {
+        try {
+            return MAPPER.convertValue(value, type);
+        } catch (JacksonException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
     }
 
     public static <T> T convert(Object value, Type type) {
@@ -67,7 +92,7 @@ public final class Json {
             return null;
         }
         JavaType javaType = MAPPER.getTypeFactory().constructType(type);
-        return MAPPER.convertValue(value, javaType);
+        return converted(value, javaType);
     }
 
     @SuppressWarnings("unchecked")
@@ -75,7 +100,7 @@ public final class Json {
         if (value == null) {
             return new LinkedHashMap<>();
         }
-        return MAPPER.convertValue(value, LinkedHashMap.class);
+        return converted(value, MAPPER.constructType(LinkedHashMap.class));
     }
 
     /** Whether values of this type travel as {@code {"result": value}}. */
@@ -171,7 +196,7 @@ public final class Json {
         } catch (IllegalArgumentException e) {
             return value; // a class this build no longer has: the plain JSON value
         }
-        return MAPPER.convertValue(value, javaType);
+        return converted(value, javaType);
     }
 
     /** The type to read a value's JSON back as. */

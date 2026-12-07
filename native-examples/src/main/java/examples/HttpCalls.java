@@ -22,7 +22,7 @@ import org.conductoross.conductor.sdk.WorkflowHandle;
 
 import com.netflix.conductor.client.http.ConductorClient;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import static org.conductoross.conductor.sdk.Conductor.http;
 import static org.conductoross.conductor.sdk.Conductor.workflowId;

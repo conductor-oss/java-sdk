@@ -24,6 +24,8 @@ import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.Replayer;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 
+import tools.jackson.core.JacksonException;
+
 /**
  * Checks that the current code still matches a recorded execution: re-runs the workflow method
  * against the execution's tasks, exactly as a worker does when it processes a continuation, and
@@ -44,7 +46,7 @@ public final class DurableReplay {
         Map<String, Object> json;
         try {
             json = Json.MAPPER.readValue(Files.readString(recordedExecution), Map.class);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new AssertionError("cannot read recorded execution " + recordedExecution + ": " + e.getMessage(), e);
         }
         Execution exec = new Execution(json);

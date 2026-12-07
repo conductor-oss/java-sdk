@@ -23,7 +23,7 @@ import org.conductoross.conductor.sdk.McpCall;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.Workflow;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import static org.conductoross.conductor.sdk.Conductor.agent;
 import static org.conductoross.conductor.sdk.Conductor.event;

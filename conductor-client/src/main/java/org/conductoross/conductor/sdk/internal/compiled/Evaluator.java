@@ -3739,7 +3739,10 @@ final class Evaluator {
     private static boolean jacksonAnnotated(java.lang.reflect.AnnotatedElement e) {
         for (var a : e.getAnnotations()) {
             String n = a.annotationType().getName();
-            if (n.startsWith("com.fasterxml.jackson.") && !n.equals("com.fasterxml.jackson.annotation.JsonProperty")) {
+            // Jackson 3 keeps its core annotations in com.fasterxml.jackson.annotation; the databind ones
+            // (@JsonSerialize, @JsonDeserialize, @JsonNaming) are in tools.jackson.databind.annotation
+            if ((n.startsWith("com.fasterxml.jackson.") || n.startsWith("tools.jackson."))
+                    && !n.equals("com.fasterxml.jackson.annotation.JsonProperty")) {
                 return true;
             }
         }
@@ -3791,7 +3794,7 @@ final class Evaluator {
     /** The names the SDK's encoder writes for a type's properties. */
     static List<String> jsonProperties(Class<?> type) {
         List<String> names = new ArrayList<>();
-        var desc = Json.MAPPER.getSerializationConfig().introspect(Json.MAPPER.constructType(type));
+        var desc = Json.MAPPER._serializationContext().introspectBeanDescription(Json.MAPPER.constructType(type));
         desc.findProperties().forEach(p -> {
             if (p.couldSerialize()) {
                 names.add(p.getName());

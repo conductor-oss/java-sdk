@@ -32,14 +32,13 @@ import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.client.http.WorkflowClient;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import kitchensink.KitchenSinkModel.Approval;
 import kitchensink.KitchenSinkModel.Callback;
 import kitchensink.KitchenSinkModel.CancelRequest;
 import kitchensink.KitchenSinkModel.KitchenSinkInput;
 import kitchensink.KitchenSinkModel.KitchenSinkResult;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Hosts the workers and drives three executions end to end against a running server, playing the
@@ -265,7 +264,7 @@ public class Main {
                     new TypeReference<Map<String, Object>>() {}).getData();
             Path out = Path.of(System.getenv("KITCHENSINK_EXPORT"));
             Files.createDirectories(out.getParent());
-            Files.writeString(out, new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT).writeValueAsString(execution));
+            Files.writeString(out, new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(execution));
             System.out.println("exported execution to " + out);
         }
         return result;

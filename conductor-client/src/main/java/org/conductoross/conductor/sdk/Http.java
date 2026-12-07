@@ -24,7 +24,7 @@ import com.netflix.conductor.client.http.ConductorClientResponse;
 
 import io.orkes.conductor.client.http.ApiException;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 
 /** Raw JSON requests, used where the client model classes would drop fields. */
 final class Http {

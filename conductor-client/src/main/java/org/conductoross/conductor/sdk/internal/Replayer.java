@@ -516,7 +516,8 @@ public final class Replayer {
             if (used.contains(entry.getKey())
                     || !(entry.getValue().get("metadata") instanceof Map<?, ?> metadata)
                     || !laneId.equals(metadata.get("lane"))
-                    || Boolean.TRUE.equals(metadata.get("preview"))) {
+                    || Boolean.TRUE.equals(metadata.get("preview"))
+                    || plainBranch(entry.getValue())) {
                 continue;
             }
             return String.valueOf(entry.getValue().get("name"));
@@ -525,16 +526,27 @@ public final class Replayer {
     }
 
     /**
+     * Whether a recorded entry is a plain Java if or switch, drawn from the compiled code
+     * ({@code metadata.plain}). It is a picture of a decision, not a step: it has no effect outside
+     * the code, and its name is read from the bytecode, so a refactor changes it. Replay never
+     * requires one. A changed decision shows at the next call, which differs from the recording.
+     */
+    private static boolean plainBranch(Map<String, Object> entry) {
+        return entry.get("metadata") instanceof Map<?, ?> metadata && Boolean.TRUE.equals(metadata.get("plain"));
+    }
+
+    /**
      * After replay every recorded step must have been reached: the code may not have dropped one.
      * The tasks inside a loop the server runs are reached with it: {@code repeatUntil} and
-     * {@code forEach} claim their names.
+     * {@code forEach} claim their names. A plain if or switch is not a step ({@link #plainBranch}).
      */
     private void assertNothingRecordedWasDropped() {
         for (Map.Entry<String, Map<String, Object>> entry : exec.entries.entrySet()) {
             if (!used.contains(entry.getKey())
                     && entry.getValue().get("metadata") instanceof Map<?, ?> metadata
                     && metadata.get("lane") != null
-                    && !Boolean.TRUE.equals(metadata.get("preview"))) {
+                    && !Boolean.TRUE.equals(metadata.get("preview"))
+                    && !plainBranch(entry.getValue())) {
                 throw diverged("the recorded execution has " + entry.getKey() + " but the code no longer reaches it");
             }
         }
@@ -1638,7 +1650,7 @@ public final class Replayer {
                         return; // inside an if or switch that is not drawn
                     }
                 }
-                String ref = alloc(b.name());
+                String ref = branchRef(b, p.arm());
                 Map<String, Object> entry = exec.entries.get(ref);
                 if (entry != null) {
                     checkTaken(ref, entry, p.arm());
@@ -1700,7 +1712,7 @@ public final class Replayer {
         }
 
         private void enter(Inside in, List<Site> sites) {
-            in.ref = alloc(in.branch.name());
+            in.ref = branchRef(in.branch, in.arm);
             in.pausesBefore = counter;
             in.outer = out;
             inside.add(in);
@@ -1734,6 +1746,40 @@ public final class Replayer {
             }
         }
 
+        /**
+         * The reference of a plain if or switch the code is at: the name read from the code, numbered
+         * like a task's. On a replay, when the recording has none under that name, it is the one the
+         * recording has next for this lane, if that took the same arm: the same decision under the
+         * name it had when it was recorded (a variable or method was renamed since). It keeps that
+         * name, so what follows is drawn with it and no second one is added.
+         */
+        @SuppressWarnings("unchecked")
+        private String branchRef(CodeReader.Branch b, CodeReader.Arm arm) {
+            String ref = alloc(b.name());
+            if (mode == Mode.ACTIVE || exec.entries.containsKey(ref)) {
+                return ref;
+            }
+            for (Map.Entry<String, Map<String, Object>> recorded : exec.entries.entrySet()) {
+                Map<String, Object> entry = recorded.getValue();
+                if (used.contains(recorded.getKey())
+                        || !(entry.get("metadata") instanceof Map<?, ?> metadata)
+                        || !id.equals(metadata.get("lane"))
+                        || Boolean.TRUE.equals(metadata.get("preview"))) {
+                    continue;
+                }
+                if (!plainBranch(entry)) {
+                    break; // a call the replay has not reached: what is recorded after it comes later
+                }
+                Map<String, Object> in = (Map<String, Object>) entry.get("inputParameters");
+                if (in != null && Entries.escape(arm.key()).equals(String.valueOf(in.get("switchCaseValue")))) {
+                    used.remove(ref);
+                    used.add(recorded.getKey());
+                    return recorded.getKey();
+                }
+            }
+            return ref;
+        }
+
         @SuppressWarnings("unchecked")
         private void checkTaken(String ref, Map<String, Object> entry, CodeReader.Arm arm) {
             Map<String, Object> in = (Map<String, Object>) entry.get("inputParameters");
@@ -1743,6 +1789,7 @@ public final class Replayer {
             }
         }
 
+        @SuppressWarnings("unchecked")
         private Map<String, Object> branchEntry(CodeReader.Branch b, String ref, CodeReader.Arm taken) {
             Set<String> keys = new LinkedHashSet<>();
             for (CodeReader.Arm arm : b.arms()) {
@@ -1751,6 +1798,7 @@ public final class Replayer {
                 }
             }
             Map<String, Object> sw = switchEntry(ref, taken.key(), keys, b.site());
+            ((Map<String, Object>) sw.get("metadata")).put("plain", true); // not a step: see plainBranch
             for (CodeReader.Arm arm : b.arms()) {
                 if (arm != taken) {
                     caseList(sw, arm).addAll(previewOf(arm.steps(), arm.key()));
