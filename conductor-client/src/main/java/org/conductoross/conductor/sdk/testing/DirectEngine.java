@@ -44,6 +44,7 @@ import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 import com.netflix.conductor.sdk.workflow.task.OutputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
+import com.netflix.conductor.sdk.workflow.task.WorkflowInstanceIdInputParam;
 
 /**
  * Runs workflow code in process, answering every server call at once: tasks call the registered
@@ -181,11 +182,18 @@ final class DirectEngine implements Engine {
                 if (a == null || a.failure != null) {
                     throw new TaskFailure(ref, "FAILED", a == null ? "no llm stub for " + ref : a.failure);
                 }
-                Object answer = a.value;
-                if (cmd.resultType != String.class && answer instanceof String text) {
-                    answer = Waits.parse(text); // a JSON answer, as the server parses it
+                Map<String, Object> output = DurableTestEnvironment.llmOutput(a.value, cmd.input);
+                yield cmd.outputKey != null
+                        ? Json.convert(output.get(cmd.outputKey), cmd.resultType)
+                        : Json.convert(output, cmd.resultType);
+            }
+            case INDEX_TEXT -> null; // the server embeds and stores it: nothing comes back
+            case SEARCH_INDEX -> {
+                DurableTestEnvironment.Answer a = answer("search:", cmd, ref);
+                if (a == null || a.failure != null) {
+                    throw new TaskFailure(ref, "FAILED", a == null ? "no search stub for " + ref : a.failure);
                 }
-                yield Json.convert(answer, cmd.resultType);
+                yield Json.convert(Json.plain(a.value), cmd.resultType);
             }
         };
     }
@@ -235,13 +243,21 @@ final class DirectEngine implements Engine {
             Map.Entry<Object, Method> found = env.taskByName(cmd.name);
             target = found.getKey();
             method = found.getValue();
-            String[] names = MethodRefs.parameterNames(method);
+            String[] names = MethodRefs.taskParameterNames(method);
             args = new Object[names.length];
             for (int i = 0; i < names.length; i++) {
-                Object v = cmd.input.get(names[i]);
+                Object v = names[i] == null ? null : cmd.input.get(names[i]);
                 args[i] = v == null && method.getParameterTypes()[i].isPrimitive()
                         ? Json.convert(0, method.getGenericParameterTypes()[i])
                         : Json.convert(v, method.getGenericParameterTypes()[i]);
+            }
+        }
+        // as a worker fills it: the execution's id, not the input
+        java.lang.reflect.Parameter[] params = method.getParameters();
+        for (int i = 0; i < params.length; i++) {
+            if (params[i].isAnnotationPresent(WorkflowInstanceIdInputParam.class)) {
+                args = args == cmd.args ? args.clone() : args;
+                args[i] = workflowId;
             }
         }
         int retries = retries(method);

@@ -544,14 +544,20 @@ final class ServerEngine {
                 if (a == null || a.failure != null) {
                     end(run, row, "FAILED", null, a == null ? missing("llm stub", "env.llm(\"" + row.name + "\")", row) : a.failure);
                 } else {
-                    Object result = a.value;
-                    if (Boolean.TRUE.equals(row.input.get("jsonOutput")) && result instanceof String text) {
-                        result = Waits.parse(text);
-                    }
-                    Map<String, Object> out = new LinkedHashMap<>();
-                    out.put("result", result);
-                    out.put("finishReason", "STOP");
-                    end(run, row, "COMPLETED", out, null);
+                    end(run, row, "COMPLETED", DurableTestEnvironment.llmOutput(a.value, row.input), null);
+                }
+            }
+            case "LLM_INDEX_TEXT" -> {
+                start(row);
+                end(run, row, "COMPLETED", new LinkedHashMap<>(), null); // embedded and stored
+            }
+            case "LLM_SEARCH_INDEX" -> {
+                start(row);
+                DurableTestEnvironment.Answer a = answer("search:", row);
+                if (a == null || a.failure != null) {
+                    end(run, row, "FAILED", null, a == null ? missing("search stub", "env.search(\"" + row.name + "\")", row) : a.failure);
+                } else {
+                    end(run, row, "COMPLETED", new LinkedHashMap<>(Map.of("result", Json.plain(a.value))), null);
                 }
             }
             case "LIST_MCP_TOOLS", "CALL_MCP_TOOL", "AGENT" -> {

@@ -515,6 +515,22 @@ public final class Conductor implements AutoCloseable {
         return new McpCall(ref);
     }
 
+    /**
+     * Adds a document to a vector index on the server (LLM_INDEX_TEXT): {@code index("add_faq",
+     * DOCS).add(docId, text)}.
+     */
+    public static IndexCall index(String ref, VectorIndex where) {
+        return new IndexCall(ref, where);
+    }
+
+    /**
+     * Finds the documents of a vector index nearest to a query, on the server (LLM_SEARCH_INDEX):
+     * {@code search("find", DOCS).maxResults(3).query(question)}.
+     */
+    public static SearchCall search(String ref, VectorIndex where) {
+        return new SearchCall(ref, where);
+    }
+
     /** Calls an AI agent (remote over A2A, or a Conductor agent) from the Conductor server. */
     public static AgentCall agent(String ref) {
         return new AgentCall(ref);
@@ -559,8 +575,16 @@ public final class Conductor implements AutoCloseable {
         for (Class<?> type : workflows) {
             specs.addAll(WorkflowSpec.of(type));
         }
+        // a compiled workflow is registered compiled, as its host registers it: a method the
+        // compiler refuses fails here, with each line and why
+        Map<WorkflowSpec, Map<String, Object>> compiled = new java.util.IdentityHashMap<>();
+        for (WorkflowSpec spec : specs) {
+            if (spec.compiled(System::getProperty)) {
+                compiled.put(spec, org.conductoross.conductor.sdk.internal.compiled.Compiler.compile(spec).definition);
+            }
+        }
         Registration.register(client, specs, List.of(), Conductor::continuationTimeoutSeconds,
-                spec -> Workers.continuationBatch(System::getProperty, spec), true);
+                spec -> Workers.continuationBatch(System::getProperty, spec), true, compiled);
     }
 
     /**
@@ -570,8 +594,12 @@ public final class Conductor implements AutoCloseable {
     public static List<Map<String, Object>> definitions(Class<?> workflow) {
         List<Map<String, Object>> defs = new ArrayList<>();
         for (WorkflowSpec spec : WorkflowSpec.of(workflow)) {
-            defs.add(Registration.skeleton(spec, continuationTimeoutSeconds(spec),
-                    Workers.continuationBatch(System::getProperty, spec), true));
+            if (spec.compiled(System::getProperty)) {
+                defs.add(org.conductoross.conductor.sdk.internal.compiled.Compiler.compile(spec).definition);
+            } else {
+                defs.add(Registration.skeleton(spec, continuationTimeoutSeconds(spec),
+                        Workers.continuationBatch(System::getProperty, spec), true));
+            }
         }
         return defs;
     }

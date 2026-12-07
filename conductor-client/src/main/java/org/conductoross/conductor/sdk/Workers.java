@@ -97,6 +97,10 @@ public final class Workers implements AutoCloseable {
     private final Conductor conductor;
     private final TaskClient taskClient;
     private final Map<String, WorkflowSpec> specsByCodeType = new LinkedHashMap<>();
+    /** The compiled workflows, by code type: their definitions and glue tasks. */
+    private final Map<String, org.conductoross.conductor.sdk.internal.compiled.Compiler.Compiled> compiled =
+            new LinkedHashMap<>();
+    private TaskRunnerConfigurer glueRunner;
     private final List<Object> taskObjects = new ArrayList<>();
     private final List<Object> definedTaskObjects = new ArrayList<>();
     private String workerId;
@@ -271,6 +275,24 @@ public final class Workers implements AutoCloseable {
             LOGGER.error(message);
             throw new NonDeterminismException(message);
         }
+        // compiled workflows: a method the compiler refuses fails here, with every line and why
+        List<String> notCompiled = new ArrayList<>();
+        for (Map.Entry<String, WorkflowSpec> e : specsByCodeType.entrySet()) {
+            if (compiledMode(e.getValue())) {
+                try {
+                    var c = org.conductoross.conductor.sdk.internal.compiled.Compiler.compile(e.getValue());
+                    compiled.put(e.getKey(), c);
+                    c.notes.forEach(n -> LOGGER.info("Workflow {} (compiled): {}", e.getValue().name, n));
+                } catch (org.conductoross.conductor.sdk.internal.compiled.CompileRefusal r) {
+                    notCompiled.add(r.getMessage());
+                }
+            }
+        }
+        if (!notCompiled.isEmpty()) {
+            String message = String.join("\n\n", notCompiled);
+            LOGGER.error(message);
+            throw new IllegalStateException(message);
+        }
         // settings and definitions that are wrong fail here, not as registration retried forever
         // or a continuation that fails each time it runs
         for (Map.Entry<String, WorkflowSpec> e : specsByCodeType.entrySet()) {
@@ -313,6 +335,23 @@ public final class Workers implements AutoCloseable {
         }
         if (!codeWorkers.isEmpty()) {
             workflowRunner = runner(codeWorkers, threadCounts, pollTimeouts, null, "conductor-workflow");
+        }
+        List<Worker> glueWorkers = new ArrayList<>();
+        Map<String, Integer> glueThreads = new LinkedHashMap<>();
+        Map<String, Integer> gluePolls = new LinkedHashMap<>();
+        for (Map.Entry<String, org.conductoross.conductor.sdk.internal.compiled.Compiler.Compiled> e : compiled.entrySet()) {
+            if (e.getValue().hasGlue()) {
+                WorkflowSpec spec = e.getValue().spec;
+                Workflow annotation = spec.method.getAnnotation(Workflow.class);
+                String type = e.getValue().glueType;
+                glueWorkers.add(new org.conductoross.conductor.sdk.internal.compiled.GlueWorker(e.getValue(),
+                        setting(spec, "pollingInterval", annotation.pollingInterval())));
+                glueThreads.put(type, setting(spec, "threadCount", annotation.threadCount()));
+                gluePolls.put(type, setting(spec, "pollTimeout", annotation.pollTimeout()));
+            }
+        }
+        if (!glueWorkers.isEmpty()) {
+            glueRunner = runner(glueWorkers, glueThreads, gluePolls, null, "conductor-glue");
         }
         if (!pinnedWorkers.isEmpty()) {
             pinDomain = newPinDomain(workerId);
@@ -407,6 +446,9 @@ public final class Workers implements AutoCloseable {
         if (pinnedRunner != null) {
             pinnedRunner.shutdown();
         }
+        if (glueRunner != null) {
+            glueRunner.shutdown();
+        }
         if (taskExecutor != null) {
             taskExecutor.shutdown();
         }
@@ -465,6 +507,11 @@ public final class Workers implements AutoCloseable {
                 + "%nchange between runs goes in Conductor.once(name, () -> ...)."
                 + "%nTo host it anyway: conductor.workflow.%s.strictDeterminism=false", spec.name));
         return report.toString();
+    }
+
+    /** Whether a workflow is compiled: its annotation, unless {@code conductor.workflow.<name>.compiled} says otherwise. */
+    private boolean compiledMode(WorkflowSpec spec) {
+        return spec.compiled(settings);
     }
 
     /** A workflow's setting: {@code conductor.workflow.<name>.<key>}, else {@code conductor.workflow.all.<key>}. */
@@ -692,10 +739,17 @@ public final class Workers implements AutoCloseable {
             try {
                 List<Object> defined = new ArrayList<>(taskObjects);
                 defined.addAll(definedTaskObjects);
+                Map<WorkflowSpec, Map<String, Object>> compiledDefs = new java.util.IdentityHashMap<>();
+                compiled.values().forEach(c -> compiledDefs.put(c.spec, c.definition));
                 Registration.register(conductor.client(), specsByCodeType.values(), defined,
-                        this::continuationTimeoutSeconds, spec -> continuationBatch(settings, spec), discovery);
+                        this::continuationTimeoutSeconds, spec -> continuationBatch(settings, spec), discovery, compiledDefs);
                 registered = true;
                 LOGGER.info("Registered the definitions of {} after {} attempt(s)", specsByCodeType.keySet(), attempt);
+                return;
+            } catch (Registration.Refused e) {
+                // the others are registered; a definition the server refuses, no retry registers
+                registered = true;
+                LOGGER.error("Registered the definitions of {}, except: {}", specsByCodeType.keySet(), e.getMessage());
                 return;
             } catch (RuntimeException e) {
                 if (!running) {

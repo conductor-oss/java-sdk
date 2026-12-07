@@ -29,21 +29,28 @@ methods). Its packages:
 | `drawing` | the host and replay check for the conductor spec's `check_drawing.py` |
 
 Each correctness suite runs in memory with `./gradlew :harness:test`, and against a real server
-with `./gradlew :harness:serverTest`: every `*ServerTest` against a Conductor server in Docker,
-about two and a half minutes in all, the kitchensink the longest. No published image has native workflows yet, so the build makes one
-([`server/Dockerfile`](server/Dockerfile)) from a server jar of the conductor repository's
-`design/native-workflows` branch: by default the one in the conductor checkout next to this
-repository, built with `cd ../../conductor && ./gradlew :conductor-server:bootJar` (JDK 25). Beside
-it a container runs `native-examples/stubs/ai_stub.py` for the AI and HTTP steps.
+with `./gradlew :harness:serverTest`: every `*ServerTest` against a Conductor server started on this
+machine, about two minutes in all. The server is a jar of the conductor repository's
+`design/native-workflows` branch, run with `java -jar` (JDK 25) with its state in SQLite: by
+default the jar in the conductor checkout next to this repository, built with
+`cd ../../conductor && ./gradlew :conductor-server:bootJar`. Beside it
+`native-examples/stubs/ai_stub.py` runs as a Python process for the AI and HTTP steps, each on a
+free port. Conformance (158 workflows to register) and the kitchensink get a server of their own,
+so that no suite waits on another's load; the rest share one. The processes stop when the run
+ends; their databases stay in `build/server-state`, to look at what an execution did, until the
+next run clears them.
 
 | Property | |
 |---|---|
-| `-PconductorServerJar=<path>` | the server jar to build the image from |
-| `-PconductorServerImage=<image>` | an image to use as it is, built nowhere |
-| `-PconductorServerUrl=<url>` | a running server instead of Docker, with its AI stub at `-PaiStubUrl` (as the server reaches it) |
+| `-PconductorServerJar=<path>` | the server jar |
+| `-PserverJava=<path>` | the `java` that runs it (or `$CONDUCTOR_SERVER_JAVA`), when no JDK 25 is in the usual places |
+| `-PvectorDbUrl=jdbc:postgresql://...` | a pgvector database as the server's vector database `docs`, with `-PvectorDbUser` and `-PvectorDbPassword`; without one the RAG example's test is skipped |
+| `-PconductorServerUrl=<url>` | a running server instead, with its AI stub at `-PaiStubUrl` (as the server reaches it) |
+| `-PdockerServer` | the server, the stub and pgvector in Docker instead, from an image built from the jar ([`server/Dockerfile`](server/Dockerfile)) |
+| `-PconductorServerImage=<image>` | in Docker, an image to use as it is |
 | `-Pdocker=<path>` | the `docker` executable, when the Gradle daemon cannot find it |
 
-The server's log is written to `build/conductor-server.log`. The kitchensink runs against any
+The servers' log is written to `build/conductor-server.log`, the stubs' to `build/ai-stub.log`. The kitchensink runs against any
 server with `CONDUCTOR_SERVER_URL=... ./gradlew :harness:kitchensink`; the bench and chaos scripts
 here (`bench.sh`, `chaos.sh`, `workflow-chaos.sh`, `failover.sh`, `latency.sh`) after
 `./gradlew :harness:installDist`.

@@ -96,6 +96,11 @@ final class Http {
         return status >= 400 && status < 500 && status != 408 && status != 425 && status != 429;
     }
 
+    /** The server has no such resource (404). */
+    static boolean isNotFound(RuntimeException e) {
+        return e instanceof ApiException api && api.getStatusCode() == 404;
+    }
+
     private static <T> TypeReference<T> ref(Class<T> type) {
         return new TypeReference<>() {
             @Override

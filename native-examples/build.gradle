@@ -28,33 +28,26 @@ jar {
     exclude 'logback.xml'
 }
 
-// The examples, in the order to read them (src/main/java/examples, README.md):
-//   CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:ex01_hello_world
+// The examples, each a task named after its class (README.md):
+//   CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:helloWorld
 [
-    ex01_hello_world      : 'HelloWorld',
-    ex02_conditionals     : 'Conditionals',
-    ex03_loops            : 'Loops',
-    ex04_parallel         : 'Parallel',
-    ex05_sub_workflows    : 'SubWorkflows',
-    ex06_signals          : 'Signals',
-    ex07_timers           : 'Timers',
-    ex08_error_handling   : 'ErrorHandling',
-    ex09_http             : 'HttpCalls',
-    ex10_human_in_the_loop: 'HumanInTheLoop',
-    ex11_llm              : 'LlmCalls',
-    ex12_mcp              : 'McpTools',
-    ex13_agent            : 'AgentCalls',
-    ex14_agent_harness    : 'AgentHarness',
-    ex15_strict_determinism: 'StrictDeterminism',
-    ex16_unit_testing     : 'OrderFulfilment',
-    ex17_remote_workers   : 'Checkout',
-    ex18_chaos_testing    : 'TripBooking',
-].each { example, mainClassName ->
-    tasks.register(example, JavaExec) {
+    // examples: the SDK, a feature at a time
+    'HelloWorld', 'Conditionals', 'Loops', 'Parallel', 'SubWorkflows', 'Signals', 'Timers', 'ErrorHandling',
+    'HttpCalls', 'HumanInTheLoop', 'LlmCalls', 'McpTools', 'AgentCalls', 'AgentHarness', 'StrictDeterminism',
+    'OrderFulfilment', 'Checkout', 'TripBooking', 'Reuse', 'ExistingWorkers',
+    // examples.agentic: agents as workflows
+    'agentic.SupportAgent', 'agentic.Chat', 'agentic.Research', 'agentic.Reflection', 'agentic.Handbook',
+    'agentic.Guardrails', 'agentic.CodingAgent', 'agentic.SupportTicket', 'agentic.SupportDesk',
+    // examples.deterministic: workflows compiled into a definition the server runs on its own
+    'deterministic.LoanDecision', 'deterministic.TicketTriage', 'deterministic.InvoiceMatching',
+    'deterministic.CustomerOnboarding',
+].each { className ->
+    def simple = className.substring(className.lastIndexOf('.') + 1)
+    tasks.register(simple.substring(0, 1).toLowerCase() + simple.substring(1), JavaExec) {
         group = 'examples'
-        description = "Runs examples.${example}.${mainClassName}"
+        description = "Runs examples.${className}"
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = "examples.${example}.${mainClassName}"
+        mainClass = "examples.${className}"
         environment 'CONDUCTOR_DEV', 'true'
     }
 }

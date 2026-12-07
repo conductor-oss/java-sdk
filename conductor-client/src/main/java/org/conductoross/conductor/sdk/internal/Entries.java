@@ -137,6 +137,8 @@ public final class Entries {
             case LLM -> "LLM_CHAT_COMPLETE";
             case MCP_LIST -> "LIST_MCP_TOOLS";
             case MCP_CALL -> "CALL_MCP_TOOL";
+            case INDEX_TEXT -> "LLM_INDEX_TEXT";
+            case SEARCH_INDEX -> "LLM_SEARCH_INDEX";
             default -> kind.name();
         };
     }
@@ -145,6 +147,28 @@ public final class Entries {
     static boolean isWorkflowCode(String className) {
         return !className.startsWith("org.conductoross.conductor.sdk.") && !className.startsWith("java.")
                 && !className.startsWith("jdk.") && !className.startsWith("sun.") && !TaskStubs.isStubClass(className);
+    }
+
+    /**
+     * Where workflow code made the call, and what it called there: {@link #site()} and the name of
+     * the method the code invoked ({@code Class.method:line/invoked}), so calls of different
+     * methods on one line are different sites. Not the bytecode index: an agent that instruments
+     * classes (coverage, monitoring) moves it, and keeps the lines.
+     */
+    public static String callSite() {
+        return WALKER.walk(frames -> {
+            StackWalker.StackFrame callee = null;
+            for (java.util.Iterator<StackWalker.StackFrame> it = frames.iterator(); it.hasNext(); ) {
+                StackWalker.StackFrame f = it.next();
+                if (isWorkflowCode(f.getClassName())) {
+                    String c = f.getClassName();
+                    return c.substring(c.lastIndexOf('.') + 1) + "." + f.getMethodName() + ":" + f.getLineNumber() + "/"
+                            + (callee == null ? "?" : callee.getMethodName());
+                }
+                callee = f;
+            }
+            return null;
+        });
     }
 
     /** The first stack frame outside the SDK and the JDK: where workflow code made the call. */

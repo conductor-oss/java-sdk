@@ -31,28 +31,16 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
-import examples.ex01_hello_world.HelloWorld;
-import examples.ex02_conditionals.Conditionals;
-import examples.ex03_loops.Loops;
-import examples.ex04_parallel.Parallel;
-import examples.ex05_sub_workflows.SubWorkflows;
-import examples.ex06_signals.Signals;
-import examples.ex06_signals.Signals.Cart;
-import examples.ex07_timers.Timers;
-import examples.ex08_error_handling.ErrorHandling;
-import examples.ex09_http.HttpCalls;
-import examples.ex10_human_in_the_loop.HumanInTheLoop;
-import examples.ex11_llm.LlmCalls;
-import examples.ex12_mcp.McpTools;
-import examples.ex13_agent.AgentCalls;
-import examples.ex14_agent_harness.AgentHarness;
-import examples.ex15_strict_determinism.StrictDeterminism;
-import examples.ex15_strict_determinism.StrictDeterminism.RandomCoupon;
-import examples.ex15_strict_determinism.StrictDeterminism.RecordedCoupon;
-import examples.ex16_unit_testing.OrderFulfilment;
-import examples.ex17_remote_workers.Checkout;
-import examples.ex18_chaos_testing.TripBooking;
-import examples.ex18_chaos_testing.TripBookingChaos;
+import examples.Signals.Cart;
+import examples.StrictDeterminism.RandomCoupon;
+import examples.StrictDeterminism.RecordedCoupon;
+import examples.agentic.Chat;
+import examples.agentic.CodingAgent;
+import examples.agentic.Guardrails;
+import examples.agentic.Handbook;
+import examples.agentic.Reflection;
+import examples.agentic.Research;
+import examples.agentic.SupportAgent;
 import servertest.LiveServer;
 import servertest.ServerExecution;
 
@@ -106,12 +94,14 @@ class ExamplesServerTest {
             SubWorkflows.Payment.class, SubWorkflows.Shipping.class, SubWorkflows.Receipt.class, Cart.class,
             Timers.class, ErrorHandling.class, HttpCalls.class, HumanInTheLoop.class, LlmCalls.class, McpTools.class,
             AgentCalls.class, AgentHarness.class, RecordedCoupon.class, OrderFulfilment.class, Checkout.class,
-            TripBooking.class};
+            TripBooking.class, SupportAgent.class, Chat.class, Research.class, Reflection.class, Handbook.class,
+            Guardrails.class, CodingAgent.class};
         conductor.workflows(workflows)
                 .tasks(new HelloWorld.Tasks(), new Conditionals.Tasks(), new Loops.Tasks(), new Parallel.Tasks(),
                         new SubWorkflows.Tasks(), new Signals.Tasks(), new Timers.Tasks(), new ErrorHandling.Tasks(),
                         new HumanInTheLoop.Tasks(), new StrictDeterminism.Tasks(), new OrderFulfilment.Tasks(),
-                        new Checkout.CartTasks(), new TripBooking.Tasks(), new PaymentsTeam(), new RiskTeam())
+                        new Checkout.CartTasks(), new TripBooking.Tasks(), new PaymentsTeam(), new RiskTeam(),
+                        new SupportAgent.Tasks(), new Guardrails.Tasks(), new CodingAgent.Workspace())
                 .start();
         hosted.awaitDefinitions(workflows);
     }
@@ -128,14 +118,14 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex01HelloWorld() throws Exception {
+    void helloWorld() throws Exception {
         WorkflowHandle<String> run = conductor.start(HelloWorld::hello, "World");
         assertEquals("HELLO, WORLD!", run.result(WAIT));
         replays(HelloWorld.class, run);
     }
 
     @Test
-    void ex02Conditionals() throws Exception {
+    void conditionals() throws Exception {
         WorkflowHandle<Conditionals.Shipment> express =
                 conductor.start(Conditionals::ship, new Conditionals.Order("A-1", Conditionals.Region.EU, 2, true));
         WorkflowHandle<Conditionals.Shipment> freight =
@@ -146,7 +136,7 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex03Loops() throws Exception {
+    void loops() throws Exception {
         WorkflowHandle<Loops.Report> run =
                 conductor.start(Loops::run, new Loops.Batch("b-" + UUID.randomUUID(), List.of("mug", "tea")));
         Loops.Report report = run.result(WAIT);
@@ -160,7 +150,7 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex04Parallel() throws Exception {
+    void parallel() throws Exception {
         WorkflowHandle<Parallel.Checked> run =
                 conductor.start(Parallel::check, new Parallel.Order("A-1", 3, List.of("fedex", "ups")));
         Parallel.Checked checked = run.result(WAIT);
@@ -170,7 +160,7 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex05SubWorkflows() throws Exception {
+    void subWorkflows() throws Exception {
         WorkflowHandle<SubWorkflows.Done> run =
                 conductor.start(SubWorkflows::fulfil, new SubWorkflows.Order("A-1", 4250, List.of("box 1", "box 2")));
         assertEquals(new SubWorkflows.Done("captured auth-A-1", List.of("shipped box 1", "shipped box 2")), run.result(WAIT));
@@ -178,7 +168,7 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex06Signals() throws Exception {
+    void signals() throws Exception {
         WorkflowHandle<String> ana = conductor.start(Cart::shop, "ana");
         assertEquals(1, ana.update(Cart::addItem, "mug"));
         assertEquals(2, ana.update(Cart::addItem, "tea"));
@@ -194,7 +184,7 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex07Timers() throws Exception {
+    void timers() throws Exception {
         WorkflowHandle<List<String>> run = conductor.start(Timers::remind, new Timers.Trial("ana", 2, 1));
         List<String> sent = run.result(WAIT);
         assertEquals(List.of("reminder 1 sent to ana", "reminder 2 sent to ana"), sent.subList(0, 2));
@@ -203,7 +193,7 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex08ErrorHandling() throws Exception {
+    void errorHandling() throws Exception {
         String stamp = UUID.randomUUID().toString();
         WorkflowHandle<List<String>> booked = conductor.start(ErrorHandling::book, new ErrorHandling.Trip("ok-" + stamp, 45_000));
         assertEquals(List.of("fares found on attempt 3", "flight booked", "hotel booked", "charged 45000 cents"),
@@ -216,16 +206,16 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex09Http() throws Exception {
+    void http() throws Exception {
         WorkflowHandle<String> run = conductor.start(HttpCalls::ship, new HttpCalls.Request(ai(), "1042"));
         String result = run.result(WAIT);
-        System.out.println("ex09: " + result);
+        System.out.println("HttpCalls: " + result);
         assertNotNull(result);
         replays(HttpCalls.class, run);
     }
 
     @Test
-    void ex10HumanInTheLoop() throws Exception {
+    void humanInTheLoop() throws Exception {
         WorkflowHandle<String> reviewed =
                 conductor.start(HumanInTheLoop::approve, new HumanInTheLoop.Expense("EXP-7", "ana", "mia", 840, "travel"));
         reviewed.completeTask("manager_review", new HumanInTheLoop.Decision(true, "ok"), WAIT);
@@ -239,48 +229,48 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex11Llm() throws Exception {
+    void llm() throws Exception {
         WorkflowHandle<LlmCalls.Handled> run = conductor.start(LlmCalls::handle,
                 new LlmCalls.Message("ana", "I was charged twice for order 1042, please refund one."));
         LlmCalls.Handled handled = run.result(WAIT);
-        System.out.println("ex11: " + handled);
+        System.out.println("LlmCalls: " + handled);
         assertNotNull(handled);
         replays(LlmCalls.class, run);
     }
 
     @Test
-    void ex12Mcp() throws Exception {
+    void mcp() throws Exception {
         WorkflowHandle<McpTools.Used> run = conductor.start(McpTools::use, new McpTools.Request(ai() + "/mcp", "Lisbon"));
         McpTools.Used used = run.result(WAIT);
-        System.out.println("ex12: " + used);
+        System.out.println("McpTools: " + used);
         assertNotNull(used);
         replays(McpTools.class, run);
     }
 
     @Test
-    void ex13Agent() throws Exception {
+    void agent() throws Exception {
         WorkflowHandle<List<String>> run = conductor.start(AgentCalls::ask,
                 new AgentCalls.Request(ai() + "/.well-known/agent-card.json", "Why was order 1042 charged twice?"));
         List<String> answers = run.result(WAIT);
-        System.out.println("ex13: " + answers);
+        System.out.println("AgentCalls: " + answers);
         assertNotNull(answers);
         replays(AgentCalls.class, run);
     }
 
     @Test
-    void ex14AgentHarness() throws Exception {
+    void agentHarness() throws Exception {
         WorkflowHandle<AgentHarness.Outcome> run = conductor.start(AgentHarness::pursue, new AgentHarness.Goal(
                 "Plan a day out in Lisbon tomorrow, museum tickets included.", ai() + "/mcp",
                 ai() + "/.well-known/agent-card.json", 10));
         run.completeTask("ask_user", new AgentHarness.Approval(true, "go ahead"), WAIT);
         AgentHarness.Outcome outcome = run.result(WAIT);
-        System.out.println("ex14: " + outcome);
+        System.out.println("AgentHarness: " + outcome);
         assertNotNull(outcome);
         replays(AgentHarness.class, run);
     }
 
     @Test
-    void ex15StrictDeterminism() throws Exception {
+    void strictDeterminism() throws Exception {
         try (Conductor strict = Conductor.of(hosted.client())) {
             assertThrows(NonDeterminismException.class, () -> strict.workflows(RandomCoupon.class)
                     .tasks(new StrictDeterminism.Tasks())
@@ -295,7 +285,7 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex16UnitTesting() throws Exception {
+    void unitTesting() throws Exception {
         WorkflowHandle<OrderFulfilment.Shipment> outOfStock =
                 conductor.start(OrderFulfilment::fulfil, new OrderFulfilment.Order("o-2", "mug", 12, false));
         WorkflowFailedException failure = assertThrows(WorkflowFailedException.class, () -> outOfStock.result(WAIT));
@@ -311,15 +301,15 @@ class ExamplesServerTest {
             Thread.sleep(100);
             execution = ServerExecution.of(hosted.client(), shipped.workflowId());
         }
-        assertTrue(execution.refs().contains("ff_charge") && execution.refs().contains("ff_ship")
-                        && !execution.refs().contains("ff_notify"),
+        assertTrue(execution.refs().contains("charge_customer") && execution.refs().contains("ship_order")
+                        && !execution.refs().contains("notify_customer"),
                 "charged and shipped, the customer not yet notified, during the day's sleep: " + execution.refs());
         shipped.terminate("the test does not wait a day");
         replays(OrderFulfilment.class, outOfStock);
     }
 
     @Test
-    void ex17RemoteWorkers() throws Exception {
+    void remoteWorkers() throws Exception {
         WorkflowHandle<Checkout.Receipt> paid =
                 conductor.start(Checkout::checkout, new Checkout.Cart("ana", List.of("mug", "tea"), 30));
         WorkflowHandle<Checkout.Receipt> declined =
@@ -333,11 +323,114 @@ class ExamplesServerTest {
     }
 
     @Test
-    void ex18ChaosTesting() throws Exception {
+    void chaosTesting() throws Exception {
         TripBooking.Trip trip = new TripBooking.Trip("ana", "lisbon", 3);
         WorkflowHandle<TripBooking.Itinerary> run = conductor.start(TripBooking::book, trip);
         assertEquals(TripBookingChaos.withoutFaults(trip), run.result(WAIT));
         replays(TripBooking.class, run);
+    }
+
+    @Test
+    void toolCalling() throws Exception {
+        WorkflowHandle<SupportAgent.Answer> run = conductor.start(SupportAgent::answer,
+                new SupportAgent.Question("ana", "Where is order 1042? It arrived broken, I want a refund."));
+        SupportAgent.Answer answer = run.result(WAIT);
+        assertEquals("Here is what I found: order 1042 shipped on Monday, arriving Friday; refund R-1042 issued.", answer.text());
+        assertEquals(List.of("order_status", "issue_refund"), answer.toolsUsed());
+        assertEquals(2, answer.steps());
+        assertTrue(answer.tokens() > 0, "the replies' token counts were added up");
+        replays(SupportAgent.class, run);
+    }
+
+    @Test
+    void chat() throws Exception {
+        WorkflowHandle<Chat.Summary> chat = conductor.start(Chat::chat, "ana");
+        assertEquals("Nice to meet you, Ana.", say(chat, "Hi, I'm Ana"));
+        assertEquals("Your name is Ana.", say(chat, "What's my name?"));
+        chat.signal(Chat::close);
+        assertEquals(new Chat.Summary("ana", 2, "closed"), chat.result(WAIT));
+        replays(Chat.class, chat);
+    }
+
+    /** Says something and waits for the answer: the code wakes, asks the model with the whole conversation. */
+    private static String say(WorkflowHandle<Chat.Summary> chat, String text) throws InterruptedException {
+        int lines = chat.query(Chat::transcript).size();
+        chat.update(Chat::say, text);
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        List<String> transcript = chat.query(Chat::transcript);
+        while (transcript.size() < lines + 2 && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+            transcript = chat.query(Chat::transcript);
+        }
+        String last = transcript.get(transcript.size() - 1);
+        assertTrue(last.startsWith("assistant: "), String.valueOf(transcript));
+        return last.substring("assistant: ".length());
+    }
+
+    @Test
+    void research() throws Exception {
+        WorkflowHandle<Research.Report> run = conductor.start(Research::research, "durable execution");
+        Research.Report report = run.result(WAIT);
+        assertEquals(List.of("What is durable execution?", "How is durable execution used?",
+                "What are the risks of durable execution?"), report.questions());
+        assertEquals(report.questions().stream().map(q -> "Finding: " + q).toList(), report.findings());
+        assertTrue(report.summary().startsWith("In short: Finding: What is durable execution?"), report.summary());
+        replays(Research.class, run);
+    }
+
+    @Test
+    void reflection() throws Exception {
+        WorkflowHandle<Reflection.Result> run = conductor.start(Reflection::write, "Explain durable workflows in one sentence.");
+        assertEquals(new Reflection.Result(
+                "Durable workflows survive crashes because every step is recorded. Sources: Conductor docs.", 2, true),
+                run.result(WAIT));
+        replays(Reflection.class, run);
+    }
+
+    @Test
+    void rag() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(LiveServer.get().hasVectorDb(),
+                "the server has no vector database: give one with -PvectorDbUrl=jdbc:postgresql://... (pgvector)");
+        WorkflowHandle<Integer> ingest = conductor.start(Handbook::ingest, HANDBOOK);
+        assertEquals(3, ingest.result(WAIT));
+        WorkflowHandle<Handbook.Answer> asked = conductor.start(Handbook::ask, "How long do refunds take?");
+        Handbook.Answer answer = asked.result(WAIT);
+        Object found = ServerExecution.of(hosted.client(), asked.workflowId()).task("find").get("outputData");
+        assertEquals("According to [refunds]: Refunds are paid back to the card within five days.", answer.text(),
+                "the search found: " + found);
+        assertEquals("refunds", answer.sources().get(0), "the nearest document first: " + answer.sources());
+        replays(Handbook.class, ingest, asked);
+    }
+
+    static final List<Handbook.Doc> HANDBOOK = List.of(
+            new Handbook.Doc("refunds", "Refunds", "Refunds are paid back to the card within five days."),
+            new Handbook.Doc("shipping", "Shipping", "Orders ship within two days and arrive in a week."),
+            new Handbook.Doc("returns", "Returns", "Items can be returned within thirty days with the receipt."));
+
+    @Test
+    void guardrails() throws Exception {
+        WorkflowHandle<Guardrails.Outcome> refused = conductor.start(Guardrails::answer, "Can you hack my neighbour's wifi?");
+        assertEquals(new Guardrails.Outcome("refused", "I can't help with that: it asks about hack.", null), refused.result(WAIT));
+        WorkflowHandle<Guardrails.Outcome> answered = conductor.start(Guardrails::answer, "How do I reach support?");
+        assertEquals(new Guardrails.Outcome("answered", "Write to [email] or call [phone], any weekday.", "litellm/helpdesk"),
+                answered.result(WAIT));
+        replays(Guardrails.class, refused, answered);
+    }
+
+    @Test
+    void codingHarness() throws Exception {
+        WorkflowHandle<CodingAgent.Result> run = conductor.start(CodingAgent::code, new CodingAgent.Assignment(
+                "Write a Java class with a static method that reverses a string, and a main that prints it for"
+                        + " \"conductor\".", "feature/reverse"));
+        CodingAgent.Result result = run.result(WAIT);
+        List<String> log = result.log();
+        assertEquals(List.of("wrote Reverse.java", "workspace_compile: Reverse.java:3: error: ';' expected", "wrote Reverse.java",
+                "workspace_compile: compiled Reverse.java", "workspace_run: rotcudnoc"), log.subList(0, 5), String.valueOf(log));
+        assertTrue(log.get(5).matches("workspace_git_commit: [0-9a-f]{7} Add Reverse.reverse"), log.get(5));
+        assertTrue(log.get(6).matches("workspace_git_push: pushed [0-9a-f]{7} to origin/feature/reverse"), log.get(6));
+        assertTrue(result.summary().matches("Done: pushed [0-9a-f]{7} to origin/feature/reverse\\."), result.summary());
+        assertEquals(8, result.turns());
+        replays(CodingAgent.class, run);
     }
 
     /** Each execution replays against its code, as a worker replays it. */

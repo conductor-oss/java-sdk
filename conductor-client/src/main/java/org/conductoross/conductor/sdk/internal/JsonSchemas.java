@@ -38,7 +38,6 @@ import com.netflix.conductor.sdk.workflow.task.WorkflowInstanceIdInputParam;
 
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.introspect.BeanPropertyDefinition;
-import tools.jackson.databind.introspect.ClassIntrospector;
 
 /**
  * JSON Schemas of what a task or workflow takes and gives, read from its Java signature by
@@ -176,11 +175,7 @@ public final class JsonSchemas {
         }
         try {
             Map<String, Object> properties = new LinkedHashMap<>();
-            ClassIntrospector introspector = Json.MAPPER.serializationConfig().classIntrospectorInstance();
-            List<BeanPropertyDefinition> props = introspector
-                    .introspectForSerialization(type, introspector.introspectClassAnnotations(type))
-                    .findProperties();
-            for (BeanPropertyDefinition p : props) {
+            for (BeanPropertyDefinition p : Json.serializedProperties(type)) {
                 if (p.couldSerialize()) {
                     properties.put(p.getName(), of(p.getPrimaryType(), visiting));
                 }

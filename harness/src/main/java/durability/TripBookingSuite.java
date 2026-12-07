@@ -19,11 +19,11 @@ import java.util.List;
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.Workers;
 
-import examples.ex18_chaos_testing.TripBooking;
-import examples.ex18_chaos_testing.TripBooking.Itinerary;
-import examples.ex18_chaos_testing.TripBooking.Tasks;
-import examples.ex18_chaos_testing.TripBooking.Trip;
-import examples.ex18_chaos_testing.TripBookingChaos;
+import examples.TripBooking;
+import examples.TripBooking.Itinerary;
+import examples.TripBooking.Tasks;
+import examples.TripBooking.Trip;
+import examples.TripBookingChaos;
 
 /**
  * Example 18's {@link TripBooking} as a suite of {@code workflow-chaos.sh}: what its worker

@@ -38,6 +38,17 @@ public @interface Workflow {
 
     String ownerEmail() default "native@conductor.local";
 
+    /**
+     * Compiles the method into a regular workflow definition the server runs on its own, with no
+     * code host for its decisions: its calls become tasks, its decisions SWITCHes, and Java the
+     * server cannot compute exactly runs in glue tasks on a host with this code. A method that has
+     * what is not compiled yet (loops that call tasks, async, handlers...) is refused when the host
+     * starts, with each line and why. Overridden by {@code conductor.workflow.<name>.compiled}, else
+     * {@code conductor.workflow.all.compiled}. Compiling a name and version already registered as a
+     * native workflow is refused: give the compiled workflow a new version.
+     */
+    boolean compiled() default false;
+
     /** Execution timeout as an ISO-8601 duration such as {@code PT2H} or {@code P3D}; empty for none. */
     String timeout() default "";
 

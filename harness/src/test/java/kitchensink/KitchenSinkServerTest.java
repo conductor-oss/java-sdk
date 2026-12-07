@@ -32,10 +32,12 @@ class KitchenSinkServerTest {
 
     @Test
     void everyCheckPassesOnTheOddEvenAndFailingPaths() throws Exception {
-        try (LiveServer.Hosted hosted = LiveServer.get().conductor()) {
+        // every construct at once, many executions: a server of its own
+        LiveServer server = LiveServer.own();
+        try (LiveServer.Hosted hosted = server.conductor()) {
             Worker.host(hosted.conductor());
             hosted.awaitDefinitions(KitchenSinkWorkflow.class, SubFlow.class);
-            assertEquals(List.of(), Main.runAll(hosted.conductor(), LiveServer.get().aiUrl(), true), "failed checks");
+            assertEquals(List.of(), Main.runAll(hosted.conductor(), server.aiUrl(), true), "failed checks");
         }
     }
 }

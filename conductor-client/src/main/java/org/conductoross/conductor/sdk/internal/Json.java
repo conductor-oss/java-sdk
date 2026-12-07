@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
@@ -36,6 +37,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.cfg.DateTimeFeature;
 import tools.jackson.databind.cfg.EnumFeature;
+import tools.jackson.databind.introspect.BeanPropertyDefinition;
+import tools.jackson.databind.introspect.ClassIntrospector;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.type.TypeFactory;
 
@@ -68,6 +71,15 @@ public final class Json {
                 .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
                 .changeDefaultPropertyInclusion(v -> v.withValueInclusion(JsonInclude.Include.NON_NULL))
                 .build();
+    }
+
+    /**
+     * The properties {@link #MAPPER} finds on a bean type, each with its JSON name and type, as it
+     * writes the type: one answer for the schemas a task declares and for the compiler.
+     */
+    public static List<BeanPropertyDefinition> serializedProperties(JavaType type) {
+        ClassIntrospector introspector = MAPPER.serializationConfig().classIntrospectorInstance();
+        return introspector.introspectForSerialization(type, introspector.introspectClassAnnotations(type)).findProperties();
     }
 
     /** Converts a value to plain JSON structures: maps, lists, strings, numbers, booleans. */
