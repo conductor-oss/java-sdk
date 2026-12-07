@@ -71,4 +71,19 @@ class TripBookingChaosTest {
             assertEquals(TripBookingChaos.withoutFaults(trip), run.result());
         }
     }
+
+    @Test
+    void aHostPartitionedHalfwayStillCompletesItsTrips() {
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()
+                .hosts(2)
+                .workflows(TripBooking.class)
+                .tasks(new Tasks())) {
+            Trip trip = new Trip("bob", "tokyo", 2);
+            TestRun<Itinerary> run = env.start(TripBooking::book, trip);
+            env.host(0).partition(); // host-0 is cut off; host-1 takes over its lease
+            env.host(0).heal();     // reconnects — must not duplicate or lose work
+
+            assertEquals(TripBookingChaos.withoutFaults(trip), run.result());
+        }
+    }
 }

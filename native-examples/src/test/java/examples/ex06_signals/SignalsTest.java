@@ -48,4 +48,26 @@ class SignalsTest {
     void aCartNobodyChecksOutIsAbandoned() {
         assertEquals("kim: cart abandoned", env.start(Cart::shop, "kim").result());
     }
+
+    @Test
+    void ordersWhatIsInTheCartOnCheckout_throughRealReplayPath() {
+        try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
+                .workflows(Cart.class).tasks(new Signals.Tasks())) {
+            TestRun<String> cart = server.start(Cart::shop, "ana");
+            assertEquals(1, cart.update(Cart::addItem, "mug"));
+            assertEquals(2, cart.update(Cart::addItem, "tea"));
+            cart.signal(Cart::checkout);
+            assertEquals("ana ordered mug, tea", cart.result());
+        }
+    }
+
+    @Test
+    void aCancelledCartIsHandledThroughRealReplayPath() {
+        try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
+                .workflows(Cart.class).tasks(new Signals.Tasks())) {
+            TestRun<String> cart = server.start(Cart::shop, "raj");
+            cart.signal(Cart::cancel, "changed my mind");
+            assertEquals("raj: cancelled (changed my mind)", cart.result());
+        }
+    }
 }
