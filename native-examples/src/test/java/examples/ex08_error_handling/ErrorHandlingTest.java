@@ -17,7 +17,6 @@ import java.util.concurrent.CompletableFuture;
 
 import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
-import org.conductoross.conductor.sdk.testing.TestRun;
 import org.junit.jupiter.api.Test;
 
 import examples.ex08_error_handling.ErrorHandling.Trip;
