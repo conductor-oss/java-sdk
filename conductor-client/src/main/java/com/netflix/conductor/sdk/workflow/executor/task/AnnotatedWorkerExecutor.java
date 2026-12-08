@@ -60,6 +60,9 @@ public class AnnotatedWorkerExecutor {
 
     private final WorkerConfiguration workerConfiguration;
 
+    /** The worker id of the workers added from now on; null for the machine's host name. */
+    private String workerIdentity;
+
     public AnnotatedWorkerExecutor(TaskClient taskClient) {
         this.taskClient = taskClient;
         this.workerConfiguration = new WorkerConfiguration();
@@ -240,6 +243,7 @@ public class AnnotatedWorkerExecutor {
 
         AnnotatedWorker executor = new AnnotatedWorker(name, method, bean);
         executor.setPollingInterval(workerToPollingInterval.get(name));
+        executor.setIdentity(workerIdentity);
 
         int pollerCount = workerConfiguration.getPollerCount(name);
         if (pollerCount == 0) {
@@ -325,5 +329,13 @@ public class AnnotatedWorkerExecutor {
 
     public void setMetricsCollector(MetricsCollector metricsCollector) {
         this.metricsCollector = metricsCollector;
+    }
+
+    /**
+     * The worker id that the workers added after this call poll under and report on their results,
+     * instead of the machine's host name. Call it before {@link #addBean} or {@link #addMethod}.
+     */
+    public void setWorkerIdentity(String workerIdentity) {
+        this.workerIdentity = workerIdentity;
     }
 }

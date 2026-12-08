@@ -52,6 +52,9 @@ public class AnnotatedWorker implements Worker {
 
     private int pollingInterval = 100;
 
+    /** The worker id reported with this worker's polls and results; null for the machine's host name. */
+    private String identity;
+
     private final Set<TaskResult.Status> failedStatuses =
             Set.of(TaskResult.Status.FAILED, TaskResult.Status.FAILED_WITH_TERMINAL_ERROR);
 
@@ -307,6 +310,20 @@ public class AnnotatedWorker implements Worker {
 
     public void setPollingInterval(int pollingInterval) {
         this.pollingInterval = pollingInterval;
+    }
+
+    /**
+     * The worker id this worker polls under and puts on the results it sends: for several worker
+     * processes on one machine, which the host name alone cannot tell apart. Null or blank keeps
+     * the host name.
+     */
+    public void setIdentity(String identity) {
+        this.identity = identity == null || identity.isBlank() ? null : identity;
+    }
+
+    @Override
+    public String getIdentity() {
+        return identity != null ? identity : Worker.super.getIdentity();
     }
 
     @Override

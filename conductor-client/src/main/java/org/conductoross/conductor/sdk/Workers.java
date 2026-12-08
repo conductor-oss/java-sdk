@@ -303,6 +303,8 @@ public final class Workers implements AutoCloseable {
         int tasks = 0;
         if (!taskObjects.isEmpty()) {
             taskExecutor = new AnnotatedWorkerExecutor(taskClient, new TaskSettings());
+            // the tasks this host runs are recorded under its worker id, as its workflow code is
+            taskExecutor.setWorkerIdentity(workerId);
             for (Object o : taskObjects) {
                 for (Method m : TaskStubs.workerMethods(o.getClass()).values()) {
                     m.setAccessible(true); // a task method need not be public
