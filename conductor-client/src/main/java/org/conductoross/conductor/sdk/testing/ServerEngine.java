@@ -228,7 +228,6 @@ final class ServerEngine {
     final Map<String, Run> runs = new LinkedHashMap<>();
     private final Map<String, Row> rowsById = new HashMap<>();
     private final Map<String, Run> runOfTask = new HashMap<>();
-    private final Map<String, String> idempotent = new HashMap<>();
     private final Set<String> codeTypes = new HashSet<>();
     /** What the server could not do for a test (a missing stub, an unsupported step): for diagnostics. */
     final List<String> problems = new ArrayList<>();
@@ -279,10 +278,7 @@ final class ServerEngine {
 
     @SuppressWarnings("unchecked")
     String start(Map<String, Object> request) {
-        String key = (String) request.get("idempotencyKey");
-        if (key != null && idempotent.containsKey(key)) {
-            return idempotent.get(key);
-        }
+        // as Conductor's start: the idempotency key is not used to find an execution
         Integer version = request.get("version") instanceof Number v ? v.intValue() : null;
         Run run = startRun(
                 String.valueOf(request.get("name")),
@@ -292,9 +288,6 @@ final class ServerEngine {
                 request.get("taskToDomain") instanceof Map<?, ?> d ? (Map<String, String>) d : Map.of(),
                 null,
                 null);
-        if (key != null) {
-            idempotent.put(key, run.id);
-        }
         return run.id;
     }
 

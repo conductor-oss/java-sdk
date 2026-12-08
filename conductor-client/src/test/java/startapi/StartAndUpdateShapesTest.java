@@ -29,6 +29,7 @@ import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -154,8 +155,8 @@ class StartAndUpdateShapesTest {
             WorkflowHandle<String> keyed = conductor.newExecution(Transfer::run).idempotencyKey("t-1").correlationId("c-1")
                     .start("c", "d");
             assertEquals("c|d", keyed.result(wait));
-            // the same key returns the execution the first start created
-            assertEquals(keyed.workflowId(),
+            // Conductor's start ignores the key: the same key starts another execution
+            assertNotEquals(keyed.workflowId(),
                     conductor.newExecution(Transfer::run).idempotencyKey("t-1").start("c", "d").workflowId());
             assertEquals("kx2", conductor.newExecution(Three::run).priority(5).start("k", 2, false).result(wait));
             assertEquals("123:o/9",

@@ -880,7 +880,12 @@ public final class Conductor implements AutoCloseable {
             return self();
         }
 
-        /** A second start with the same key returns the execution the first one created. */
+        /**
+         * Sent with the start as its idempotency key ({@code RETURN_EXISTING}): a server that starts
+         * by key returns the execution a first start with the same key created. Conductor's start
+         * ignores the key today: each start creates an execution, and a start that fails is not
+         * repeated, since its answer may be what was lost.
+         */
         public S idempotencyKey(String idempotencyKey) {
             this.idempotencyKey = idempotencyKey;
             return self();
@@ -929,13 +934,10 @@ public final class Conductor implements AutoCloseable {
                 request.put("idempotencyKey", idempotencyKey);
                 request.put("idempotencyStrategy", "RETURN_EXISTING");
             }
-            // a start with an idempotency key can be repeated safely, so a server error or a lost
-            // connection is retried: the server returns the execution the first attempt created if
-            // it got that far. A start without a key is never retried, since a repeat could create
-            // a second execution.
-            String id = idempotencyKey == null
-                    ? Http.post(conductor.client, "/workflow", request, String.class)
-                    : Http.retrying(() -> Http.post(conductor.client, "/workflow", request, String.class));
+            // a start is never repeated, with a key or without: when its answer is lost the server
+            // may have created the execution, and Conductor's start ignores the key, so a repeat
+            // would create a second one
+            String id = Http.post(conductor.client, "/workflow", request, String.class);
             return new WorkflowHandle<>(conductor, id, method.getGenericReturnType());
         }
 

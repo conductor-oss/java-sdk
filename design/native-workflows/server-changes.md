@@ -145,10 +145,13 @@ Dropped: timers run in real time in development too. `Workers.timeScale` is gone
 
 ## Standing items from earlier passes
 
-### S1. Idempotency key on the public start (done)
+### S1. Idempotency key on the public start (reverted)
 
-`WorkflowExecutorOps.startWorkflow(StartWorkflowInput)` routes through `startWorkflowIdempotent`
-when `idempotencyKey` is set; `RETURN_EXISTING` or `FAIL`.
+Reverted on the server (conductor `7b659756a`, 2026-12-05): `startWorkflow` ignores the
+`idempotencyKey` again, as on `main`; a start by key needs a key-to-id table and is a separate
+change. The SDK still sends the key (`RETURN_EXISTING`) but no longer repeats a start whose answer
+was lost, keyed or not: against this server a repeat creates a second execution. The in-memory
+test server ignores the key as well.
 
 ### S2. Signals and early signals (done)
 
