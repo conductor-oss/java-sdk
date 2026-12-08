@@ -34,10 +34,10 @@ dependencies {
 compileJava.options.compilerArgs << '-parameters'
 compileTestJava.options.compilerArgs << '-parameters'
 
-// Server-free: the tests tagged "server" run in serverTest, below
+// Server-free: the tests tagged "server" run in serverTest and those tagged "cluster" in clusterTest, below
 test {
     useJUnitPlatform {
-        excludeTags 'server', 'fuzz'
+        excludeTags 'server', 'fuzz', 'cluster'
     }
 }
 
@@ -192,3 +192,42 @@ tasks.register('compiledFuzz', Test) {
     }
 }
 
+
+// Six native workflows on a Conductor cluster whose parts are killed while they run
+// (cluster.ClusterChaosTest): three servers behind a load balancer, sharing one Postgres, and three
+// worker processes. Without faults, with servers killed, with workers killed, and with both at once.
+//   ./gradlew :harness:clusterTest
+// Everything runs on this machine, on free ports: the server jar and its Java as for serverTest
+// (-PconductorServerJar, -PserverJava), and a Postgres of its own, made with initdb in the build
+// directory and removed afterwards. It needs the Postgres binaries: on the PATH or where package
+// managers put them, or -PpostgresBin=<the directory of initdb and postgres>.
+//   -PclusterSeed=<n>   the seed of the random faults (default 7)
+//   -PclusterDump       keep every execution's record, not only those that failed
+//   -PclusterSoak=<n>   also run the server kills n times over on one cluster
+// The logs of every server and worker, and what was killed when, are in build/cluster/<time>.
+tasks.register('clusterTest', Test) {
+    description = 'Runs native workflows on three servers and three workers while they are killed'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'cluster'
+    }
+    // it tests a server, which changes without this build knowing: never up to date
+    outputs.upToDateWhen { false }
+    doFirst {
+        systemProperty 'conductor.server.jar', serverJar.get().path
+        systemProperty 'conductor.server.java', serverJava.get()
+    }
+    systemProperty 'cluster.postgres.bin', providers.gradleProperty('postgresBin').getOrElse('')
+    systemProperty 'cluster.seed', providers.gradleProperty('clusterSeed').getOrElse('7')
+    systemProperty 'cluster.dump', providers.gradleProperty('clusterDump').isPresent()
+    if (providers.gradleProperty('clusterSoak').isPresent()) {
+        systemProperty 'cluster.soak', providers.gradleProperty('clusterSoak').get()
+    }
+    testLogging {
+        events 'passed', 'failed'
+        exceptionFormat 'full'
+        showStandardStreams = true
+    }
+}
