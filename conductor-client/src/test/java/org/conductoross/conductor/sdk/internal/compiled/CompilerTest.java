@@ -194,6 +194,23 @@ class CompilerTest {
         }
     }
 
+    /** A value that may throw, computed once and returned: the path checks it once. */
+    public static class Checks {
+        private final Tasks tasks;
+
+        public Checks(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_checks")
+        public Verdict run(@InputParam("name") String name) {
+            String reply = tasks.greet(name);
+            return new Verdict(reply.equals("Hello, Ana"), "said " + reply);
+        }
+    }
+
+    public record Verdict(boolean ok, String note) {}
+
     /** Everything this round does not compile, one of each. */
     public static class NotYet {
         private final Tasks tasks;
@@ -357,6 +374,19 @@ class CompilerTest {
         assertTrue(String.valueOf(names.get(3)).contains("${"), names.toString());
         // whether a set holds a value does not depend on its order
         assertEquals("true", names.get(4));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aValueCheckedWhereItIsComputedIsNotCheckedAgainAtTheReturn() {
+        // reply.equals(..) throws in Java when the reply is null: one SWITCH sends that to a glue task
+        List<String> checks = new ArrayList<>();
+        Entries.forEachEntry(tasks(compile(Checks.class)), e -> {
+            if ("SWITCH".equals(e.get("type")) && ((Map<String, Object>) e.get("decisionCases")).containsKey("fail")) {
+                checks.add(e.get("taskReferenceName") + ": " + e.get("expression"));
+            }
+        });
+        assertEquals(1, checks.size(), String.join("\n", checks));
     }
 
     @Test

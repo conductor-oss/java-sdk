@@ -1403,6 +1403,13 @@ final class Evaluator {
                 new ArrayList<>(), site));
     }
 
+    /** A check the path owed, made by a step already emitted on it. */
+    private static void discharge(State s, JsNode check) {
+        if (s != null) {
+            s.guards.remove(check);
+        }
+    }
+
     /** What runs where Java would throw: a glue task reproduces the exception, and the workflow fails with it. */
     private List<Map<String, Object>> failArm(Frame f, State s, int pc) {
         List<Map<String, Object>> arm = new ArrayList<>();
@@ -1992,6 +1999,9 @@ final class Evaluator {
             cases.put("fail", failArm(frame, frameState, framePc));
             out().add(graph.decision(graph.alloc("check_value"), JsNode.program("var v = " + js + "; return 'ok';"),
                     script.bindings, cases, new ArrayList<>(), site));
+            // the path owed this check since Java computed the value: it is made here, not again later
+            discharge(frameState, node);
+            discharge(current, node);
         }
         String ref = graph.alloc("compute");
         out().add(graph.inline(ref, JsNode.prelude(js) + "\n(" + js + ");", script.bindings, site));
