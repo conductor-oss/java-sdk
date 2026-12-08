@@ -610,6 +610,8 @@ public final class Replayer {
         String forkRef;
         /** The Java loops the group was started in: it may be emitted after they end. */
         List<String> loops = List.of();
+        /** The pass of each of those loops the group was started in. */
+        List<Integer> passes = List.of();
 
         Group(int index, String forkName) {
             this.index = index;
@@ -655,8 +657,15 @@ public final class Replayer {
         }
     }
 
-    /** A frame of workflow code: its method and the line it calls from. */
-    private record Site(Class<?> type, String method, String descriptor, int line) {
+    /**
+     * A frame of workflow code: its method, the line it calls from and the instruction ({@code bci},
+     * -1 when unknown), which tells two calls on one line apart.
+     */
+    private record Site(Class<?> type, String method, String descriptor, int line, int bci) {
+        Site(Class<?> type, String method, String descriptor, int line) {
+            this(type, method, descriptor, line, -1);
+        }
+
         boolean sameMethod(Site other) {
             return type == other.type && method.equals(other.method) && descriptor.equals(other.descriptor);
         }
@@ -686,7 +695,8 @@ public final class Replayer {
             if (!Entries.isWorkflowCode(f.getClassName()) || f.getLineNumber() < 0) {
                 return;
             }
-            sites.add(0, new Site(f.getDeclaringClass(), f.getMethodName(), f.getDescriptor(), f.getLineNumber()));
+            sites.add(0, new Site(f.getDeclaringClass(), f.getMethodName(), f.getDescriptor(), f.getLineNumber(),
+                    f.getByteCodeIndex()));
         });
         return sites;
     }
@@ -725,6 +735,11 @@ public final class Replayer {
         final List<Inside> inside = new ArrayList<>();
         /** The workflow frames of the lane's last call, outermost first. */
         List<Site> lastSites = List.of();
+        /** Steps the lane has made (calls, waits, loops): each goes through {@link #follow(List)}. */
+        int steps;
+        /** The task failure last handed to the code, and the lane's steps when it was. */
+        TaskFailure handed;
+        int stepsWhenHanded = -1;
         Group pendingGroup;
         /** Paused on a loop the server runs: its result is read from the loop's tasks. */
         boolean readsTasks;
@@ -749,6 +764,11 @@ public final class Replayer {
 
         /** The Java loops around the code that started this lane, which its stack cannot show. */
         List<String> startedInLoops = List.of();
+        /** The pass of each of those loops the lane was started in. */
+        List<Integer> startedInPasses = List.of();
+        /** The loops the lane's last step was in, outermost first, and the pass of each it was in. */
+        List<String> passLoops = List.of();
+        List<Integer> passNums = List.of();
 
         private List<String> loopsHere() {
             List<String> all = new ArrayList<>(startedInLoops);
@@ -756,21 +776,94 @@ public final class Replayer {
             return all;
         }
 
-        /** An entry emitted later, from elsewhere, stays in the loops it was started in. */
+        /** An entry emitted later, from elsewhere, stays in the loops (and passes) it was started in. */
         @SuppressWarnings("unchecked")
-        private void keepLoops(Map<String, Object> entry, List<String> loops) {
+        private void keepLoops(Map<String, Object> entry, List<String> loops, List<Integer> passes) {
             if (!((Map<String, Object>) entry.computeIfAbsent("metadata", k -> new LinkedHashMap<>()))
                     .containsKey("loops")) {
-                tagLoops(entry, loops);
+                tagLoops(entry, loops, passes);
             }
         }
 
-        /** Marks an entry as inside these Java loops, for the execution diagram. */
-        @SuppressWarnings("unchecked")
+        /** Marks an entry as inside these Java loops, in the passes the lane is in now. */
         private void tagLoops(Map<String, Object> entry, List<String> loops) {
+            tagLoops(entry, loops, passesFor(loops));
+        }
+
+        /**
+         * Marks an entry as inside these Java loops, for the execution diagram: {@code loops} names
+         * them, outermost first, and {@code passes} says which pass of each it ran in (from 1).
+         */
+        @SuppressWarnings("unchecked")
+        private void tagLoops(Map<String, Object> entry, List<String> loops, List<Integer> passes) {
             Map<String, Object> metadata =
                     (Map<String, Object>) entry.computeIfAbsent("metadata", k -> new LinkedHashMap<>());
             metadata.put("loops", loops);
+            if (passes.size() == loops.size()) {
+                metadata.put("passes", passes);
+            }
+        }
+
+        /** The pass of each of these loops the lane is in: as its last step, and 1 for a loop it was not in. */
+        private List<Integer> passesFor(List<String> loops) {
+            List<Integer> passes = new ArrayList<>();
+            boolean same = true;
+            for (int i = 0; i < loops.size(); i++) {
+                same = same && i < passLoops.size() && passLoops.get(i).equals(loops.get(i));
+                passes.add(same ? passNums.get(i) : 1);
+            }
+            return List.copyOf(passes);
+        }
+
+        /**
+         * The loops a step from these frames is in and the pass of each, given the frames it shares
+         * with the last step ({@code same}, as {@link #follow(List)} finds them). A frame both share
+         * whose call is the same keeps its passes. In the deepest frame both share, the code went
+         * round the innermost loop around both calls when it is back at the call it made last, or
+         * before it: that loop's pass is one more, and loops inside it start again. Frames the code
+         * called anew start every loop at 1; a {@code doWhile} counts its own passes.
+         */
+        private void countPasses(List<Site> sites, int same) {
+            List<String> loops = new ArrayList<>(startedInLoops);
+            List<Integer> passes = new ArrayList<>(startedInPasses);
+            while (passes.size() < loops.size()) {
+                passes.add(1);
+            }
+            int shared = lastSites.isEmpty() ? -1 : same - 1;
+            for (int d = 0; d < sites.size(); d++) {
+                Site s = sites.get(d);
+                List<String> here = CodeLoops.around(s.type(), s.method(), s.descriptor(), s.line());
+                int common = 0;
+                boolean round = false;
+                if (d < shared) {
+                    common = here.size();
+                } else if (d == shared) {
+                    Site old = lastSites.get(d);
+                    List<String> before = CodeLoops.around(old.type(), old.method(), old.descriptor(), old.line());
+                    while (common < before.size() && common < here.size() && before.get(common).equals(here.get(common))) {
+                        common++;
+                    }
+                    round = s.bci() >= 0 && old.bci() >= 0 ? s.bci() <= old.bci() : s.line() <= old.line();
+                }
+                for (int i = 0; i < here.size(); i++) {
+                    int at = loops.size();
+                    String loop = here.get(i);
+                    int pass = 1;
+                    if (i < common && at < passLoops.size() && passLoops.get(at).equals(loop)) {
+                        pass = passNums.get(at) + (round && i == common - 1 ? 1 : 0);
+                    }
+                    loops.add(loop);
+                    passes.add(pass);
+                }
+            }
+            for (int i = 0; i < loops.size(); i++) {
+                Integer named = CodeLoops.namedPass(loops.get(i));
+                if (named != null) {
+                    passes.set(i, named);
+                }
+            }
+            passLoops = List.copyOf(loops);
+            passNums = List.copyOf(passes);
         }
 
         /** Adds an entry to the fragment, anchored after a switch the lane has just left. */
@@ -816,11 +909,15 @@ public final class Replayer {
                     error = t;
                 }
             }
-            if (error != null && main && fatal == null
-                    && !(error instanceof TaskFailure) && !(error instanceof NonDeterminismException)) {
+            // a task failure the code let go as it was handed shows on its own task; one the code
+            // caught, went on from (compensating, say) and threw again is marked where it ended
+            boolean asHanded = error instanceof TaskFailure && error == handed && steps == stepsWhenHanded;
+            if (error != null && main && fatal == null && !asHanded && !(error instanceof NonDeterminismException)) {
                 // the ifs and switches the code threw inside, as at a call; the mark's reference
-                // is claimed on every run, so a replay of the failed execution finds its entries
-                List<Site> at = sitesOf(error);
+                // is claimed on every run, so a replay of the failed execution finds its entries.
+                // A task failure's stack is where its task was called, not where it was thrown
+                // again: it is marked after the lane's last step, in no if of its own
+                List<Site> at = error instanceof TaskFailure ? List.of() : sitesOf(error);
                 try {
                     if (!at.isEmpty()) {
                         follow(at);
@@ -857,10 +954,10 @@ public final class Replayer {
             for (Site frame : at) {
                 loops.addAll(CodeLoops.around(frame.type(), frame.method(), frame.descriptor(), frame.line()));
             }
-            if (!loops.isEmpty()) {
-                metadata.put("loops", loops);
-            }
             entry.put("metadata", metadata);
+            if (!loops.isEmpty()) {
+                tagLoops(entry, loops);
+            }
             emit(entry);
             // what the code would have called next, had it not thrown: previews, never scheduled.
             // The rest of each arm it threw inside goes in that arm's case, what follows after it.
@@ -977,7 +1074,11 @@ public final class Replayer {
             // continues here, in the continuation that follows the task, with the result the task
             // has by then.
             pause(this);
-            return resultOf(cmd, ref);
+            try {
+                return resultOf(cmd, ref);
+            } catch (TaskFailure f) {
+                throw hand(f);
+            }
         }
 
         /** The result of the task a lane paused on, read when the lane continues. */
@@ -1067,6 +1168,7 @@ public final class Replayer {
             if (pendingGroup == null) {
                 pendingGroup = new Group(++groupCounter, null);
                 pendingGroup.loops = loopsHere();
+                pendingGroup.passes = passesFor(pendingGroup.loops);
             }
             return (Future<T>) spawn(pendingGroup, asyncBody).future;
         }
@@ -1074,6 +1176,7 @@ public final class Replayer {
         private Lane spawn(Group g, Supplier<?> laneBody) {
             Lane child = new Lane("fork_" + g.index + "." + g.members.size(), false, laneBody);
             child.startedInLoops = loopsHere();
+            child.startedInPasses = passesFor(child.startedInLoops);
             g.members.add(child);
             child.group = g;
             if (!groups.contains(g)) {
@@ -1186,7 +1289,7 @@ public final class Replayer {
             if (mode == Mode.ACTIVE) {
                 Map<String, Object> join = joinEntry(joinRef);
                 ((Map<String, Object>) join.get("metadata")).put("detached", true);
-                tagLoops(join, g.loops);
+                tagLoops(join, g.loops, g.passes);
                 emit(join);
             }
         }
@@ -1207,7 +1310,7 @@ public final class Replayer {
         /** A lane that finished without pausing: its entries go inline, where the code forked it. */
         private void inline(Lane l, Group g) {
             for (Map<String, Object> e : l.root) {
-                keepLoops(e, g.loops);
+                keepLoops(e, g.loops, g.passes);
                 emit(e);
             }
         }
@@ -1227,7 +1330,7 @@ public final class Replayer {
             fork.put("type", "FORK_JOIN");
             fork.put("forkTasks", branches);
             fork.put("metadata", Entries.metadata(id));
-            tagLoops(fork, g.loops);
+            tagLoops(fork, g.loops, g.passes);
             emit(fork);
         }
 
@@ -1248,6 +1351,7 @@ public final class Replayer {
             follow();
             Group g = new Group(++groupCounter, name);
             g.loops = loopsHere();
+            g.passes = passesFor(g.loops);
             pendingGroup = g;
             for (I item : items) {
                 spawn(g, () -> fn.apply(item));
@@ -1440,7 +1544,15 @@ public final class Replayer {
             follow(sites());
         }
 
+        /** A task failure handed to the code here: its end tells whether the code went on after it. */
+        TaskFailure hand(TaskFailure f) {
+            handed = f;
+            stepsWhenHanded = steps;
+            return f;
+        }
+
         private void follow(List<Site> sites) {
+            steps++;
             int same = 0;
             while (same < sites.size() && same < lastSites.size() && sites.get(same).sameMethod(lastSites.get(same))) {
                 same++;
@@ -1509,6 +1621,11 @@ public final class Replayer {
                     went.drawIn(in, List.of());
                 }
                 leave(inside.remove(inside.size() - 1));
+            }
+            try {
+                countPasses(sites, same); // what is drawn from here on is in the passes of this step
+            } catch (RuntimeException e) {
+                // passes only draw the diagram: a step never fails over one
             }
             List<Inside> entering = new ArrayList<>();
             for (Inside in : path.subList(keep, path.size())) {
@@ -1856,9 +1973,13 @@ public final class Replayer {
             }
             Execution.TaskView last = exec.latestByBase(checkRef);
             if (last == null) {
-                throw new TaskFailure(loopRef, loop.status, loop.reason);
+                throw hand(new TaskFailure(loopRef, loop.status, loop.reason));
             }
-            return decode(check, checkRef, last);
+            try {
+                return decode(check, checkRef, last);
+            } catch (TaskFailure f) {
+                throw hand(f);
+            }
         }
 
         /**
@@ -1915,9 +2036,13 @@ public final class Replayer {
             for (int i = 1; i <= items.size(); i++) {
                 Execution.TaskView t = exec.latest(taskRef + "__" + i);
                 if (t == null) {
-                    throw new TaskFailure(loopRef, loop.status, "item " + i + " did not run: " + loop.reason);
+                    throw hand(new TaskFailure(loopRef, loop.status, "item " + i + " did not run: " + loop.reason));
                 }
-                results.add(decode(task, taskRef, t));
+                try {
+                    results.add(decode(task, taskRef, t));
+                } catch (TaskFailure f) {
+                    throw hand(f);
+                }
             }
             return results;
         }
@@ -2001,6 +2126,9 @@ public final class Replayer {
             waiting.follow();
             waiting.joinGroup(List.of(this));
             if (lane.error != null) {
+                if (lane.error instanceof TaskFailure f) {
+                    waiting.hand(f);
+                }
                 throw new ExecutionException(lane.error);
             }
             return (T) lane.result;
@@ -2014,6 +2142,9 @@ public final class Replayer {
 
         /** Throws what the lane threw, as {@code Conductor.join} does. */
         void raise() {
+            if (lane.error instanceof TaskFailure f && Engine.current() instanceof Lane waiting) {
+                waiting.hand(f);
+            }
             if (lane.error instanceof RuntimeException re) {
                 throw re;
             }

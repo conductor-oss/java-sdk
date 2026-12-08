@@ -59,18 +59,35 @@ public final class CodeLoops {
      * condition (class, method name and descriptor), innermost last.
      */
     private static final ThreadLocal<Map<String, Deque<String>>> NAMED = ThreadLocal.withInitial(HashMap::new);
+    /** The pass each running {@code doWhile} is in, by name, from 1. */
+    private static final ThreadLocal<Map<String, Integer>> PASSES = ThreadLocal.withInitial(HashMap::new);
 
     private CodeLoops() {}
 
     /** A {@code doWhile} that is running; {@link #leave()} when it ends. */
     public static final class Named {
         private final List<String> keys;
+        private final String name;
+        /** The pass of an outer loop of the same name, restored when this one leaves. */
+        private final Integer outer;
 
-        private Named(List<String> keys) {
+        private Named(List<String> keys, String name) {
             this.keys = keys;
+            this.name = name;
+            this.outer = PASSES.get().put(name, 1);
+        }
+
+        /** The body runs again: the calls it makes are in the next pass. */
+        public void nextPass() {
+            PASSES.get().merge(name, 1, Integer::sum);
         }
 
         public void leave() {
+            if (outer == null) {
+                PASSES.get().remove(name);
+            } else {
+                PASSES.get().put(name, outer);
+            }
             Map<String, Deque<String>> named = NAMED.get();
             for (String key : keys) {
                 Deque<String> names = named.get(key);
@@ -97,7 +114,12 @@ public final class CodeLoops {
                 // loops only draw the diagram; never fail a workflow over one
             }
         }
-        return new Named(keys);
+        return new Named(keys, name);
+    }
+
+    /** The pass a running {@code doWhile} of this name is in, or null when none is running. */
+    public static Integer namedPass(String name) {
+        return PASSES.get().get(name);
     }
 
     /** The named loop a method runs in, if it is the body or condition of a running {@code doWhile}. */
