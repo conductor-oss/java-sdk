@@ -563,11 +563,17 @@ class TaskRunner {
                     e,
                     updateStopwatch.elapsed(TimeUnit.MILLISECONDS)));
             worker.onErrorUpdate(task);
-            LOGGER.error(
-                    String.format(
-                            "Failed to update result: %s for task: %s in worker: %s",
-                            result.toString(), task.getTaskDefName(), worker.getIdentity()),
-                    e);
+            if (e instanceof Refused) {
+                // expected when a task moved to another worker meanwhile, after a pause or a cut
+                LOGGER.warn("The server refused the result of task {} ({}) from worker {}: {}", task.getTaskId(),
+                        task.getTaskDefName(), worker.getIdentity(), e.getCause().getMessage());
+            } else {
+                LOGGER.error(
+                        String.format(
+                                "Failed to update result: %s for task: %s in worker: %s",
+                                result.toString(), task.getTaskDefName(), worker.getIdentity()),
+                        e);
+            }
         }
         return next;
     }
@@ -599,12 +605,36 @@ class TaskRunner {
             try {
                 return operation.apply(input);
             } catch (Exception e) {
+                if (refused(e)) {
+                    // the server answered no (a 409 when the task is no longer this worker's, a 404
+                    // when it is gone): asking again gets the same answer, and held this thread
+                    throw new Refused(opName, e);
+                }
                 LOGGER.error("Error executing {}", opName, e);
                 index++;
                 Uninterruptibles.sleepUninterruptibly(500L * (count + 1), TimeUnit.MILLISECONDS);
             }
         }
         throw new RuntimeException("Exhausted retries performing " + opName);
+    }
+
+    /**
+     * The server refused the request (4xx): repeating it will not help. Not a timeout (408), a
+     * request too early (425) or too many requests (429): those are worth another try.
+     */
+    private static boolean refused(Exception e) {
+        if (!(e instanceof io.orkes.conductor.client.http.ApiException api)) {
+            return false;
+        }
+        int status = api.getStatusCode();
+        return status >= 400 && status < 500 && status != 408 && status != 425 && status != 429;
+    }
+
+    /** A request the server refused, which is not retried. */
+    private static final class Refused extends RuntimeException {
+        Refused(String opName, Exception cause) {
+            super("The server refused " + opName + ": " + cause.getMessage(), cause);
+        }
     }
 
     private Task handleException(Throwable t, TaskResult result, Worker worker, Task task) {
