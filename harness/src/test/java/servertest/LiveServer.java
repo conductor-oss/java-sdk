@@ -200,10 +200,14 @@ public final class LiveServer {
         }
         try {
             Files.createDirectories(LOG.toAbsolutePath().getParent());
-            if (CLEARED.compareAndSet(false, true)) {
-                Files.deleteIfExists(LOG);
-                Files.deleteIfExists(STUB_LOG);
-                deleteTree(STATE);
+            // the servers start at once: each waits for the first to clear the last run's state, or
+            // the clearing deletes the directory another has just made for its database
+            synchronized (CLEARED) {
+                if (CLEARED.compareAndSet(false, true)) {
+                    Files.deleteIfExists(LOG);
+                    Files.deleteIfExists(STUB_LOG);
+                    deleteTree(STATE);
+                }
             }
             // each server's database, kept after the run to look at what an execution did; the next
             // run clears them
@@ -235,8 +239,10 @@ public final class LiveServer {
                 command.add("--conductor.vectordb.instances[0].postgres.password="
                         + System.getProperty("conductor.server.vectordb.password", "postgres"));
             }
-            Process server = new ProcessBuilder(command).redirectErrorStream(true)
-                    .redirectOutput(ProcessBuilder.Redirect.appendTo(LOG.toFile())).start();
+            ProcessBuilder serverProcess = new ProcessBuilder(command).redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(LOG.toFile()));
+            withoutProviderKeys(serverProcess.environment());
+            Process server = serverProcess.start();
             stopAtExit(server, null);
             String api = "http://localhost:" + port;
             awaitHealthy(api, server);
@@ -244,6 +250,17 @@ public final class LiveServer {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * The server reads model providers' keys from its environment (OPENAI_API_KEY and the like): one
+     * set where the tests run would make the suite call the real provider, which the stub stands in
+     * for. The server gets none of them.
+     */
+    private static void withoutProviderKeys(java.util.Map<String, String> environment) {
+        environment.keySet().removeIf(name -> name.endsWith("_API_KEY") || name.endsWith("_ORG_ID")
+                || name.startsWith("AZURE_OPENAI_") || name.startsWith("AWS_") || name.startsWith("GOOGLE_")
+                || name.startsWith("VERTEX_"));
     }
 
     private static int freePort() throws IOException {

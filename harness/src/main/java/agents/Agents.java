@@ -83,15 +83,16 @@ public class Agents {
         List<String> out = new ArrayList<>();
 
         // two long-running agents, started first: the workflow goes on while they work, and the
-        // server waits for them without a worker, one by polling, the other by a callback
+        // server waits for them without a worker, one by polling, the other by a callback. They work
+        // long enough for the rest of the workflow to end first even on a loaded machine
         Future<AgentResult> research = async(() -> agent("research").remote(card)
                 .pollInterval(Duration.ofSeconds(2)).maxDuration(Duration.ofHours(4))
-                .ask("[slow 8] Find tickets like " + ticket.id()));
+                .ask("[slow 20] Find tickets like " + ticket.id()));
         // (a callback needs the agent's endpoint, not its card: the server reads the agent's task
         // from the URL given here when the callback comes)
         Future<AgentResult> audit = async(() -> agent("audit").remote(ticket.agentUrl() + "/a2a")
                 .pushNotifications(Duration.ofMinutes(5)).maxDuration(Duration.ofHours(8))
-                .ask("[slow 10] Audit the account behind " + ticket.id()));
+                .ask("[slow 22] Audit the account behind " + ticket.id()));
 
         // a conversation: one message, one reply; asking again is its next turn
         AgentCall support = agent("support").remote(card);
