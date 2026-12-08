@@ -416,6 +416,77 @@ public final class Fixtures {
         }
     }
 
+    // ------------------------------------------------------------------ booleans set in branches
+
+    public record Paged(String text, boolean paged, boolean long_) {}
+
+    /**
+     * A boolean that two arms set to constants: the JVM keeps it as 1 or 0, and the arms meet in a
+     * workflow variable, which is read where Java passes it as a boolean: an output true or false,
+     * as the native run gives, not 1 or 0.
+     */
+    public static class Flags {
+        private final Tasks tasks;
+
+        public Flags(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_flags_native")
+        public Paged nativeRun(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            boolean paged = false;
+            if (n > 3) {
+                tasks.echo("page " + text);
+                paged = true;
+            }
+            return new Paged(text, paged, n > 5);
+        }
+
+        @Workflow(name = "cf_flags", compiled = true)
+        public Paged compiledRun(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            boolean paged = false;
+            if (n > 3) {
+                tasks.echo("page " + text);
+                paged = true;
+            }
+            return new Paged(text, paged, n > 5);
+        }
+
+        @Workflow(name = "cf_flag_native")
+        public boolean nativeIs(@InputParam("text") String text) {
+            boolean big = false;
+            if (tasks.count(text) > 3) {
+                tasks.echo("big " + text);
+                big = true;
+            }
+            return big;
+        }
+
+        @Workflow(name = "cf_flag", compiled = true)
+        public boolean compiledIs(@InputParam("text") String text) {
+            boolean big = false;
+            if (tasks.count(text) > 3) {
+                tasks.echo("big " + text);
+                big = true;
+            }
+            return big;
+        }
+
+        @Workflow(name = "cf_flag_const_native")
+        public boolean nativeTrue(@InputParam("text") String text) {
+            tasks.echo(text);
+            return true;
+        }
+
+        @Workflow(name = "cf_flag_const", compiled = true)
+        public boolean compiledTrue(@InputParam("text") String text) {
+            tasks.echo(text);
+            return true;
+        }
+    }
+
     /** A negative index: Java throws, where the server's JSONPath reads [-1] as the last element. */
     public static class Indexes {
         private final Tasks tasks;

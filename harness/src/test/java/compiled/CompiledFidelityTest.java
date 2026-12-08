@@ -58,7 +58,7 @@ class CompiledFidelityTest {
         conductor = hosted.conductor();
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
-            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class};
+            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -83,6 +83,12 @@ class CompiledFidelityTest {
         }
     }
 
+    /** The output of an ended run as the server holds it. */
+    private static Object rawOutput(WorkflowHandle<?> run) {
+        return new com.netflix.conductor.client.http.WorkflowClient(hosted.client())
+                .getWorkflow(run.workflowId(), false).getOutput();
+    }
+
     /** Runs started in pairs, native and compiled, all before any is awaited; then compared. */
     private static final class Pairs {
         final List<WorkflowHandle<?>[]> runs = new ArrayList<>();
@@ -99,8 +105,28 @@ class CompiledFidelityTest {
                 report.add("native:   " + n + "\ncompiled: " + c);
                 System.out.println("native:   " + n + "\ncompiled: " + c);
                 assertEquals(n, c, String.join("\n\n", report));
+                if (n.startsWith("result ")) {
+                    // and the output as the server holds it, which other clients read: Java reads a
+                    // number 1 as true, another client does not
+                    Object no = rawOutput(pair[0]);
+                    Object co = rawOutput(pair[1]);
+                    report.add("native output:   " + no + "\ncompiled output: " + co);
+                    assertEquals(no, co, String.join("\n\n", report));
+                }
             }
         }
+    }
+
+    @Test
+    void booleansSetInBranches() {
+        Pairs report = new Pairs();
+        for (String text : new String[] {"ab", "abcd", "abcdefg"}) {
+            report.same(() -> conductor.start(Fixtures.Flags::nativeRun, text), () -> conductor.start(Fixtures.Flags::compiledRun, text));
+            report.same(() -> conductor.start(Fixtures.Flags::nativeIs, text), () -> conductor.start(Fixtures.Flags::compiledIs, text));
+            report.same(() -> conductor.start(Fixtures.Flags::nativeTrue, text),
+                    () -> conductor.start(Fixtures.Flags::compiledTrue, text));
+        }
+        report.check();
     }
 
     @Test

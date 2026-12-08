@@ -491,6 +491,9 @@ final class Evaluator {
         if (v == null || raw == void.class || raw == Void.class) {
             return new LinkedHashMap<String, Object>();
         }
+        if (raw == boolean.class) { // the JVM returns a boolean as an int
+            v = v instanceof Concrete c && c.value() instanceof Integer i ? new Concrete(i != 0) : asJava(v, Type.BOOLEAN_TYPE);
+        }
         if (v instanceof Concrete c) {
             return Entries.escape(Json.encodeOutput(c.value()));
         }
@@ -3457,11 +3460,20 @@ final class Evaluator {
 
     /**
      * A value passed where Java's type is boolean: javac computes a condition's value as 1 or 0,
-     * which as JSON would be a number where Java passes true or false.
+     * and a boolean local that arms set to true and false meets in a workflow variable holding 1
+     * or 0; as JSON either would be a number where Java passes true or false.
      */
     private Value asJava(Value v, Type t) {
-        if (t.getSort() == Type.BOOLEAN && v instanceof Sym s && s.expr() instanceof Expr.Js js && !isBoolean(js.node())) {
-            return new Sym(new Expr.Js(new JsNode.Call("z", List.of(js.node()))), boolean.class, false);
+        if (t.getSort() != Type.BOOLEAN || !(v instanceof Sym s)) {
+            return v;
+        }
+        if (s.expr() instanceof Expr.Js js) {
+            return isBoolean(js.node()) ? v : new Sym(new Expr.Js(new JsNode.Call("z", List.of(js.node()))), boolean.class, false);
+        }
+        Class<?> raw = rawOf(s.type());
+        if (raw == int.class || raw == Integer.class) {
+            // Java passes nothing but 1 or 0 where it types a boolean: the JVM's int for it
+            return new Sym(new Expr.Js(new JsNode.Call("z", List.of(new JsNode.Bind(s.expr())))), boolean.class, false);
         }
         return v;
     }

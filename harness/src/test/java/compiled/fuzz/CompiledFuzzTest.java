@@ -182,6 +182,16 @@ class CompiledFuzzTest {
                     String co = outcome(c);
                     List<String> nc = calls(hosted, n.workflowId());
                     List<String> cc = calls(hosted, c.workflowId());
+                    if (no.startsWith("result ") && no.equals(co)) {
+                        // and the output as the server holds it, which other clients read: Java
+                        // reads a number 1 as true, another client does not
+                        Object nr = rawOutput(hosted, n.workflowId());
+                        Object cr = rawOutput(hosted, c.workflowId());
+                        if (!java.util.Objects.equals(nr, cr)) {
+                            no += "; output " + nr;
+                            co += "; output " + cr;
+                        }
+                    }
                     compared++;
                     if (!no.equals(co) || !nc.equals(cc)) {
                         differences.add("P" + run[0] + " with " + run[1] + "\n  native   " + no + "\n  compiled " + co
@@ -233,6 +243,12 @@ class CompiledFuzzTest {
     private static String startRaw(LiveServer.Hosted hosted, String name, Map<String, Object> input) {
         return hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
                 .path("/workflow/" + name).body(input).build(), new TypeReference<String>() {}).getData();
+    }
+
+    private static Object rawOutput(LiveServer.Hosted hosted, String workflowId) {
+        return hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
+                .path("/workflow/" + workflowId).addQueryParam("includeTasks", "false").build(),
+                new TypeReference<Map<String, Object>>() {}).getData().get("output");
     }
 
     private static String outcome(WorkflowHandle<?> run) {
