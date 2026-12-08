@@ -487,6 +487,85 @@ public final class Fixtures {
         }
     }
 
+    // ------------------------------------------------------------------ chars set in branches
+
+    public record Graded(String text, char grade, char mark) {}
+
+    /** A char is an int to the JVM too: the output is the character, as the native run gives. */
+    public static class Chars {
+        private final Tasks tasks;
+
+        public Chars(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_chars_native")
+        public Graded nativeRun(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            char grade = 'B';
+            if (n > 3) {
+                tasks.echo("top " + text);
+                grade = 'A';
+            }
+            return new Graded(text, grade, 'x');
+        }
+
+        @Workflow(name = "cf_chars", compiled = true)
+        public Graded compiledRun(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            char grade = 'B';
+            if (n > 3) {
+                tasks.echo("top " + text);
+                grade = 'A';
+            }
+            return new Graded(text, grade, 'x');
+        }
+
+        @Workflow(name = "cf_chartext_native")
+        public String nativeText(@InputParam("text") String text) {
+            char grade = 'B';
+            boolean big = false;
+            if (tasks.count(text) > 3) {
+                tasks.echo("top " + text);
+                grade = 'A';
+                big = true;
+            }
+            return tasks.echo("grade " + grade + ", big " + big);
+        }
+
+        @Workflow(name = "cf_chartext", compiled = true)
+        public String compiledText(@InputParam("text") String text) {
+            char grade = 'B';
+            boolean big = false;
+            if (tasks.count(text) > 3) {
+                tasks.echo("top " + text);
+                grade = 'A';
+                big = true;
+            }
+            return tasks.echo("grade " + grade + ", big " + big);
+        }
+
+        @Workflow(name = "cf_char_native")
+        public char nativeGrade(@InputParam("text") String text) {
+            char grade = 'B';
+            if (tasks.count(text) > 3) {
+                tasks.echo("top " + text);
+                grade = 'A';
+            }
+            return grade;
+        }
+
+        @Workflow(name = "cf_char", compiled = true)
+        public char compiledGrade(@InputParam("text") String text) {
+            char grade = 'B';
+            if (tasks.count(text) > 3) {
+                tasks.echo("top " + text);
+                grade = 'A';
+            }
+            return grade;
+        }
+    }
+
     /** A negative index: Java throws, where the server's JSONPath reads [-1] as the last element. */
     public static class Indexes {
         private final Tasks tasks;

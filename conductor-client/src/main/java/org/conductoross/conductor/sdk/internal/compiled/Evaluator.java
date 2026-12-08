@@ -493,6 +493,8 @@ final class Evaluator {
         }
         if (raw == boolean.class) { // the JVM returns a boolean as an int
             v = v instanceof Concrete c && c.value() instanceof Integer i ? new Concrete(i != 0) : asJava(v, Type.BOOLEAN_TYPE);
+        } else if (raw == char.class) { // and a char as its code
+            v = charOut(v);
         }
         if (v instanceof Concrete c) {
             return Entries.escape(Json.encodeOutput(c.value()));
@@ -3077,6 +3079,9 @@ final class Evaluator {
 
     /** A value as part of a server object or list. */
     private Expr exprOf(Value v, java.lang.reflect.Type type, String site) {
+        if (type == char.class || type == Character.class) {
+            v = charOut(v);
+        }
         return switch (v) {
             case Concrete c -> new Expr.Lit(Json.plain(c.value() instanceof Integer i && type == boolean.class ? i != 0 : c.value()));
             case Sym s -> s.expr();
@@ -3470,10 +3475,32 @@ final class Evaluator {
         if (s.expr() instanceof Expr.Js js) {
             return isBoolean(js.node()) ? v : new Sym(new Expr.Js(new JsNode.Call("z", List.of(js.node()))), boolean.class, false);
         }
-        Class<?> raw = rawOf(s.type());
-        if (raw == int.class || raw == Integer.class) {
+        if (intLike(s)) {
             // Java passes nothing but 1 or 0 where it types a boolean: the JVM's int for it
             return new Sym(new Expr.Js(new JsNode.Call("z", List.of(new JsNode.Bind(s.expr())))), boolean.class, false);
+        }
+        return v;
+    }
+
+    /** A value the server holds as the JVM's int: arms that set a boolean or char to constants meet in one. */
+    private static boolean intLike(Sym s) {
+        Class<?> raw = rawOf(s.type());
+        return !(s.expr() instanceof Expr.Js) && (raw == int.class || raw == Integer.class);
+    }
+
+    /**
+     * A char as the server holds it, the character, where the JVM and the compiled JavaScript keep
+     * its code. A char read from outside (a task's output) is the character already.
+     */
+    private Value charOut(Value v) {
+        if (v instanceof Concrete c && c.value() instanceof Integer i) {
+            return new Concrete((char) i.intValue());
+        }
+        if (v instanceof Sym s && s.expr() instanceof Expr.Js js) {
+            return new Sym(new Expr.Js(new JsNode.Call("cstr", List.of(js.node()))), String.class, s.nullable());
+        }
+        if (v instanceof Sym s && intLike(s)) {
+            return new Sym(new Expr.Js(new JsNode.Call("cstr", List.of(new JsNode.Bind(s.expr())))), String.class, s.nullable());
         }
         return v;
     }

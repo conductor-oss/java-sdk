@@ -75,6 +75,30 @@ class CompilerTest {
 
     public record Shipment(String carrier, String label, String delivery) {}
 
+    public record Marked(boolean paged, char grade, char mark) {}
+
+    /** A boolean and a char that arms set to constants: the JVM keeps both as ints. */
+    public static class Merged {
+        private final Tasks tasks;
+
+        public Merged(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_merged")
+        public Marked merged(@InputParam("name") String name) {
+            boolean paged = false;
+            char grade = 'B';
+            if (name.length() > 3) {
+                tasks.greet(name);
+                paged = true;
+                grade = 'A';
+            }
+            tasks.shout("grade " + grade + ", paged " + paged);
+            return new Marked(paged, grade, 'x');
+        }
+    }
+
     public static class Hello {
         private final Tasks tasks;
 
@@ -252,6 +276,17 @@ class CompilerTest {
         List<String> out = new ArrayList<>();
         Entries.forEachEntry(tasks, e -> out.add(String.valueOf(e.get(key))));
         return out;
+    }
+
+    @Test
+    void aBooleanOrCharArmsSetToConstantsIsOutputAsJavaWritesIt() {
+        Compiler.Compiled c = compile(Merged.class);
+        String def = String.valueOf(c.definition);
+        // the arms meet in variables holding 1 or 0 and a char's code: read as a boolean and a
+        // character where Java passes them (the text is computed in each arm, from constants)
+        assertTrue(def.contains("J.z($.b0)") && def.contains("J.cstr($.b0)"), def);
+        Object output = c.definition.get("outputParameters");
+        assertEquals("x", ((Map<?, ?>) output).get("mark"), String.valueOf(output));
     }
 
     @Test

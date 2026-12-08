@@ -58,7 +58,7 @@ class CompiledFidelityTest {
         conductor = hosted.conductor();
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
-            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class};
+            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -125,6 +125,19 @@ class CompiledFidelityTest {
             report.same(() -> conductor.start(Fixtures.Flags::nativeIs, text), () -> conductor.start(Fixtures.Flags::compiledIs, text));
             report.same(() -> conductor.start(Fixtures.Flags::nativeTrue, text),
                     () -> conductor.start(Fixtures.Flags::compiledTrue, text));
+        }
+        report.check();
+    }
+
+    @Test
+    void charsSetInBranches() {
+        Pairs report = new Pairs();
+        for (String text : new String[] {"ab", "abcd"}) {
+            report.same(() -> conductor.start(Fixtures.Chars::nativeRun, text), () -> conductor.start(Fixtures.Chars::compiledRun, text));
+            report.same(() -> conductor.start(Fixtures.Chars::nativeGrade, text),
+                    () -> conductor.start(Fixtures.Chars::compiledGrade, text));
+            report.same(() -> conductor.start(Fixtures.Chars::nativeText, text),
+                    () -> conductor.start(Fixtures.Chars::compiledText, text));
         }
         report.check();
     }
