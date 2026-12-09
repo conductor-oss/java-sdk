@@ -53,6 +53,8 @@ import com.netflix.conductor.client.metrics.MetricsCollector;
 import com.netflix.conductor.client.metrics.PayloadKind;
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 
+import io.orkes.conductor.client.ApiClient;
+
 import lombok.SneakyThrows;
 import okhttp3.Call;
 import okhttp3.ConnectionPool;
@@ -72,6 +74,9 @@ import tools.jackson.databind.ObjectMapper;
 
 public class ConductorClient {
     private static final Logger LOGGER = LoggerFactory.getLogger(ConductorClient.class);
+    /** Idle connections kept for reuse unless {@link Builder#connectionPoolConfig} says otherwise. */
+    static final int DEFAULT_MAX_IDLE_CONNECTIONS = 256;
+
     protected OkHttpClient okHttpClient;
     protected final String basePath;
     protected final ObjectMapper objectMapper;
@@ -134,6 +139,13 @@ public class ConductorClient {
                     connectionPoolConfig.getMaxIdleConnections(),
                     connectionPoolConfig.getKeepAliveDuration(),
                     connectionPoolConfig.getTimeUnit()));
+        } else {
+            // OkHttp keeps 5 idle connections by default. A worker host polls with one thread per
+            // task type and per hosted workflow, so it holds far more than 5 connections; each one
+            // over 5 was closed whenever it went idle between polls and opened again on the next,
+            // tens of new connections a second that filled the host with TIME_WAIT sockets until
+            // it ran out of local ports.
+            okHttpBuilder.connectionPool(new ConnectionPool(DEFAULT_MAX_IDLE_CONNECTIONS, 5, TimeUnit.MINUTES));
         }
 
         if (!verifyingSsl) {
@@ -152,6 +164,15 @@ public class ConductorClient {
 
     public ConductorClient(String basePath) {
         this(new Builder<>().basePath(basePath));
+    }
+
+    /**
+     * A client configured from the environment: the server from {@code CONDUCTOR_SERVER_URL}
+     * (default {@code http://localhost:8080/api}), and key credentials from {@code
+     * CONDUCTOR_AUTH_KEY} and {@code CONDUCTOR_AUTH_SECRET} when both are set.
+     */
+    public static ConductorClient fromEnvironment() {
+        return new ApiClient();
     }
 
     public String getBasePath() {

@@ -1,0 +1,53 @@
+plugins {
+    id 'java'
+}
+
+// Examples to learn from. The SDK's own checks, benches and chaos runs are in the harness module.
+
+dependencies {
+    implementation project(':conductor-client')
+    implementation 'ch.qos.logback:logback-classic:1.5.32'
+
+    testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
+    testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${versions.junit}"
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation 'org.mockito:mockito-core:5.12.0'
+}
+
+// Task inputs are keyed by parameter name, read reflectively
+compileJava.options.compilerArgs << '-parameters'
+compileTestJava.options.compilerArgs << '-parameters'
+
+test {
+    useJUnitPlatform()
+}
+
+// logback.xml is for running the examples from here or from an IDE. It stays out of the jar, so a
+// module that depends on the examples (the harness) keeps its own logging configuration.
+jar {
+    exclude 'logback.xml'
+}
+
+// The examples, each a task named after its class (README.md):
+//   CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:helloWorld
+[
+    // examples: the SDK, a feature at a time
+    'HelloWorld', 'Conditionals', 'Loops', 'Parallel', 'SubWorkflows', 'Signals', 'Timers', 'ErrorHandling',
+    'HttpCalls', 'HumanInTheLoop', 'LlmCalls', 'McpTools', 'AgentCalls', 'AgentHarness', 'StrictDeterminism',
+    'SideEffects', 'OrderFulfilment', 'Checkout', 'TripBooking', 'Reuse', 'ExistingWorkers',
+    // examples.agentic: agents as workflows
+    'agentic.SupportAgent', 'agentic.Chat', 'agentic.Research', 'agentic.Reflection', 'agentic.Handbook',
+    'agentic.Guardrails', 'agentic.CodingAgent', 'agentic.SupportTicket', 'agentic.SupportDesk',
+    // examples.deterministic: workflows compiled into a definition the server runs on its own
+    'deterministic.LoanDecision', 'deterministic.TicketTriage', 'deterministic.InvoiceMatching',
+    'deterministic.CustomerOnboarding',
+].each { className ->
+    def simple = className.substring(className.lastIndexOf('.') + 1)
+    tasks.register(simple.substring(0, 1).toLowerCase() + simple.substring(1), JavaExec) {
+        group = 'examples'
+        description = "Runs examples.${className}"
+        classpath = sourceSets.main.runtimeClasspath
+        mainClass = "examples.${className}"
+        environment 'CONDUCTOR_DEV', 'true'
+    }
+}

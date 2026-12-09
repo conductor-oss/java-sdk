@@ -60,6 +60,9 @@ public class AnnotatedWorkerExecutor {
 
     private final WorkerConfiguration workerConfiguration;
 
+    /** The worker id of the workers added from now on; null for the machine's host name. */
+    private String workerIdentity;
+
     public AnnotatedWorkerExecutor(TaskClient taskClient) {
         this.taskClient = taskClient;
         this.workerConfiguration = new WorkerConfiguration();
@@ -204,7 +207,12 @@ public class AnnotatedWorkerExecutor {
         }
     }
 
-    private void addMethod(WorkerTask annotation, Method method, Object bean) {
+    /**
+     * Adds one {@code @WorkerTask} method, configured as {@link #addBean} configures each public
+     * one: thread count, polling interval, poll timeout, domain and poller count from the {@link
+     * WorkerConfiguration}, else from the annotation. A non-public method must be accessible.
+     */
+    public void addMethod(WorkerTask annotation, Method method, Object bean) {
         String name = annotation.value();
 
         int threadCount = workerConfiguration.getThreadCount(name);
@@ -235,6 +243,7 @@ public class AnnotatedWorkerExecutor {
 
         AnnotatedWorker executor = new AnnotatedWorker(name, method, bean);
         executor.setPollingInterval(workerToPollingInterval.get(name));
+        executor.setIdentity(workerIdentity);
 
         int pollerCount = workerConfiguration.getPollerCount(name);
         if (pollerCount == 0) {
@@ -320,5 +329,13 @@ public class AnnotatedWorkerExecutor {
 
     public void setMetricsCollector(MetricsCollector metricsCollector) {
         this.metricsCollector = metricsCollector;
+    }
+
+    /**
+     * The worker id that the workers added after this call poll under and report on their results,
+     * instead of the machine's host name. Call it before {@link #addBean} or {@link #addMethod}.
+     */
+    public void setWorkerIdentity(String workerIdentity) {
+        this.workerIdentity = workerIdentity;
     }
 }

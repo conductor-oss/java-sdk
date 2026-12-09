@@ -3,6 +3,10 @@ plugins {
     id 'application'
 }
 
+// Two harnesses. The worker harness (io.orkes.conductor.harness, the application below) runs
+// simulated workers against a cluster indefinitely. The native-workflow harness checks the SDK's
+// native workflows: correctness suites (in memory and against a server), the kitchensink, the
+// durability bench and its chaos runs, and the drawing checks. See README.md.
 application {
     mainClass = 'io.orkes.conductor.harness.HarnessMain'
 }
@@ -14,5 +18,221 @@ repositories {
 dependencies {
     implementation project(':conductor-client')
     implementation project(':conductor-client-metrics')
-    implementation "ch.qos.logback:logback-classic:1.5.6"
+    implementation "ch.qos.logback:logback-classic:1.5.32"
+    // example 18's trip booking, run by the chaos runner. The examples' jar has no logback.xml:
+    // the one in src/main/resources here is the only one
+    implementation project(':native-examples')
+
+    testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
+    testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${versions.junit}"
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation 'org.mockito:mockito-core:5.12.0'
+    testImplementation 'org.testcontainers:testcontainers:2.0.5'
+}
+
+// Native workflow task inputs are keyed by parameter name, read reflectively
+compileJava.options.compilerArgs << '-parameters'
+compileTestJava.options.compilerArgs << '-parameters'
+
+// Server-free: the tests tagged "server" run in serverTest and those tagged "cluster" in clusterTest, below
+test {
+    useJUnitPlatform {
+        excludeTags 'server', 'fuzz', 'cluster'
+    }
+    // Two carrier threads for virtual threads, as on a CI runner of two processors, whatever this
+    // machine has: a virtual thread that waits while it holds a monitor keeps its carrier, and with
+    // only two that shows here as a test that stands still, not on CI alone.
+    systemProperty 'jdk.virtualThreadScheduler.parallelism', '2'
+    systemProperty 'jdk.virtualThreadScheduler.maxPoolSize', '2'
+}
+
+// The kitchensink against a server (CONDUCTOR_SERVER_URL, default http://localhost:8080/api):
+//   ./gradlew :harness:kitchensink
+tasks.register('kitchensink', JavaExec) {
+    group = 'native workflows'
+    description = 'Runs the kitchensink workflow against a server and checks it'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'kitchensink.Main'
+    standardInput = System.in
+    environment 'CONDUCTOR_DEV', 'true'
+}
+
+// The correctness suites against a real Conductor server (conformance, branches, primitives, loops,
+// switches, operator, failures, retrythrow, hold, agents.Agents, the examples, compiled workflows),
+// each a test tagged "server":
+//   ./gradlew :harness:serverTest
+// They start servers on this machine (servertest.LiveServer): the server jar run with java -jar
+// (JDK 25), its state in SQLite, and native-examples/stubs/ai_stub.py as a Python process for the AI
+// and HTTP steps, each on a free port; one shared, and one each for conformance and the kitchensink. The jar is a server built from the conductor repository's
+// design/native-workflows branch: by default the one in the conductor checkout next to this repository
+// (../../conductor), or -PconductorServerJar=<path>; its Java is -PserverJava=<path to java>, else
+// $CONDUCTOR_SERVER_JAVA, else a JDK 25 in the usual places.
+//   -PconductorServerUrl=<url>   a running server instead (its AI stub at -PaiStubUrl, as the server reaches it)
+//   -PvectorDbUrl=jdbc:postgresql://...  a pgvector database as the server's "docs", for the RAG example
+//                                (-PvectorDbUser, -PvectorDbPassword); without one that test is skipped
+//   -PdockerServer               the server, the stub and pgvector in Docker instead (a built image), or
+//   -PconductorServerImage=<image>  an image as it is
+def serverImageTag = 'conductor-native-server:test'
+def givenImage = providers.gradleProperty('conductorServerImage')
+def givenUrl = providers.gradleProperty('conductorServerUrl')
+def serverJar = providers.gradleProperty('conductorServerJar').map { file(it) }.orElse(providers.provider {
+    def libs = file("${rootDir}/../../conductor/server/build/libs")
+    def jars = libs.exists() ? fileTree(libs) { include 'conductor-server-*-boot.jar' }.files : []
+    if (jars.size() != 1) {
+        throw new GradleException("no server jar in ${libs}: build it with "
+                + "'cd ../../conductor && ./gradlew :conductor-server:bootJar' (JDK 25), "
+                + "or pass -PconductorServerJar=<path> or -PconductorServerImage=<image>")
+    }
+    jars.first()
+})
+
+// the server's Java: a JDK 25
+def serverJava = providers.gradleProperty('serverJava').orElse(providers.environmentVariable('CONDUCTOR_SERVER_JAVA'))
+        .orElse(providers.provider {
+            def homes = [System.getenv('JAVA_HOME_25_X64'), System.getenv('JAVA_HOME_25_ARM64'), '/opt/homebrew/opt/openjdk@25',
+                         '/usr/local/opt/openjdk@25', '/usr/lib/jvm/java-25-openjdk-amd64', '/usr/lib/jvm/temurin-25-jdk-amd64']
+            def java = homes.findAll { it }.collect { new File(it, 'bin/java') }.find { it.canExecute() }
+            if (java == null) {
+                throw new GradleException('no JDK 25 for the server: pass -PserverJava=<path to java> or set CONDUCTOR_SERVER_JAVA')
+            }
+            java.path
+        })
+def dockerServer = givenImage.isPresent() || providers.gradleProperty('dockerServer').map { it != 'false' }.getOrElse(false)
+
+// the Gradle daemon's PATH may lack the directory docker is in: -Pdocker=<path> names it
+def docker = providers.gradleProperty('docker').getOrElse(
+        ((System.getenv('PATH') ?: '').split(File.pathSeparator).toList() + ['/usr/local/bin', '/opt/homebrew/bin', '/usr/bin'])
+                .collect { new File(it, 'docker') }.find { it.canExecute() }?.path ?: 'docker')
+
+def serverImage = tasks.register('serverImage', Exec) {
+    description = 'Builds the Docker image of a Conductor server with native workflows, for serverTest'
+    def context = layout.buildDirectory.dir('server-image')
+    def imageId = layout.buildDirectory.file('server-image/image.id')
+    inputs.file(serverJar)
+    inputs.file('server/Dockerfile')
+    outputs.file(imageId)
+    onlyIf { dockerServer && !givenImage.isPresent() && !givenUrl.isPresent() }
+    doFirst {
+        copy {
+            from serverJar
+            into context
+            rename { 'conductor-server.jar' }
+        }
+        copy {
+            from 'server/Dockerfile'
+            into context
+        }
+    }
+    commandLine docker, 'build', '--quiet', '--tag', serverImageTag, '--iidfile', imageId.get().asFile.path,
+            context.get().asFile.path
+}
+
+// a test task against a server: the one serverTest and compiledFuzz share
+def againstAServer = { Test test, String tag ->
+  configure(test) {
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags tag
+    }
+    // it tests a server, which changes without this build knowing: never up to date
+    outputs.upToDateWhen { false }
+    def vectorDbUrl = providers.gradleProperty('vectorDbUrl')
+    if (givenUrl.isPresent()) {
+        systemProperty 'conductor.server.url', givenUrl.get()
+        systemProperty 'ai.stub.url', providers.gradleProperty('aiStubUrl').getOrElse('http://localhost:8765')
+        systemProperty 'conductor.server.vectordb', vectorDbUrl.isPresent()
+    } else if (dockerServer) {
+        dependsOn serverImage
+        systemProperty 'conductor.server.image', givenImage.getOrElse(serverImageTag)
+    } else {
+        // resolved when the task runs, so a build that does not run it needs neither the jar nor JDK 25
+        doFirst {
+            systemProperty 'conductor.server.jar', serverJar.get().path
+            systemProperty 'conductor.server.java', serverJava.get()
+        }
+        if (vectorDbUrl.isPresent()) {
+            systemProperty 'conductor.server.vectordb.url', vectorDbUrl.get()
+            systemProperty 'conductor.server.vectordb.user', providers.gradleProperty('vectorDbUser').getOrElse('postgres')
+            systemProperty 'conductor.server.vectordb.password', providers.gradleProperty('vectorDbPassword').getOrElse('postgres')
+        }
+    }
+    systemProperty 'ai.stub.script', rootProject.file('native-examples/stubs/ai_stub.py').absolutePath
+    // workers poll every 10 ms instead of 100: a task waits less for its worker
+    systemProperty 'conductor.worker.all.pollingInterval', '10'
+    systemProperty 'conductor.workflow.all.pollingInterval', '10'
+    // the suites run at once, each with its own hosts; a suite's own tests run in turn unless it says otherwise
+    systemProperty 'junit.jupiter.execution.parallel.enabled', 'true'
+    systemProperty 'junit.jupiter.execution.parallel.mode.default', 'same_thread'
+    systemProperty 'junit.jupiter.execution.parallel.mode.classes.default', 'concurrent'
+    environment 'CONDUCTOR_DEV', 'true'
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+    }
+  }
+}
+
+tasks.register('serverTest', Test) {
+    description = 'Runs the correctness suites against a Conductor server on this machine'
+    againstAServer(it, 'server')
+}
+
+// Differential fuzzing of compiled workflows: random programs run native and compiled, which must
+// end alike. Sources and a report in build/fuzz/seed-<seed>.
+//   ./gradlew :harness:compiledFuzz -PfuzzSeed=7 -PfuzzPrograms=80 -PfuzzInputs=4 -PfuzzRaw=2
+tasks.register('compiledFuzz', Test) {
+    description = 'Runs random programs as native and as compiled workflows, which must end alike'
+    againstAServer(it, 'fuzz')
+    [fuzzSeed: 'fuzz.seed', fuzzPrograms: 'fuzz.programs', fuzzInputs: 'fuzz.inputs', fuzzRaw: 'fuzz.raw',
+     fuzzOnly: 'fuzz.only'].each { property, key ->
+        def value = providers.gradleProperty(property)
+        if (value.isPresent()) {
+            systemProperty key, value.get()
+        }
+    }
+    testLogging {
+        showStandardStreams = true
+    }
+}
+
+
+// Six native workflows on a Conductor cluster whose parts are killed while they run
+// (cluster.ClusterChaosTest): three servers behind a load balancer, sharing one Postgres, and three
+// worker processes. Without faults, with servers killed, with workers killed, and with both at once.
+//   ./gradlew :harness:clusterTest
+// Everything runs on this machine, on free ports: the server jar and its Java as for serverTest
+// (-PconductorServerJar, -PserverJava), and a Postgres of its own, made with initdb in the build
+// directory and removed afterwards. It needs the Postgres binaries: on the PATH or where package
+// managers put them, or -PpostgresBin=<the directory of initdb and postgres>.
+//   -PclusterSeed=<n>   the seed of the random faults (default 7)
+//   -PclusterDump       keep every execution's record, not only those that failed
+//   -PclusterSoak=<n>   also run the server kills n times over on one cluster
+// The logs of every server and worker, and what was killed when, are in build/cluster/<time>.
+tasks.register('clusterTest', Test) {
+    description = 'Runs native workflows on three servers and three workers while they are killed'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'cluster'
+    }
+    // it tests a server, which changes without this build knowing: never up to date
+    outputs.upToDateWhen { false }
+    doFirst {
+        systemProperty 'conductor.server.jar', serverJar.get().path
+        systemProperty 'conductor.server.java', serverJava.get()
+    }
+    systemProperty 'cluster.postgres.bin', providers.gradleProperty('postgresBin').getOrElse('')
+    systemProperty 'cluster.seed', providers.gradleProperty('clusterSeed').getOrElse('7')
+    systemProperty 'cluster.dump', providers.gradleProperty('clusterDump').isPresent()
+    if (providers.gradleProperty('clusterSoak').isPresent()) {
+        systemProperty 'cluster.soak', providers.gradleProperty('clusterSoak').get()
+    }
+    testLogging {
+        events 'passed', 'failed'
+        exceptionFormat 'full'
+        showStandardStreams = true
+    }
 }

@@ -55,6 +55,8 @@ public class TaskRunnerConfigurer {
     private final EventDispatcher<TaskRunnerEvent> eventDispatcher;
     private final MetricsCollector metricsCollector;
     private final boolean useVirtualThreads;
+    private final boolean domainFixed;
+    private final String fixedDomain;
 
     /**
      * @see TaskRunnerConfigurer.Builder
@@ -77,6 +79,8 @@ public class TaskRunnerConfigurer {
         this.eventDispatcher = builder.eventDispatcher;
         this.metricsCollector = builder.metricsCollector;
         this.useVirtualThreads = builder.useVirtualThreads;
+        this.domainFixed = builder.domainFixed;
+        this.fixedDomain = builder.fixedDomain;
         builder.workers.forEach(this.workers::add);
         taskRunners = new LinkedList<>();
     }
@@ -181,7 +185,10 @@ public class TaskRunnerConfigurer {
                 taskPollTimeout,
                 pollFilters,
                 eventDispatcher,
-                useVirtualThreads);
+                useVirtualThreads,
+                false, // update-v2 only where the taskUpdateV2 property or variable says so, as before
+                domainFixed,
+                fixedDomain);
         // startWorker(worker) is executed by several threads.
         // taskRunners.add(taskRunner) without synchronization could lead to a race condition and unpredictable behavior,
         // including potential null values being inserted or corrupted state.
@@ -214,6 +221,8 @@ public class TaskRunnerConfigurer {
         private final List<PollFilter> pollFilters = new LinkedList<>();
         private final EventDispatcher<TaskRunnerEvent> eventDispatcher = new EventDispatcher<>();
         private boolean useVirtualThreads;
+        private boolean domainFixed;
+        private String fixedDomain;
 
         /**
          * Returns the event dispatcher used by this builder, allowing direct
@@ -382,6 +391,26 @@ public class TaskRunnerConfigurer {
 
         public Builder withUseVirtualThreads(boolean useVirtualThreads) {
             this.useVirtualThreads = useVirtualThreads;
+            return this;
+        }
+
+        /**
+         * Used by the native workflow host ({@link org.conductoross.conductor.sdk.Workers}) to poll
+         * workflow code; other workers seldom need it.
+         *
+         * <p>Every worker polls {@code domain}, or with null the shared queue of its task type,
+         * whatever {@code conductor.worker.<task>.domain}, {@code conductor.worker.all.domain} and
+         * {@link #withTaskToDomain} say. Not called, the domain comes from those, as before.
+         *
+         * <p>Why the native host needs it: the server puts a workflow's continuations on the shared
+         * queue of its code type, or in the domain of the host it is pinned to, and ignores task
+         * domains for them. Without this, an app that sets {@code conductor.worker.all.domain} for
+         * its own workers would poll its workflow code in that domain too, where nothing arrives,
+         * and its native workflows would never progress.
+         */
+        public Builder withFixedDomain(String domain) {
+            this.domainFixed = true;
+            this.fixedDomain = domain;
             return this;
         }
 
