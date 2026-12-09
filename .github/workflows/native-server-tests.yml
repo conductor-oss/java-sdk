@@ -1,0 +1,82 @@
+name: Native Workflow Server Tests
+
+# Runs the native workflow suites (:harness:serverTest) against a released Conductor OSS server.
+# The tests start the server jar (JDK 25) and the AI stub (Python) themselves
+# (servertest.LiveServer), so this job needs no Docker and no secrets.
+#
+# It runs only for changes that can affect native workflows: the client, the harness and the
+# native examples.
+on:
+  pull_request:
+    paths:
+      - 'conductor-client/**'
+      - 'harness/**'
+      - 'native-examples/**'
+      - '.github/workflows/native-server-tests.yml'
+  workflow_dispatch:
+    inputs:
+      conductor_version:
+        description: 'Conductor OSS server version (default: the pinned version)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The one place the server version is written. The server must have native workflows.
+  CONDUCTOR_SERVER_VERSION: ${{ inputs.conductor_version || '3.35.0-rc2' }}
+
+jobs:
+  native-server-tests:
+    runs-on: ubuntu-latest
+    name: Native Workflow Server Tests
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # The build below runs PR code; don't leave the token in .git/config for it.
+          persist-credentials: false
+
+      # Two JDKs: the server needs Java 25, the build Java 21. 21 is last, so it is JAVA_HOME;
+      # the harness build finds the server's Java in JAVA_HOME_25_X64.
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            21
+
+      - name: Cache server JAR
+        id: jar_cache
+        uses: actions/cache@v4
+        with:
+          path: conductor-server.jar
+          key: conductor-oss-server-${{ env.CONDUCTOR_SERVER_VERSION }}
+
+      - name: Download server JAR from Maven Central
+        if: steps.jar_cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 3 -o conductor-server.jar \
+            "https://repo1.maven.org/maven2/org/conductoross/conductor-server/${CONDUCTOR_SERVER_VERSION}/conductor-server-${CONDUCTOR_SERVER_VERSION}-boot.jar"
+
+      - name: Run the server tests
+        run: ./gradlew :harness:serverTest -PconductorServerJar="$PWD/conductor-server.jar"
+
+      - name: Upload the test report and the server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-server-tests
+          path: |
+            harness/build/reports/tests/serverTest
+            harness/build/test-results/serverTest
+            harness/build/*.log
+          if-no-files-found: ignore
