@@ -177,7 +177,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
         /** One run of the host's process: what a start makes and a kill ends. */
         private record Process(String key, Conductor client, Workers workers) {
             void closeLater() {
-                Thread.startVirtualThread(() -> {
+                closing(() -> {
                     workers.close();
                     client.close();
                     client.client().shutdown();
@@ -434,6 +434,17 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return this;
     }
 
+    /**
+     * Closes a host's workers aside, on a thread of its own. Not a virtual thread: closing waits
+     * for the workers' threads while it holds a monitor, which keeps a virtual thread on its
+     * carrier, and the in-memory server answers on virtual threads. On a machine of two
+     * processors, two hosts closing at once left it none to answer on, and every execution stood
+     * still until the closes gave up.
+     */
+    private static void closing(Runnable close) {
+        Thread.ofPlatform().daemon().name("conductor-test-host-close").start(close);
+    }
+
     /** The environments whose host runs now. */
     private static final java.util.Set<DurableTestEnvironment> HOSTING =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -453,7 +464,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
         Workers stopped = host;
         host = null;
         if (stopped != null) {
-            Thread.startVirtualThread(stopped::close);
+            closing(stopped::close);
         }
         for (Host h : hostList) {
             h.stop();

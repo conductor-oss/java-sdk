@@ -39,6 +39,11 @@ test {
     useJUnitPlatform {
         excludeTags 'server', 'fuzz', 'cluster'
     }
+    // Two carrier threads for virtual threads, as on a CI runner of two processors, whatever this
+    // machine has: a virtual thread that waits while it holds a monitor keeps its carrier, and with
+    // only two that shows here as a test that stands still, not on CI alone.
+    systemProperty 'jdk.virtualThreadScheduler.parallelism', '2'
+    systemProperty 'jdk.virtualThreadScheduler.maxPoolSize', '2'
 }
 
 // The kitchensink against a server (CONDUCTOR_SERVER_URL, default http://localhost:8080/api):
