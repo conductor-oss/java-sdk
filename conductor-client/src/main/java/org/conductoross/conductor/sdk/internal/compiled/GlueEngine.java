@@ -104,9 +104,9 @@ final class GlueEngine implements Engine {
         if (cmd.httpBody) {
             Object response = output.get("response");
             Object body = response instanceof Map<?, ?> r ? r.get("body") : null;
-            v = Json.convert(body, cmd.resultType);
+            v = Json.convertAnswer(body, cmd.resultType);
         } else if (cmd.outputKey != null) {
-            v = Json.convert(output.get(cmd.outputKey), cmd.resultType);
+            v = Json.convertAnswer(output.get(cmd.outputKey), cmd.resultType);
         } else {
             v = Json.decodeOutput(output, cmd.resultType);
         }

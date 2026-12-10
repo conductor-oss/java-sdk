@@ -906,6 +906,22 @@ public final class DurableTestEnvironment implements AutoCloseable {
      * code asked for JSON), or the tools asked for under {@code toolCalls}; why it stopped; and
      * token counts, here the words of what was sent and of the answer.
      */
+    /** The answer as the server keeps it: a JSON object (in a ```json fence or not) as a map, other text as it is. */
+    private static Object jsonObjectOr(String text) {
+        String body = text.trim();
+        if (body.startsWith("```json") && body.endsWith("```")) {
+            body = body.substring("```json".length(), body.length() - "```".length()).trim();
+        }
+        if (!body.startsWith("{")) {
+            return text;
+        }
+        try {
+            return Json.MAPPER.readValue(body, Map.class);
+        } catch (tools.jackson.core.JacksonException e) {
+            return text;
+        }
+    }
+
     static Map<String, Object> llmOutput(Object answer, Map<String, Object> input) {
         Map<String, Object> out = new LinkedHashMap<>();
         if (answer instanceof ToolCalls tools) {
@@ -927,6 +943,9 @@ public final class DurableTestEnvironment implements AutoCloseable {
             Object result = answer;
             if (Boolean.TRUE.equals(input.get("jsonOutput")) && result instanceof String text) {
                 result = Waits.parse(text); // a JSON answer, as the server parses it
+            } else if (result instanceof String text) {
+                // the server reads any answer that is a JSON object into one, asked for or not
+                result = jsonObjectOr(text);
             }
             out.put("result", result);
             out.put("finishReason", "STOP");

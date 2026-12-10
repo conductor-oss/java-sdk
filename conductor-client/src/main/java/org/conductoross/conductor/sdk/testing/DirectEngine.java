@@ -164,7 +164,7 @@ final class DirectEngine implements Engine {
                 if (a == null || a.failure != null) {
                     throw new TaskFailure(ref, "FAILED", a == null ? "no http stub for " + ref : a.failure);
                 }
-                yield Json.convert(Waits.parse(String.valueOf(a.value)), cmd.resultType);
+                yield Json.convertAnswer(Waits.parse(String.valueOf(a.value)), cmd.resultType);
             }
             case MCP_LIST, MCP_CALL, AGENT -> {
                 String kind = cmd.kind == Command.Kind.AGENT ? "agent:" : "mcp:";
@@ -173,7 +173,7 @@ final class DirectEngine implements Engine {
                     throw new TaskFailure(ref, "FAILED", a == null ? "no stub for " + ref : a.failure);
                 }
                 if (cmd.outputKey != null) {
-                    yield Json.convert(a.value, cmd.resultType);
+                    yield Json.convertAnswer(a.value, cmd.resultType);
                 }
                 yield decode(cmd, Json.encodeOutput(a.value));
             }
@@ -184,7 +184,7 @@ final class DirectEngine implements Engine {
                 }
                 Map<String, Object> output = DurableTestEnvironment.llmOutput(a.value, cmd.input);
                 yield cmd.outputKey != null
-                        ? Json.convert(output.get(cmd.outputKey), cmd.resultType)
+                        ? Json.convertAnswer(output.get(cmd.outputKey), cmd.resultType)
                         : Json.convert(output, cmd.resultType);
             }
             case INDEX_TEXT -> null; // the server embeds and stores it: nothing comes back
