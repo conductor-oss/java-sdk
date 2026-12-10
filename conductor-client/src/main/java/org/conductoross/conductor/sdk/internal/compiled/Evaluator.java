@@ -1644,6 +1644,9 @@ final class Evaluator {
                     if (Markers.PATTERN.matcher(fr.cmd.name).find()) {
                         dynamicTask(entry, "${" + g.ref + ".output.name}");
                     }
+                    // the frontier's key was peeked: count the call on this arm, so a later call
+                    // from the same line and method (the outer of two nested calls) is the next one
+                    siteKey(st, f.callSite(fr.pc), false);
                     Value result = recordCall(st, fr.cmd, ref, fr.key, entry);
                     if (fr.pushesResult) {
                         st.push(result);
