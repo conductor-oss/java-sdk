@@ -591,9 +591,13 @@ what a retry and a rerun do, and how to write a workflow that always takes the s
    `NonDeterminismException` listing every place, before anything is registered or polled. The
    lambda given to `once()`, task methods and handlers are not checked, and a helper in another
    package is not followed.
-2. Calls are matched by task name and ordinal within their lane on a re-run. Adding a log line,
-   reordering independent calls, or adding a call in code that running executions have not reached yet is safe. A call added
-   before the point they have reached holds them.
+2. Calls are matched by task name and ordinal within their lane on a re-run; inputs are not
+   compared. Adding a log line, or adding a call in code that running executions have not reached
+   yet, is safe. A call added before the point they have reached holds them, unless it is a call
+   of the task they are about to continue from: then it takes that task's result and the call it
+   displaced runs again. Reordering calls of different tasks keeps each one's result, but two
+   calls of the same task swapped, or a call's input changed, before that point are not detected:
+   each call gets the result recorded at its place.
 3. Blocking I/O belongs in tasks, which are retried, or in `once()` when it is small and safe to fail. Both are recorded and
    visible.
 4. Wait with `sleep(Duration)`, never `Thread.sleep`: plain code runs again on every replay, so a

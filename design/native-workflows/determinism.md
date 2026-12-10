@@ -54,7 +54,8 @@ under replay even though, most of the time, it is not replayed.
 A call is matched to its recording by its lane (the main method, or an `async` block), its task
 name and how many calls of that name came before it: `print_label`, `print_label_2`,
 `print_label_3`. Source lines and the shape of the code play no part, which is why a log line can
-be added to a workflow with executions in flight.
+be added to a workflow with executions in flight. Inputs play no part either: a call gets the result
+recorded at its place, whatever it is called with now.
 
 When a run disagrees with the recording, by calling a task where the recording has another, or
 none, the worker raises `NonDeterminismException` and the server holds the execution, retrying
@@ -220,8 +221,16 @@ int limit = once("credit_limit", () -> config.creditLimit());   // not: config.c
 ### 3. Make calls in an order that does not depend on the JVM
 
 Calls are matched by name and by how many came before, so the order they are made in is part of
-the path. Iterating a `HashMap` or `HashSet` and calling a task for each element makes an order
-that can differ between JVMs. Iterate a `List`, a `LinkedHashMap`, a `TreeMap`, or sort first.
+the path. The iteration order of a `HashMap` or `HashSet` can change between processes. For
+elements without a `hashCode` of their own (classes that do not override it), it can also change
+between two runs in the same process. An enum's hash is its identity too, so a `HashSet` of enums
+can change order whenever the worker restarts.
+
+Replay does not notice. When a loop calls a task for each element, the first call gets the first
+recorded result, whichever element it is made for. One element can be handled twice and another
+never, and the execution completes.
+
+Iterate a `List`, a `LinkedHashMap`, a `TreeMap`, an `EnumSet`, or sort first.
 
 ```java
 for (String sku : new TreeSet<>(order.skus())) {   // not: for (String sku : order.skus()) when skus() is a HashSet
@@ -273,13 +282,24 @@ A new build runs against the recordings of the executions the old build started.
 | a log line, a refactoring, a renamed local variable or method | unaffected |
 | a plain `if` or `switch` renamed, added or removed, with the same calls made | unaffected |
 | a call added, removed or reordered **after** the point they have reached | unaffected |
-| a call added, removed or reordered **before** the point they have reached | held: the code and the recording disagree |
+| a call removed **before** the point they have reached | held: the code and the recording disagree |
+| a call added **before** the point they have reached | held |
+| a call added **before** the point they have reached, to the task whose result they are about to continue from | **not detected:** the added call takes that result, and the call it displaced is scheduled again |
+| calls reordered **before** the point they have reached | **not detected.** Calls of different tasks each keep their own result; two calls of the same task swap results, with no error |
+| a call's input changed **before** the point they have reached | **not detected:** the call gets the result recorded for the old input |
+| the iteration order of a loop that calls tasks changed **before** the point they have reached | **not detected:** results are handed out in the old order (rule 3) |
 | the condition of a plain `if` changed so that it takes another arm for them | held |
 | a `switchOn` case removed that they took, with no `otherwise` | held |
 | a task renamed (`@WorkerTask` value) | held, where they already called it |
+| a `once` renamed, where they already recorded it | held |
 
-For a change of the last four kinds, give the new code a new version, `@Workflow(name = "ship_order",
-version = 2)`, and keep hosting version 1 until its executions end. Each version has its own queue.
+For any change not marked unaffected, give the new code a new version,
+`@Workflow(name = "ship_order", version = 2)`, and keep hosting version 1 until its executions end.
+Each version has its own queue. The changes marked "not detected" are the ones to watch for: the
+execution continues with results that belong to other calls, and a replay test passes.
+
+A change can be held at a later step than the change itself: a changed condition can be held
+several steps after the `if`.
 
 ## The check when workers start
 
@@ -345,15 +365,18 @@ deterministic.
   took, is reported all the same. Measure in a task, or leave strict determinism off for that
   workflow.
 
-For these the recording is the net: a run that leaves the recorded path is held and named, and a
-replay test finds it before production does.
+For these the recording is the net: a run that calls a different task, or one the recording does
+not have, is held and named, and a replay test finds it before production does. Three changes
+are not detected (rule 7): the same task called in another order, a call with another input, and
+a call added to the task the execution is about to continue from.
 
 ## Testing
 
 - **A replay test** runs the current code against a recorded execution and fails on any
   divergence. Export an execution (`conductor workflow export <id>`), keep the file with the tests,
   and assert `DurableReplay.assertCompatible(ShipOrder.class, Path.of("ship-order.json"))`. It
-  catches the code changes of rule 7 in CI. `harness` `KitchenSinkTest` has one.
+  catches the code changes of rule 7 that hold an execution, in CI; those marked "not detected"
+  pass it. `harness` `KitchenSinkTest` has one.
 - **A start test** asserts a workflow passes the check: host it with the setting on and no server;
   a refusal is thrown before anything is sent. `native-examples`
   `examples/StrictDeterminismTest` shows both outcomes.
@@ -396,4 +419,6 @@ Two causes, told apart by whether the code changed:
   being recorded.
 - The workers warn about direct clock and random calls at start; `strictDeterminism=true` refuses
   the workflow instead.
-- A run that leaves the recorded path is held, never silently continued.
+- A run that calls a different task, or one the recording does not have, is held. The same task
+  called in another order, a call with another input, and a call added to the task the execution
+  is about to continue from are not detected: each call gets a recorded result.

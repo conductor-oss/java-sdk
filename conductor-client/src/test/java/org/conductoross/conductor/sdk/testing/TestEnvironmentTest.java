@@ -309,23 +309,122 @@ class TestEnvironmentTest {
         assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplayV2Rename.class, exec));
     }
 
+    // Replay matches a call by lane, task name and how many calls of that name came before it.
+    // It never compares inputs. These tests pin that rule: if replay starts comparing inputs, or
+    // matching calls of different tasks by position, they fail, and determinism.md (rule 7)
+    // needs updating with them.
+
+    public static class ReplaySameTaskTwice {
+        private final ReplayTasks tasks;
+        public ReplaySameTaskTwice(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_order_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            String first = tasks.a("one");
+            String second = tasks.a("two");
+            return first + "," + second;
+        }
+    }
+
+    /** The two calls of rp_a swapped: each gets the other's recorded result. */
+    public static class ReplaySameTaskSwapped {
+        static String first;
+        static String second;
+        private final ReplayTasks tasks;
+        public ReplaySameTaskSwapped(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_order_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            second = tasks.a("two");
+            first = tasks.a("one");
+            return first + "," + second;
+        }
+    }
+
+    /** The first call's input changed: it gets the result recorded for the old input. */
+    public static class ReplaySameTaskNewInput {
+        static String first;
+        static String second;
+        private final ReplayTasks tasks;
+        public ReplaySameTaskNewInput(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_order_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            first = tasks.a("changed");
+            second = tasks.a("two");
+            return first + "," + second;
+        }
+    }
+
+    /** rp_a and rp_b swapped: each keeps its own recorded result, matched by name. */
+    public static class ReplayV2Reordered {
+        static String a;
+        static String b;
+        private final ReplayTasks tasks;
+        public ReplayV2Reordered(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            b = tasks.b(x);
+            a = tasks.a(x);
+            return b;
+        }
+    }
+
+    @Test
+    void swappingTwoCallsOfTheSameTaskReplaysWithEachGettingTheOthersResult() throws IOException {
+        Path exec = recordSameTaskTwiceExecution();
+        assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplaySameTaskSwapped.class, exec));
+        assertEquals("a:two", ReplaySameTaskSwapped.first);
+        assertEquals("a:one", ReplaySameTaskSwapped.second);
+    }
+
+    @Test
+    void changingACallsInputReplaysWithTheResultRecordedForTheOldInput() throws IOException {
+        Path exec = recordSameTaskTwiceExecution();
+        assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplaySameTaskNewInput.class, exec));
+        assertEquals("a:one", ReplaySameTaskNewInput.first);
+        assertEquals("a:two", ReplaySameTaskNewInput.second);
+    }
+
+    @Test
+    void reorderingCallsOfDifferentTasksReplaysWithEachKeepingItsResult() throws IOException {
+        Path exec = recordV1Execution();
+        assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplayV2Reordered.class, exec));
+        assertEquals("a:hi", ReplayV2Reordered.a);
+        assertEquals("b:a:hi", ReplayV2Reordered.b);
+    }
+
+    private static Path recordSameTaskTwiceExecution() throws IOException {
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()) {
+            env.workflows(ReplaySameTaskTwice.class).tasks(new ReplayTasks());
+            var run = env.start(ReplaySameTaskTwice::run, "hi");
+            run.result();
+            return export(env, run.workflowId());
+        }
+    }
+
+    private static Path export(DurableTestEnvironment env, String workflowId) throws IOException {
+        ConductorClient client = ConductorClient.builder().basePath(env.server().url()).build();
+        var resp = client.execute(
+            ConductorClientRequest.builder()
+                .method(ConductorClientRequest.Method.GET)
+                .path("/workflow/" + workflowId)
+                .addQueryParam("includeTasks", true)
+                .build(),
+            new TypeReference<Map<String, Object>>() {});
+        client.shutdown();
+        Path file = Files.createTempFile("rp-exec-", ".json");
+        Files.writeString(file, Json.MAPPER.writeValueAsString(resp.getData()));
+        return file;
+    }
+
     private static Path recordV1Execution() throws IOException {
         try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()) {
             env.workflows(ReplayV1.class).tasks(new ReplayTasks());
             var run = env.start(ReplayV1::run, "hi");
             run.result();
-            ConductorClient client = ConductorClient.builder().basePath(env.server().url()).build();
-            var resp = client.execute(
-                ConductorClientRequest.builder()
-                    .method(ConductorClientRequest.Method.GET)
-                    .path("/workflow/" + run.workflowId())
-                    .addQueryParam("includeTasks", true)
-                    .build(),
-                new TypeReference<Map<String, Object>>() {});
-            client.shutdown();
-            Path file = Files.createTempFile("rp-exec-", ".json");
-            Files.writeString(file, Json.MAPPER.writeValueAsString(resp.getData()));
-            return file;
+            return export(env, run.workflowId());
         }
     }
 
