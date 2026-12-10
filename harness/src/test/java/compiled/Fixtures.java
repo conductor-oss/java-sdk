@@ -83,6 +83,21 @@ public final class Fixtures {
             return "shipping";
         }
 
+        @WorkerTask("cf_mark")
+        public String mark(@InputParam("mark") char mark) {
+            return String.valueOf(mark);
+        }
+
+        @WorkerTask("cf_mark_boxed")
+        public String markBoxed(@InputParam("mark") Character mark) {
+            return String.valueOf(mark);
+        }
+
+        @WorkerTask("cf_grade")
+        public char grade(@InputParam("text") String text) {
+            return text.length() > 3 ? 'A' : 'B';
+        }
+
         @WorkerTask(value = "cf_fail", retryCount = 0)
         public String fail(@InputParam("why") String why) {
             throw new IllegalStateException(why);
@@ -563,6 +578,72 @@ public final class Fixtures {
                 grade = 'A';
             }
             return grade;
+        }
+    }
+
+    /**
+     * Chars passed to tasks: the JVM holds a char as its code, and each task is passed the
+     * character, as the native run passes it.
+     */
+    public static class CharInputs {
+        private final Tasks tasks;
+
+        public CharInputs(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_char_inputs_native")
+        public Character nativeRun(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            char set;
+            if (n > 3) {
+                set = 'A';
+            } else {
+                set = 'B';
+            }
+            tasks.mark(set);
+            Character boxed;
+            if (n > 3) {
+                boxed = 'A';
+            } else {
+                boxed = 'B';
+            }
+            tasks.markBoxed(boxed);
+            Character maybe = n > 3 ? null : 'A';
+            tasks.markBoxed(maybe);
+            tasks.mark('A');
+            char graded = tasks.grade(text);
+            tasks.mark(graded);
+            char either = n > 2 ? graded : 'C';
+            tasks.mark(either);
+            return boxed;
+        }
+
+        @Workflow(name = "cf_char_inputs", compiled = true)
+        public Character compiledRun(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            char set;
+            if (n > 3) {
+                set = 'A';
+            } else {
+                set = 'B';
+            }
+            tasks.mark(set);
+            Character boxed;
+            if (n > 3) {
+                boxed = 'A';
+            } else {
+                boxed = 'B';
+            }
+            tasks.markBoxed(boxed);
+            Character maybe = n > 3 ? null : 'A';
+            tasks.markBoxed(maybe);
+            tasks.mark('A');
+            char graded = tasks.grade(text);
+            tasks.mark(graded);
+            char either = n > 2 ? graded : 'C';
+            tasks.mark(either);
+            return boxed;
         }
     }
 

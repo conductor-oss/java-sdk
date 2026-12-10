@@ -58,7 +58,8 @@ class CompiledFidelityTest {
         conductor = hosted.conductor();
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
-            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class};
+            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
+            Fixtures.CharInputs.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -138,6 +139,24 @@ class CompiledFidelityTest {
                     () -> conductor.start(Fixtures.Chars::compiledGrade, text));
             report.same(() -> conductor.start(Fixtures.Chars::nativeText, text),
                     () -> conductor.start(Fixtures.Chars::compiledText, text));
+        }
+        report.check();
+    }
+
+    @Test
+    void charsPassedToTasks() {
+        Pairs report = new Pairs();
+        for (String text : new String[] {"ab", "abc", "abcd"}) {
+            report.same(() -> conductor.start(Fixtures.CharInputs::nativeRun, text),
+                    () -> conductor.start(Fixtures.CharInputs::compiledRun, text));
+        }
+        // the input each worker was given, as the server holds it: a worker in another language
+        // reads it as it is
+        for (WorkflowHandle<?>[] pair : report.runs) {
+            outcome(pair[0]);
+            outcome(pair[1]);
+            assertEquals(workerInputs(pair[0].workflowId()), workerInputs(pair[1].workflowId()),
+                    "native " + pair[0].workflowId() + ", compiled " + pair[1].workflowId());
         }
         report.check();
     }
@@ -237,6 +256,19 @@ class CompiledFidelityTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
         return tasks.stream().map(t -> String.valueOf(t.get("taskDefName"))).toList();
+    }
+
+    /** The input of each task a worker of the fixtures ran, in order, as the server holds it. */
+    private static List<String> workerInputs(String workflowId) {
+        Map<String, Object> wf = hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
+                .path("/workflow/" + workflowId).addQueryParam("includeTasks", "true").build(),
+                new TypeReference<Map<String, Object>>() {}).getData();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
+        // the compiled run's own glue tasks aside
+        return tasks.stream().filter(t -> String.valueOf(t.get("taskDefName")).startsWith("cf_")
+                        && !String.valueOf(t.get("taskDefName")).contains(".glue."))
+                .map(t -> t.get("taskDefName") + " " + t.get("inputData")).toList();
     }
 
     @Test
