@@ -15,6 +15,7 @@ package org.conductoross.conductor.sdk.testing;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -51,11 +52,23 @@ public final class DurableReplay {
         }
         Execution exec = new Execution(json);
         String name = String.valueOf(exec.definition.get("name"));
-        WorkflowSpec spec =
-                WorkflowSpec.of(workflowClass).stream()
-                        .filter(s -> s.name.equals(name))
-                        .findFirst()
-                        .orElseThrow(() -> new AssertionError(workflowClass.getSimpleName() + " has no @Workflow named " + name));
+        List<WorkflowSpec> named =
+                WorkflowSpec.of(workflowClass).stream().filter(s -> s.name.equals(name)).toList();
+        if (named.isEmpty()) {
+            throw new AssertionError(workflowClass.getSimpleName() + " has no @Workflow named " + name);
+        }
+        // an execution runs only on a host of the version it started on, so a class that dropped
+        // that version leaves it with no host, however alike the code is
+        WorkflowSpec spec = named.get(0);
+        if (exec.definition.get("version") instanceof Number recorded) {
+            int version = recorded.intValue();
+            spec = named.stream()
+                    .filter(s -> s.version == version)
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError(workflowClass.getSimpleName() + " has no @Workflow " + name
+                            + " version " + version + ": executions recorded on version " + version
+                            + " need a host of that version"));
+        }
         Object instance = factory != null ? factory.get() : spec.newInstance();
         try {
             new Replayer(spec, instance, exec).process(null, 0);
