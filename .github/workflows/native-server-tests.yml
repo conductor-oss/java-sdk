@@ -1,0 +1,161 @@
+name: Native Workflow Server Tests
+
+# Runs the native workflow suites (:harness:serverTest) against a Conductor OSS server built from
+# the server repository's main branch: no released server has native workflows yet. The tests
+# start the server jar (JDK 25) and the AI stub (Python) themselves (servertest.LiveServer), so
+# this job needs no Docker and no secrets.
+#
+# It runs only for changes that can affect native workflows: the client, the harness and the
+# native examples.
+on:
+  pull_request:
+    paths:
+      - 'conductor-client/**'
+      - 'harness/**'
+      - 'native-examples/**'
+      - '.github/workflows/native-server-tests.yml'
+  workflow_dispatch:
+    inputs:
+      conductor_ref:
+        description: 'Branch, tag or commit of conductor-oss/conductor to build the server from (default: main)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  checks: write        # for the test report check run
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The one place the server's source is written. When a released server has native workflows,
+  # download its jar from Maven Central instead, as agent-e2e.yml does.
+  CONDUCTOR_REPOSITORY: conductor-oss/conductor
+  CONDUCTOR_REF: ${{ inputs.conductor_ref || 'main' }}
+
+jobs:
+  native-server-tests:
+    runs-on: ubuntu-latest
+    name: Native Workflow Server Tests
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # The build below runs PR code; don't leave the token in .git/config for it.
+          persist-credentials: false
+
+      # Two JDKs: the server needs Java 25, the build Java 21. 21 is last, so it is JAVA_HOME;
+      # the harness build finds the server's Java in JAVA_HOME_25_X64.
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            21
+
+      # The commit is the cache key: the server is built once per commit of its repository.
+      - name: Resolve the server commit
+        id: server
+        run: |
+          sha=$(git ls-remote "https://github.com/${CONDUCTOR_REPOSITORY}" "$CONDUCTOR_REF" | head -1 | cut -f1)
+          # not a branch or a tag: take it as a commit
+          sha=${sha:-$CONDUCTOR_REF}
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "CONDUCTOR_SERVER_COMMIT=$sha" >> "$GITHUB_ENV"
+          echo "Server: ${CONDUCTOR_REPOSITORY} ${CONDUCTOR_REF} at $sha"
+
+      - name: Cache server JAR
+        id: jar_cache
+        uses: actions/cache@v4
+        with:
+          path: conductor-server.jar
+          key: conductor-oss-server-built-${{ steps.server.outputs.sha }}
+
+      - name: Checkout the server
+        if: steps.jar_cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.CONDUCTOR_REPOSITORY }}
+          ref: ${{ steps.server.outputs.sha }}
+          path: conductor-server-src
+          persist-credentials: false
+
+      - name: Build the server JAR
+        if: steps.jar_cache.outputs.cache-hit != 'true'
+        working-directory: conductor-server-src
+        run: |
+          JAVA_HOME="$JAVA_HOME_25_X64" ./gradlew :conductor-server:bootJar -x test \
+            -Dorg.gradle.jvmargs=-Xmx2g --no-daemon
+          cp server/build/libs/conductor-server-*-boot.jar ../conductor-server.jar
+          # the SDK build must not see the server's sources
+          cd .. && rm -rf conductor-server-src
+
+      - name: Run the server tests
+        run: ./gradlew :harness:serverTest -PconductorServerJar="$PWD/conductor-server.jar"
+
+      # The step log has 15 lines of stack trace per failure. This puts a short table in the
+      # job summary: the failures per suite, and the most frequent failure messages.
+      - name: Summarize the failures
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import collections, glob, re, xml.etree.ElementTree as ET
+          total = failed = skipped = 0
+          suites, messages = collections.Counter(), collections.Counter()
+          for path in glob.glob('harness/build/test-results/serverTest/TEST-*.xml'):
+              root = ET.parse(path).getroot()
+              for case in root.iter('testcase'):
+                  total += 1
+                  skipped += case.find('skipped') is not None
+                  problems = case.findall('failure') + case.findall('error')
+                  if not problems:
+                      continue
+                  failed += 1
+                  suites[root.get('name')] += 1
+                  first = ((problems[0].get('message') or '').strip().splitlines() or ['(no message)'])[0]
+                  first = re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', '<id>', first)
+                  first = re.sub(r'localhost:\d+', 'localhost:<port>', first)
+                  messages[first[:160].replace('|', '/')] += 1
+          print('## Native workflow server tests')
+          import os
+          print(f'Server: `{os.environ["CONDUCTOR_REPOSITORY"]}` `{os.environ["CONDUCTOR_REF"]}` '
+                f'at `{os.environ.get("CONDUCTOR_SERVER_COMMIT", "?")[:9]}`. '
+                f'**{total} tests, {failed} failed, {skipped} skipped.**')
+          if total == 0:
+              print('No test results: the build failed before the tests ran. See the step log.')
+          if failed:
+              print('\n### Failures per suite\n\n| Suite | Failed |\n|---|---|')
+              for name, n in suites.most_common():
+                  print(f'| `{name}` | {n} |')
+              print('\n### Most frequent failure messages\n\n| Count | Message |\n|---|---|')
+              for message, n in messages.most_common(10):
+                  print(f'| {n} | `{message}` |')
+              print('\nThe full report and the server logs are in the `native-server-tests` artifact.')
+          PY
+
+      # One annotation per failed test, on the PR's Checks tab.
+      - name: Publish Test Report
+        if: always()
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: 'harness/build/test-results/serverTest/TEST-*.xml'
+          # Distinct from the other workflows' reports, which would overwrite each other.
+          check_name: Native Server Test Report
+          # A fork PR's token is read-only and cannot create a check run.
+          annotate_only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+
+      - name: Upload the test report and the server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-server-tests
+          path: |
+            harness/build/reports/tests/serverTest
+            harness/build/test-results/serverTest
+            harness/build/*.log
+          if-no-files-found: ignore
