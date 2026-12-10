@@ -1068,7 +1068,8 @@ public final class Workers implements AutoCloseable {
      * The condition waits, and the human tasks waited for with a condition, whose condition holds
      * over the variables the handlers produced. A human task is asked to end SKIPPED, which a
      * server that does not know the status completes instead; either way its output says the
-     * condition ended it, which is what the code reads.
+     * condition ended it, which is what the code reads. A condition that throws counts as false:
+     * the wait stays pending, and the next handler run checks it again.
      */
     private List<Map<String, Object>> releases(WorkflowSpec spec, Execution exec, Map<String, Object> vars) {
         if (exec.tasks.stream().noneMatch(t -> awaitsRelease(exec, t))) {
@@ -1079,16 +1080,30 @@ public final class Workers implements AutoCloseable {
         Replayer.Outcome outcome = new Replayer(spec, instance, exec).process(null, 0);
         spec.restoreVariables(instance, vars);
         for (Map.Entry<String, BooleanSupplier> c : outcome.pendingConditions.entrySet()) {
-            if (c.getValue().getAsBoolean()) {
+            if (holds(c.getValue(), exec.workflowId, c.getKey())) {
                 releases.add(release(c.getKey(), null, Map.of("satisfied", true)));
             }
         }
         for (Map.Entry<String, BooleanSupplier> c : outcome.pendingHumanConditions.entrySet()) {
-            if (c.getValue().getAsBoolean()) {
+            if (holds(c.getValue(), exec.workflowId, c.getKey())) {
                 releases.add(release(c.getKey(), "SKIPPED", Map.of(Entries.ENDED_BY, Entries.ENDED_BY_CONDITION)));
             }
         }
         return releases;
+    }
+
+    /**
+     * Whether a wait's condition holds after a handler run. One that throws counts as false, so it
+     * cannot fail the handler run and lose the replies of the handlers that ran in it.
+     */
+    private static boolean holds(BooleanSupplier condition, String workflowId, String ref) {
+        try {
+            return condition.getAsBoolean();
+        } catch (RuntimeException e) {
+            LOGGER.warn("The condition of wait {} of execution {} threw after its handlers ran; it counts as false",
+                    ref, workflowId, e);
+            return false;
+        }
     }
 
     /** One entry of a handler run's {@code releases}: the task, the status asked for (null: completed), its output. */

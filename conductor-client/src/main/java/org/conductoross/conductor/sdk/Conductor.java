@@ -395,7 +395,9 @@ public final class Conductor implements AutoCloseable {
 
     /**
      * Waits until the condition, typically over variables a signal handler changes, holds; returns
-     * whether it holds at the end of the wait.
+     * whether it holds at the end of the wait. A condition that throws when it is checked after a
+     * signal or update counts as false, and the exception is logged; one that throws when the
+     * workflow code checks it, at the call or when the wait ends, throws into the workflow.
      */
     public static boolean awaitCondition(BooleanSupplier condition, Duration timeout) {
         return Engine.current().awaitCondition(condition, timeout);
