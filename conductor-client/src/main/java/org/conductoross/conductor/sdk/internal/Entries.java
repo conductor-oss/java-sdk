@@ -22,6 +22,12 @@ import java.util.function.Consumer;
 /** Builds workflow task definitions, as JSON maps, from commands. */
 public final class Entries {
 
+    /** Metadata flag on a human task whose wait a condition can end ({@code awaitUnless}). */
+    public static final String UNTIL = "until";
+    /** Output key of a human task its condition closed, and its value; namespaced, as conductor.failedStatus is, so no answer collides with it. */
+    public static final String ENDED_BY = "conductor.endedBy";
+    public static final String ENDED_BY_CONDITION = "condition";
+
     private static final StackWalker WALKER = StackWalker.getInstance();
 
     private Entries() {}

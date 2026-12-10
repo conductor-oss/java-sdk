@@ -161,7 +161,15 @@ test server ignores the key as well.
   per-workflow message queue (`JdbcWorkflowMessageQueueDAO`, SQLite, Postgres and MySQL) inside a
   decide, which wakes and offers the handler marker. The handler lane's poll claims the messages under
   `handlers#<n>`, fenced by `n`. `awaitCondition` waits are completed through the handler
-  completion's `releases`.
+  completion's `releases`, and so are human tasks waited for with `awaitUnless`.
+
+### S4. Release status (open)
+
+- A handler completion's release of an `awaitUnless` human task asks for `status: SKIPPED`. The
+  server ignores the field today and completes the task, so the execution shows an approval that
+  nobody gave as COMPLETED. Wanted: honour `SKIPPED` for HUMAN and WAIT tasks only, and complete
+  anything else as now. The SDK reads the outcome from the task's output
+  (`conductor.endedBy: condition`), so it works before and after this change.
 
 ### S3. JOIN any-of (removed)
 

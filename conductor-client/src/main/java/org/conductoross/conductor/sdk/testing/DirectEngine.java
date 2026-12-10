@@ -33,6 +33,7 @@ import java.util.function.Supplier;
 
 import org.conductoross.conductor.sdk.Backoff;
 import org.conductoross.conductor.sdk.Functions;
+import org.conductoross.conductor.sdk.HumanOutcome;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.internal.Command;
@@ -121,6 +122,9 @@ final class DirectEngine implements Engine {
             throw new Command.Capture(cmd);
         }
         settleGroup();
+        if (cmd.until != null && cmd.until.getAsBoolean()) {
+            return HumanOutcome.condition(); // as Replayer.call: already true, no task
+        }
         // numbered like Replayer.call: x, x_2, x_3 by how many came before
         String ref = alloc(cmd.ref());
         return execute(cmd, ref);
@@ -155,9 +159,11 @@ final class DirectEngine implements Engine {
                             && def.get("timeoutSeconds") instanceof Number seconds) {
                         skipped = skipped.plusSeconds(seconds.longValue());
                     }
-                    yield Optional.empty();
+                    // with awaitUnless, signals were applied before the code started: only the timeout is left
+                    yield cmd.until != null ? HumanOutcome.timeout() : Optional.empty();
                 }
-                yield Optional.ofNullable(Json.convert(a.value, cmd.resultType));
+                Object answer = Json.convert(a.value, cmd.resultType);
+                yield cmd.until != null ? HumanOutcome.answered(answer) : Optional.ofNullable(answer);
             }
             case HTTP -> {
                 DurableTestEnvironment.Answer a = answer("http:", cmd, ref);
@@ -450,6 +456,7 @@ final class DirectEngine implements Engine {
             throw new IllegalArgumentException("the repeatUntil body must make exactly one task call");
         } catch (Command.Capture c) {
             check = c.command;
+            check.assertRepeatable();
         } finally {
             capture = false;
         }

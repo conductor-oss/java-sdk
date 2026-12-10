@@ -1861,6 +1861,9 @@ final class Evaluator {
         State s = frameState;
         int pc = framePc;
         String site = f.site(pc);
+        if (cmd.until != null) {
+            throw refuse(f, pc, "awaitUnless is not compiled yet", null);
+        }
         if (cmd.optional || cmd.timeoutIsEmpty || cmd.emptyIsEmpty) {
             throw refuse(f, pc, "a " + cmd.kind + " call whose result is Optional is not compiled yet", null);
         }

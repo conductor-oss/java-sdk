@@ -160,6 +160,7 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 | `external(ref).await(T.class, timeout)` | WAIT completed by `POST /api/tasks/{workflowId}/{ref}/COMPLETED` | when completed or timed out |
 | `awaitCondition(() -> ..., timeout)` | WAIT completed by the handler lane | when the condition holds or times out |
 | `human(ref)...await(T, timeout)` | HUMAN with a retry-style timeout policy, so a timeout is an empty result, not a failed workflow | when answered or timed out |
+| `human(ref)...awaitUnless(T, timeout, () -> ...)` | HUMAN as `await`, marked `metadata.until`; a handler run whose condition holds releases it with `status: SKIPPED` and `conductor.endedBy: condition` in its output. A server that does not know the status completes it, and the output still says why. A condition that already holds creates no task | when answered, when the condition holds, or timed out; `HumanOutcome.ended()` says which |
 | `http(ref).get/post(...).as(T)` / `.asJson()` | HTTP | when the call completes |
 | `event(ref).to(sink).send(payload)` | EVENT | never |
 | `llm(ref).model(...).prompt(...).as(T)`; `.messages(history)` for a conversation; `.tools(Tool.of(Tasks::m, "..."))` and `.reply()` for the tools the model asks for, run by `call.run()` | LLM_CHAT_COMPLETE | when the call completes |
