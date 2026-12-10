@@ -1,8 +1,9 @@
 name: Native Workflow Server Tests
 
-# Runs the native workflow suites (:harness:serverTest) against a released Conductor OSS server.
-# The tests start the server jar (JDK 25) and the AI stub (Python) themselves
-# (servertest.LiveServer), so this job needs no Docker and no secrets.
+# Runs the native workflow suites (:harness:serverTest) against a Conductor OSS server built from
+# the server repository's main branch: no released server has native workflows yet. The tests
+# start the server jar (JDK 25) and the AI stub (Python) themselves (servertest.LiveServer), so
+# this job needs no Docker and no secrets.
 #
 # It runs only for changes that can affect native workflows: the client, the harness and the
 # native examples.
@@ -15,8 +16,8 @@ on:
       - '.github/workflows/native-server-tests.yml'
   workflow_dispatch:
     inputs:
-      conductor_version:
-        description: 'Conductor OSS server version (default: the pinned version)'
+      conductor_ref:
+        description: 'Branch, tag or commit of conductor-oss/conductor to build the server from (default: main)'
         required: false
         type: string
 
@@ -29,8 +30,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The one place the server version is written. The server must have native workflows.
-  CONDUCTOR_SERVER_VERSION: ${{ inputs.conductor_version || '3.35.0-rc2' }}
+  # The one place the server's source is written. When a released server has native workflows,
+  # download its jar from Maven Central instead, as agent-e2e.yml does.
+  CONDUCTOR_REPOSITORY: conductor-oss/conductor
+  CONDUCTOR_REF: ${{ inputs.conductor_ref || 'main' }}
 
 jobs:
   native-server-tests:
@@ -55,18 +58,42 @@ jobs:
             25
             21
 
+      # The commit is the cache key: the server is built once per commit of its repository.
+      - name: Resolve the server commit
+        id: server
+        run: |
+          sha=$(git ls-remote "https://github.com/${CONDUCTOR_REPOSITORY}" "$CONDUCTOR_REF" | head -1 | cut -f1)
+          # not a branch or a tag: take it as a commit
+          sha=${sha:-$CONDUCTOR_REF}
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "CONDUCTOR_SERVER_COMMIT=$sha" >> "$GITHUB_ENV"
+          echo "Server: ${CONDUCTOR_REPOSITORY} ${CONDUCTOR_REF} at $sha"
+
       - name: Cache server JAR
         id: jar_cache
         uses: actions/cache@v4
         with:
           path: conductor-server.jar
-          key: conductor-oss-server-${{ env.CONDUCTOR_SERVER_VERSION }}
+          key: conductor-oss-server-built-${{ steps.server.outputs.sha }}
 
-      - name: Download server JAR from Maven Central
+      - name: Checkout the server
         if: steps.jar_cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.CONDUCTOR_REPOSITORY }}
+          ref: ${{ steps.server.outputs.sha }}
+          path: conductor-server-src
+          persist-credentials: false
+
+      - name: Build the server JAR
+        if: steps.jar_cache.outputs.cache-hit != 'true'
+        working-directory: conductor-server-src
         run: |
-          curl -fL --retry 3 -o conductor-server.jar \
-            "https://repo1.maven.org/maven2/org/conductoross/conductor-server/${CONDUCTOR_SERVER_VERSION}/conductor-server-${CONDUCTOR_SERVER_VERSION}-boot.jar"
+          JAVA_HOME="$JAVA_HOME_25_X64" ./gradlew :conductor-server:bootJar -x test \
+            -Dorg.gradle.jvmargs=-Xmx2g --no-daemon
+          cp server/build/libs/conductor-server-*-boot.jar ../conductor-server.jar
+          # the SDK build must not see the server's sources
+          cd .. && rm -rf conductor-server-src
 
       - name: Run the server tests
         run: ./gradlew :harness:serverTest -PconductorServerJar="$PWD/conductor-server.jar"
@@ -95,7 +122,9 @@ jobs:
                   first = re.sub(r'localhost:\d+', 'localhost:<port>', first)
                   messages[first[:160].replace('|', '/')] += 1
           print('## Native workflow server tests')
-          print(f'Server: `{__import__("os").environ["CONDUCTOR_SERVER_VERSION"]}`. '
+          import os
+          print(f'Server: `{os.environ["CONDUCTOR_REPOSITORY"]}` `{os.environ["CONDUCTOR_REF"]}` '
+                f'at `{os.environ.get("CONDUCTOR_SERVER_COMMIT", "?")[:9]}`. '
                 f'**{total} tests, {failed} failed, {skipped} skipped.**')
           if total == 0:
               print('No test results: the build failed before the tests ran. See the step log.')
