@@ -330,6 +330,10 @@ public final class Conductor implements AutoCloseable {
      * is named through a stub, as the rest of the workflow calls it: {@code forEach("labels",
      * items, tasks::labelItem)}; the stub is not called. The task method takes the item as its
      * only parameter. For items in parallel, use {@link #fanOut}.
+     *
+     * <p>The items are read once, here: {@code @Signal} and {@code @Update} handlers and
+     * {@code @Variable} changes made later do not reach the loop, and a {@code @Query} sees the
+     * values from when the loop started.
      */
     @SuppressWarnings("unchecked")
     public static <I, R> List<R> forEach(String name, List<I> items, Functions.TaskOf<I, R> task) {
@@ -352,6 +356,11 @@ public final class Conductor implements AutoCloseable {
      * <p>Returns the last result: the one the condition held for, or, when the attempts ran out,
      * the last one, the condition still false. A check that failed is retried as a task; when the
      * last attempt's check failed, this throws its {@link TaskFailure}.
+     *
+     * <p>The call's input is evaluated once, here: {@code @Signal} and {@code @Update} handlers and
+     * {@code @Variable} changes do not reach the passes, and a {@code @Query} sees the values from
+     * when the loop started. A loop that must react to messages is a plain Java loop or a {@link
+     * #doWhile}, under the server's cap.
      */
     @SuppressWarnings("unchecked")
     public static <T> T repeatUntil(Supplier<T> body, Pred<T> until, Backoff backoff) {
@@ -377,6 +386,11 @@ public final class Conductor implements AutoCloseable {
      *
      * For one task the server repeats on its own, waking the code once at the end, use {@link
      * #forEach} or {@link #repeatUntil}.
+     *
+     * <p>As in a plain Java loop, each task call, branch and wait in the body adds entries to the
+     * execution's definition, which the server caps at
+     * {@code conductor.app.nativeWorkflow.maxDefinitionTasks}. A continuation that would pass the
+     * cap fails the execution, and a retry cannot recover it.
      */
     public static void doWhile(String name, Functions.CaseAction body, Functions.Condition condition) {
         CodeLoops.Named loop = CodeLoops.enter(name, body, condition);

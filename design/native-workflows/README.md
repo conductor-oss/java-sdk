@@ -186,9 +186,10 @@ value that came from something unrecorded cannot move a retry or rerun to anothe
 
 Input and output mapping: a `@Workflow` method with one record parameter takes the record's fields
 as the workflow input, which is how the JSON kitchensink's `{"mod", "oddEven", "task2Name"}` maps
-onto `KitchenSinkInput`. Several parameters map by name. The return value is the workflow output.
-Task methods map the same way. Parameter names need `-parameters` or `@InputParam`, as today, and
-registration fails fast with that message when neither is present.
+onto `KitchenSinkInput`. A null record and a record of nulls are the same input `{}`: the method
+receives a record whose fields are null. Several parameters map by name. The return value is the
+workflow output. Task methods map the same way. Parameter names need `-parameters` or
+`@InputParam`, as today, and registration fails fast with that message when neither is present.
 
 Method references and overloads: a `@WorkerTask` or `@Workflow` method that is overloaded cannot be
 referenced unambiguously, and the compiler says so. Do not overload them.
@@ -603,6 +604,21 @@ what a retry and a rerun do, and how to write a workflow that always takes the s
 5. Plain code in a `finally` block also runs each time the lane pauses, as the lane is torn down.
    Keep side effects out of it. An untaken case or arm is only read from the compiled code, so
    nothing in it runs.
+6. Tasks run at least once, as Conductor tasks do: a task whose worker is lost runs again on
+   another. Make side effects idempotent, for example by passing the task a key that the system
+   it calls uses to recognise a repeat.
+7. Loops in workflow code are capped. Each task call, branch and wait in a plain Java loop or a
+   `doWhile` adds entries to the execution's definition, and the server caps them at
+   `conductor.app.nativeWorkflow.maxDefinitionTasks` (the server's default was 5000 when this was
+   written). A continuation that would pass the cap fails the execution, and a retry cannot
+   recover it. The passes of `repeatUntil` and `forEach` run on the server and do not count.
+8. A server-side loop reads its input once. `repeatUntil` and `forEach` take their input when the
+   call is made: `@Signal` and `@Update` handlers and `@Variable` changes do not reach the loop,
+   and a `@Query` sees the values from when it started. A loop that must react to messages is a
+   plain Java loop or a `doWhile`, under the cap of rule 7.
+9. Lanes must not share mutable state. Lanes that add to one list leave it in a different order in
+   memory, on the server and after a replay. Return each lane's result through its `Future`, `join`
+   or `fanOut`, and combine the results after the `join`.
 
 ## The diagram
 
