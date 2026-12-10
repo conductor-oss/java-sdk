@@ -249,6 +249,9 @@ final class Pure {
         // boxing and unboxing
         if (boxOwner(owner0) && mi.name.equals("valueOf") && args.length == 1 && args[0] instanceof Sym sym
                 && Type.getArgumentTypes(mi.desc)[0].getSort() != Type.OBJECT) {
+            if (Type.getArgumentTypes(mi.desc)[0].getSort() == Type.CHAR && sym.expr() instanceof Expr.Js) {
+                return null; // JavaScript holds a computed char as its code (97, where the box holds 'a'): Java's
+            }
             return new Sym(sym.expr(), ev.loadType(Type.getReturnType(mi.desc)), false);
         }
         if (boxOwner(owner0) && mi.name.endsWith("Value") && args.length == 0 && recv instanceof Sym sym) {
