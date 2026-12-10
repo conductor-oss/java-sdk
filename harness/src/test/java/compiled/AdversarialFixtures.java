@@ -1293,4 +1293,29 @@ public final class AdversarialFixtures {
             throw new IllegalStateException("no code in the text");
         }
     }
+
+    /** Text made of values JavaScript computes, kept in a variable and used again in text. */
+    public static class TextOfComputedValues {
+        private final Tasks tasks;
+
+        public TextOfComputedValues(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_text_of_computed_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            String rest = (n % 7) + "12";
+            String same = "eq:" + "ab".equals(text);
+            tasks.echo("between");
+            return tasks.echo("r|" + rest + "|" + same);
+        }
+
+        @Workflow(name = "adv_text_of_computed", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            String rest = (n % 7) + "12";
+            String same = "eq:" + "ab".equals(text);
+            tasks.echo("between");
+            return tasks.echo("r|" + rest + "|" + same);
+        }
+    }
 }
