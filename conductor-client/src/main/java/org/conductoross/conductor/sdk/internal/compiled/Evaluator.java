@@ -1310,6 +1310,69 @@ final class Evaluator {
                 s.fields.put(fi.name, new Sym(new Expr.Tainted(why, f.site(i)), Object.class, true));
             }
         }
+        taintChangedCollections(f, s, from, to, why);
+    }
+
+    /** Methods of java.util collections that change them. */
+    private static final Set<String> CHANGES_A_COLLECTION = Set.of("add", "addAll", "addFirst", "addLast", "put",
+            "putAll", "putIfAbsent", "remove", "removeAll", "removeIf", "retainAll", "clear", "set", "replaceAll", "sort",
+            "compute", "computeIfAbsent", "computeIfPresent", "merge", "replace");
+
+    /**
+     * A list or map built here that Java alone may change between {@code from} and {@code to}: the
+     * region loads it, and a call there (add, put, a helper) changes it with no store the region
+     * shows. Every reference to it is Java's from here on, as a local the region stores is.
+     */
+    private void taintChangedCollections(Frame f, State s, int from, int to, String why) {
+        Set<Fresh> reached = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        String site = null;
+        boolean changes = false;
+        for (int i = from; i < to && i < f.code.size(); i++) {
+            AbstractInsnNode insn = f.code.get(i);
+            Value loaded = insn instanceof VarInsnNode v && v.getOpcode() == Opcodes.ALOAD ? s.locals[v.var]
+                    : insn instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.GETFIELD ? s.fields.get(fi.name)
+                    : null;
+            if (loaded instanceof Fresh fr && reach(fr, reached) && site == null) {
+                site = f.site(i);
+            }
+            changes |= insn instanceof MethodInsnNode mi && mi.owner.startsWith("java/util/")
+                    && CHANGES_A_COLLECTION.contains(mi.name);
+        }
+        if (reached.isEmpty()) {
+            return;
+        }
+        for (Fresh fr : reached) {
+            if (fr.held && changes) {
+                throw refuse(f, from, "changes a list or map after putting it in a record or another collection",
+                        "finish the list before you make the record");
+            }
+        }
+        Value java = new Sym(new Expr.Tainted(why, site), Object.class, true);
+        for (int i = 0; i < s.locals.length; i++) {
+            if (s.locals[i] instanceof Fresh fr && reached.contains(fr)) {
+                s.locals[i] = java;
+            }
+        }
+        s.fields.replaceAll((name, v) -> v instanceof Fresh fr && reached.contains(fr) ? java : v);
+        s.stack.replaceAll(v -> v instanceof Fresh fr && reached.contains(fr) ? java : v);
+    }
+
+    /** Adds a collection and the collections it holds; true when it was not reached before. */
+    private static boolean reach(Fresh fr, Set<Fresh> reached) {
+        if (!reached.add(fr)) {
+            return false;
+        }
+        fr.items.forEach(v -> {
+            if (v instanceof Fresh inner) {
+                reach(inner, reached);
+            }
+        });
+        fr.entries.values().forEach(v -> {
+            if (v instanceof Fresh inner) {
+                reach(inner, reached);
+            }
+        });
+        return true;
     }
 
     /** Calls the server makes cannot sit in code only Java runs. */
