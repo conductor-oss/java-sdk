@@ -124,6 +124,22 @@ class CompilerTest {
         }
     }
 
+    /** Chars Java computes, passed to a task. */
+    public static class ComputedCharToTask {
+        private final Tasks tasks;
+
+        public ComputedCharToTask(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_computed_char_to_task")
+        public String run(@InputParam("n") int n) {
+            tasks.mark((char) (n + 63));
+            tasks.mark(n > 3 ? (char) (n + 63) : 'Z');
+            return tasks.mark((char) ('A' + 2));
+        }
+    }
+
     public static class Hello {
         private final Tasks tasks;
 
@@ -326,6 +342,15 @@ class CompilerTest {
         assertEquals(Map.of("mark", "${compute.output.result}"), task(tasks, "ct_mark").get("inputParameters"));
         String expression = String.valueOf(((Map<?, ?>) task(tasks, "compute").get("inputParameters")).get("expression"));
         assertTrue(expression.contains("J.cstr("), expression);
+    }
+
+    @Test
+    void aCharJavaComputesReachesATaskThroughJava() {
+        Compiler.Compiled c = compile(ComputedCharToTask.class);
+        List<Map<String, Object>> tasks = tasks(c);
+        // the casts are computed by Java, which passes the character; the constant is folded
+        assertTrue(all(tasks, "name").contains("ct_mark"), String.valueOf(tasks));
+        assertTrue(String.valueOf(c.definition).contains("mark=C"), String.valueOf(c.definition));
     }
 
     @Test

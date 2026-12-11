@@ -3499,6 +3499,9 @@ final class Evaluator {
     }
 
     private Value charOut(Value v) {
+        if (taintOf(v) != null) { // computed by Java, which passes the character itself
+            return v;
+        }
         if (v instanceof Concrete c && c.value() instanceof Integer i) {
             return new Concrete((char) i.intValue());
         }
