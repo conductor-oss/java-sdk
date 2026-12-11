@@ -371,6 +371,70 @@ class TestEnvironmentTest {
         }
     }
 
+    /** The first call removed, and rp_a called again at the end: each call takes the result before its own. */
+    public static class ReplaySameTaskFirstRemoved {
+        static String second;
+        static String third;
+        private final ReplayTasks tasks;
+        public ReplaySameTaskFirstRemoved(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_order_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            second = tasks.a("two");
+            third = tasks.a("three");
+            return second + "," + third;
+        }
+    }
+
+    /** The first call removed, and rp_b called at the end: the recording has no rp_b. */
+    public static class ReplaySameTaskFirstRemovedThenOtherTask {
+        private final ReplayTasks tasks;
+        public ReplaySameTaskFirstRemovedThenOtherTask(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_order_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            String second = tasks.a("two");
+            return second + "," + tasks.b("three");
+        }
+    }
+
+    /** A call of rp_a added between the two: the last call has no recording left. */
+    public static class ReplaySameTaskCallAdded {
+        private final ReplayTasks tasks;
+        public ReplaySameTaskCallAdded(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_order_wf", version = 1)
+        public String run(@InputParam("x") String x) {
+            String first = tasks.a("one");
+            tasks.a("added");
+            return first + "," + tasks.a("two");
+        }
+    }
+
+    @Test
+    void removingACallWhenItsTaskIsCalledAgainReplaysWithEachLaterCallGettingTheResultBeforeIt() throws IOException {
+        Path exec = recordSameTaskTwiceExecution();
+        assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplaySameTaskFirstRemoved.class, exec));
+        assertEquals("a:one", ReplaySameTaskFirstRemoved.second);
+        assertEquals("a:two", ReplaySameTaskFirstRemoved.third);
+    }
+
+    @Test
+    void removingACallWhenAnotherTaskIsCalledInItsPlaceIsDetectedAsABreakingChange() throws IOException {
+        Path exec = recordSameTaskTwiceExecution();
+        AssertionError e = assertThrows(AssertionError.class,
+            () -> DurableReplay.assertCompatible(ReplaySameTaskFirstRemovedThenOtherTask.class, exec));
+        assertTrue(e.getMessage().contains("calls rp_b"), e.getMessage());
+    }
+
+    @Test
+    void addingACallOfATaskBeforeItsRecordedCallsIsDetectedAsABreakingChange() throws IOException {
+        Path exec = recordSameTaskTwiceExecution();
+        AssertionError e = assertThrows(AssertionError.class,
+            () -> DurableReplay.assertCompatible(ReplaySameTaskCallAdded.class, exec));
+        assertTrue(e.getMessage().contains("calls rp_a"), e.getMessage());
+    }
+
     @Test
     void swappingTwoCallsOfTheSameTaskReplaysWithEachGettingTheOthersResult() throws IOException {
         Path exec = recordSameTaskTwiceExecution();
@@ -406,17 +470,21 @@ class TestEnvironmentTest {
 
     private static Path export(DurableTestEnvironment env, String workflowId) throws IOException {
         ConductorClient client = ConductorClient.builder().basePath(env.server().url()).build();
-        var resp = client.execute(
-            ConductorClientRequest.builder()
-                .method(ConductorClientRequest.Method.GET)
-                .path("/workflow/" + workflowId)
-                .addQueryParam("includeTasks", true)
-                .build(),
-            new TypeReference<Map<String, Object>>() {});
-        client.shutdown();
-        Path file = Files.createTempFile("rp-exec-", ".json");
-        Files.writeString(file, Json.MAPPER.writeValueAsString(resp.getData()));
-        return file;
+        try {
+            var resp = client.execute(
+                ConductorClientRequest.builder()
+                    .method(ConductorClientRequest.Method.GET)
+                    .path("/workflow/" + workflowId)
+                    .addQueryParam("includeTasks", true)
+                    .build(),
+                new TypeReference<Map<String, Object>>() {});
+            Path file = Files.createTempFile("rp-exec-", ".json");
+            file.toFile().deleteOnExit();
+            Files.writeString(file, Json.MAPPER.writeValueAsString(resp.getData()));
+            return file;
+        } finally {
+            client.shutdown();
+        }
     }
 
     private static Path recordV1Execution() throws IOException {

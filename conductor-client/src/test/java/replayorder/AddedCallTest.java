@@ -33,9 +33,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * A call added before the point an execution has reached is held when a later call of the same
- * task is replayed from a continuation already applied. When the execution is about to continue
- * from that later call, the added call takes its result and the later call is scheduled again,
- * with no divergence. This pins that behaviour; determinism.md (rule 7) describes it.
+ * task is replayed from a continuation already applied ({@code TestEnvironmentTest}
+ * {@code addingACallOfATaskBeforeItsRecordedCallsIsDetectedAsABreakingChange}). When the execution
+ * is about to continue from that later call, the added call takes its result and the later call is
+ * scheduled again, with no divergence. This pins that second case; determinism.md (rule 7)
+ * describes both.
+ *
+ * <p>It builds the execution by hand, as the server keeps it, rather than recording one: the case
+ * shows only when a new build processes the continuation an execution recorded by the old build is
+ * waiting on. {@code DurableReplay} replays applied continuations only, and an in-memory server
+ * runs one build for the whole execution.
  */
 @SuppressWarnings("unchecked")
 class AddedCallTest {
@@ -81,6 +88,9 @@ class AddedCallTest {
         }
     }
 
+    /** The continuation that follows ac_a_2: the one the execution is about to process. */
+    private static final int NEXT_CONTINUATION = 3;
+
     @Test
     void aCallAddedBeforeTheLastCallOfItsTaskTakesThatCallsResultAndTheLastCallRunsAgain() throws Exception {
         // the recorded code's first two continuations, run as the server would apply them
@@ -102,7 +112,7 @@ class AddedCallTest {
         Added.added = null; // so the assertions below see only the continuation that follows
         Added.second = null;
 
-        Replayer.Outcome c3 = new Replayer(added, added.newInstance(), exec).process("main", 3);
+        Replayer.Outcome c3 = new Replayer(added, added.newInstance(), exec).process("main", NEXT_CONTINUATION);
 
         assertNull(c3.output.get("error"));
         assertEquals("a:two", Added.added);
