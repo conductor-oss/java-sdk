@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
+import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -82,6 +83,49 @@ class HumanAwaitUnlessTest {
             TestRun<String> run = env.start(Approval::run, "laptop");
             run.signal(Approval::withdraw);
             assertEquals("withdrawn", run.result());
+            assertEquals(List.of("SKIPPED", "condition"), approval(env, run));
+        }
+    }
+
+    public static class NotifyTasks {
+        @WorkerTask("hu_notify")
+        public String notify(@InputParam("x") String x) {
+            return "notified(" + x + ")";
+        }
+    }
+
+    public static class ApprovalThenNotify {
+        private final NotifyTasks tasks;
+
+        @Variable
+        boolean withdrawn;
+
+        public ApprovalThenNotify(NotifyTasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Signal
+        public void withdraw() {
+            withdrawn = true;
+        }
+
+        @Workflow(name = "hu_approval_then_notify")
+        public String run(@InputParam("item") String item) {
+            HumanOutcome<Map> o = Conductor.human("approve").awaitUnless(Map.class, Duration.ofHours(1), () -> withdrawn);
+            return tasks.notify(item + ":" + o.ended());
+        }
+    }
+
+    @Test
+    void theCodeCallsATaskAfterTheConditionClosesTheHumanTaskAsSkipped() {
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()
+                .workflows(ApprovalThenNotify.class)
+                .tasks(new NotifyTasks())) {
+            env.server().engine.honoursReleaseStatus = true;
+            TestRun<String> run = env.start(ApprovalThenNotify::run, "laptop");
+            awaitPending(env, run);
+            run.signal(ApprovalThenNotify::withdraw);
+            assertEquals("notified(laptop:CONDITION)", run.result());
             assertEquals(List.of("SKIPPED", "condition"), approval(env, run));
         }
     }
