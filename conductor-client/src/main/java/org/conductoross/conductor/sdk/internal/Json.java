@@ -107,6 +107,18 @@ public final class Json {
         return converted(value, javaType);
     }
 
+    /**
+     * A server's answer (an HTTP body, a model's reply) as {@code type}. The server parses an
+     * answer that is JSON, so text asked of an object or an array is that JSON, as text.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> T convertAnswer(Object value, Type type) {
+        if (type == String.class && (value instanceof Map<?, ?> || value instanceof List<?>)) {
+            return (T) MAPPER.writeValueAsString(value);
+        }
+        return convert(value, type);
+    }
+
     @SuppressWarnings("unchecked")
     public static Map<String, Object> map(Object value) {
         if (value == null) {
