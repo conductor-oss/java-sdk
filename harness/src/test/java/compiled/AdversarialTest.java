@@ -75,7 +75,7 @@ class AdversarialTest {
         AdversarialFixtures.NarrowingUnbox.class, AdversarialFixtures.EnumFailCase.class, AdversarialFixtures.Coverage.class,
         AdversarialFixtures.GlueThenLambda.class, AdversarialFixtures.LambdaSiteCount.class, AdversarialFixtures.VoidValidator.class,
         AdversarialFixtures.UnusedParse.class, AdversarialFixtures.LateThrow.class, AdversarialFixtures.StaticConfig.class,
-        AdversarialFixtures.NullConcat.class, AdversarialFixtures.CustomExceptions.class, AdversarialFixtures.SealedSwitch.class,
+        AdversarialFixtures.NullConcat.class, AdversarialFixtures.TextOfComputedValues.class, AdversarialFixtures.CustomExceptions.class, AdversarialFixtures.SealedSwitch.class,
     };
 
     /**
@@ -770,6 +770,17 @@ class AdversarialTest {
         for (String s : new String[] {"see [code]", "nothing"}) {
             p.same(s, () -> conductor.start(AdversarialFixtures.RefThrow::nativeRun, s),
                     () -> conductor.start(AdversarialFixtures.RefThrow::compiledRun, s));
+        }
+        p.check();
+    }
+
+    @Test
+    void textOfComputedValues() {
+        Pairs p = new Pairs("TextOfComputedValues");
+        for (Object[] in : List.of(new Object[] {5, "ab"}, new Object[] {-9, "x"}, new Object[] {0, null})) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.TextOfComputedValues::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.TextOfComputedValues::compiledRun, (Integer) in[0], (String) in[1]));
         }
         p.check();
     }

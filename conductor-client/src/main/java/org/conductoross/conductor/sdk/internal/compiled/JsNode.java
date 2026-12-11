@@ -51,6 +51,10 @@ sealed interface JsNode {
         /** The JavaScript for a node, binding what it reads. */
         String js(JsNode node) {
             return switch (node) {
+                // a value JavaScript computes, alone or in text, is computed here: only what the
+                // server can place (constants, paths, text of those) is bound
+                case Bind b when b.value() instanceof Expr.Js computed -> js(computed.node());
+                case Bind b when b.value() instanceof Expr.Tmpl text && !Expr.placeable(text) -> js(concatenation(text));
                 case Bind b -> "$." + bind(Expr.server(b.value()));
                 case Const c -> {
                     Object v = c.value();
@@ -81,6 +85,21 @@ sealed interface JsNode {
                 case Not n -> "!(" + js(n.a()) + ")";
                 case Cond c -> "(" + js(c.test()) + " ? " + js(c.a()) + " : " + js(c.b()) + ")";
             };
+        }
+
+        /**
+         * Text with a computed part, as JavaScript: its parts joined. A computed part is already
+         * text (the template holds it converted); any other part is written as the server writes it.
+         */
+        private static JsNode concatenation(Expr.Tmpl text) {
+            JsNode out = new Const("");
+            for (Object part : text.parts()) {
+                JsNode node = part instanceof String s ? new Const(s)
+                        : part instanceof Expr.Js computed ? computed.node()
+                        : new Call("str", List.of(new Bind((Expr) part)));
+                out = new Op("+", out, node);
+            }
+            return out;
         }
 
         /** Binds a value (its server form) under a short name, once per distinct value. */
