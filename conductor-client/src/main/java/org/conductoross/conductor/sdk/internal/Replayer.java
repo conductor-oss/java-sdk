@@ -2098,9 +2098,15 @@ public final class Replayer {
             loop.put("taskReferenceName", loopRef);
             loop.put("type", "DO_WHILE");
             loop.put("inputParameters", new LinkedHashMap<>());
+            String result = "$." + checkRef;
+            if (check.httpBody) {
+                result = "((" + result + "['response'] || {})['body'] || {})";
+            } else if (check.outputKey != null) {
+                result = "(" + result + "['" + check.outputKey + "'] || {})";
+            }
             loop.put(
                     "loopCondition",
-                    "$." + checkRef + "['" + property + "'] != true && $." + loopRef + "['iteration'] < " + b.attempts());
+                    result + "['" + property + "'] != true && $." + loopRef + "['iteration'] < " + b.attempts());
             loop.put("loopOver", List.of(backoffTask, waitTask, checkTask));
             loop.put("metadata", Entries.metadata(id));
             return loop;

@@ -50,7 +50,8 @@ final class ServerEngine {
     private static final Pattern PIN_DOMAIN = Pattern.compile("[A-Za-z0-9_.-]{1,100}");
     private static final Pattern REF_EXPRESSION = Pattern.compile("^\\$\\{([A-Za-z0-9_]+)\\.output\\.([A-Za-z0-9_]+)}$");
     private static final Pattern REPEAT_CONDITION = Pattern.compile(
-            "\\$\\.([A-Za-z0-9_]+)\\['([^']+)'] != true && \\$\\.([A-Za-z0-9_]+)\\['iteration'] < (\\d+)");
+            "\\$\\.([A-Za-z0-9_]+)((?:\\['[^']+'])+) != true && \\$\\.([A-Za-z0-9_]+)\\['iteration'] < (\\d+)");
+    private static final Pattern CONDITION_KEY = Pattern.compile("\\['([^']+)']");
     private static final Pattern BACKOFF = Pattern.compile(
             "Math\\.round\\(([0-9.]+) \\* Math\\.pow\\(([0-9.]+), i - 1\\)\\); return Math\\.max\\(1, Math\\.min\\(s, ([0-9.]+)\\)\\)");
     private static final Set<String> TERMINAL = Set.of(
@@ -799,12 +800,16 @@ final class ServerEngine {
         if ("false".equals(condition)) {
             return false;
         }
-        Matcher m = REPEAT_CONDITION.matcher(condition);
+        Matcher m = REPEAT_CONDITION.matcher(condition.replace("(", "").replace(" || {})", ""));
         if (!m.find()) {
             return null;
         }
         Row check = run.latest(m.group(1) + passSuffix);
-        Object done = check == null ? null : check.output.get(m.group(2));
+        Object done = check == null ? null : check.output;
+        Matcher key = CONDITION_KEY.matcher(m.group(2));
+        while (key.find()) {
+            done = done instanceof Map<?, ?> map ? map.get(key.group(1)) : null;
+        }
         return !Boolean.TRUE.equals(done) && loop.iteration < Integer.parseInt(m.group(4));
     }
 
