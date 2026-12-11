@@ -575,7 +575,7 @@ class SwitchOnTest {
         // every frame here is in the SDK's package, so no frame is workflow code: there is no line to name
         assertTrue(e.getMessage().startsWith("The running code differs from what this execution recorded: it calls shipB,"),
                 e.getMessage());
-        assertTrue(e.getMessage().endsWith(" but the recording has shipA there." + Replayer.HELD_ENDING),
+        assertTrue(e.getMessage().endsWith(" but the recording has shipA there." + Replayer.HELD_ENDING_NO_LINE),
                 e.getMessage());
     }
 }
