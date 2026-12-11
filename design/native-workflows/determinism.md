@@ -282,7 +282,8 @@ A new build runs against the recordings of the executions the old build started.
 | a log line, a refactoring, a renamed local variable or method | unaffected |
 | a plain `if` or `switch` renamed, added or removed, with the same calls made | unaffected |
 | a call added, removed or reordered **after** the point they have reached | unaffected |
-| a call removed **before** the point they have reached | held: the code and the recording disagree |
+| a call removed **before** the point they have reached | held, unless the code's call at that point is of the removed call's task |
+| a call removed **before** the point they have reached, and the code's call at that point is of the same task | **not detected:** each later call of that task takes the result recorded for the one before it; calls of other tasks keep theirs |
 | a call added **before** the point they have reached | held |
 | a call added **before** the point they have reached, to the task whose result they are about to continue from | **not detected:** the added call takes that result, and the call it displaced is scheduled again |
 | calls reordered **before** the point they have reached | **not detected.** Calls of different tasks each keep their own result; two calls of the same task swap results, with no error |
@@ -366,9 +367,10 @@ deterministic.
   workflow.
 
 For these the recording is the net: a run that calls a different task, or one the recording does
-not have, is held and named, and a replay test finds it before production does. Three changes
-are not detected (rule 7): the same task called in another order, a call with another input, and
-a call added to the task the execution is about to continue from.
+not have, is held and named, and a replay test finds it before production does. Four changes
+are not detected (rule 7): the same task called in another order, a call with another input, a
+call added to the task the execution is about to continue from, and a call removed when the code
+calls its task again at the point the execution has reached.
 
 ## Testing
 
@@ -420,5 +422,6 @@ Two causes, told apart by whether the code changed:
 - The workers warn about direct clock and random calls at start; `strictDeterminism=true` refuses
   the workflow instead.
 - A run that calls a different task, or one the recording does not have, is held. The same task
-  called in another order, a call with another input, and a call added to the task the execution
-  is about to continue from are not detected: each call gets a recorded result.
+  called in another order, a call with another input, a call added to the task the execution
+  is about to continue from, and a call removed when the code calls its task again at that point
+  are not detected: each call gets a recorded result.
