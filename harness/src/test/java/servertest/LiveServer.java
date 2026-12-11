@@ -294,11 +294,15 @@ public final class LiveServer {
         }));
     }
 
-    /** Waits for the server's health check, for up to two minutes; fails at once if it exits. */
+    /**
+     * Waits for the server's health check, for up to five minutes; fails at once if it exits. A suite's
+     * own server starts while the other suites load the machine: on a CI runner it can take over two
+     * minutes where it takes 30 s alone.
+     */
     private static void awaitHealthy(String api, Process server) {
         java.net.http.HttpClient http = java.net.http.HttpClient.newHttpClient();
         java.net.http.HttpRequest health = java.net.http.HttpRequest.newBuilder(java.net.URI.create(api + "/health")).build();
-        long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
+        long deadline = System.nanoTime() + Duration.ofMinutes(5).toNanos();
         while (System.nanoTime() < deadline) {
             if (!server.isAlive()) {
                 throw new IllegalStateException("the server exited with " + server.exitValue() + "; its log is " + LOG.toAbsolutePath());
@@ -320,7 +324,7 @@ public final class LiveServer {
                 throw new IllegalStateException(e);
             }
         }
-        throw new IllegalStateException("the server was not healthy within two minutes; its log is " + LOG.toAbsolutePath());
+        throw new IllegalStateException("the server was not healthy within five minutes; its log is " + LOG.toAbsolutePath());
     }
 
     /** The logs are cleared once a run, by the first server: every server of the run appends to them. */
