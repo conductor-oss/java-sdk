@@ -88,12 +88,15 @@ public final class Replayer {
      * How a held execution's message ends: what to do for either cause of a divergence, a changed
      * build or code that is not deterministic.
      */
-    static final String HELD_ENDING = " Deploy a build that agrees with the recording; if the build did not change,"
-            + " the code is not deterministic: look before this line for a value that is not recorded.";
+    static final String HELD_ENDING = heldEnding("look before this line");
 
     /** {@link #HELD_ENDING} for a message that names no line. */
-    static final String HELD_ENDING_NO_LINE = " Deploy a build that agrees with the recording; if the build did not"
-            + " change, the code is not deterministic: look for a value that is not recorded.";
+    static final String HELD_ENDING_NO_LINE = heldEnding("look");
+
+    private static String heldEnding(String look) {
+        return " Deploy a build that agrees with the recording; if the build did not change, the code is not"
+                + " deterministic: " + look + " for a value that is not recorded.";
+    }
 
     /**
      * How a warning that a switch or loop kept to its recorded path ends. It names both causes,
@@ -790,13 +793,13 @@ public final class Replayer {
 
         /** The Java loops around the code that started this lane, which its stack cannot show. */
         List<String> startedInLoops = List.of();
-        /**
-         * The line of workflow code that started this branch, or null: what a divergence names when
-         * no frame of the branch's own stack is workflow code (a fanOut of a method reference).
-         */
-        String startedAt;
         /** The pass of each of those loops the lane was started in. */
         List<Integer> startedInPasses = List.of();
+        /**
+         * The line of workflow code that started this lane, or null: what a divergence names when
+         * no frame of the lane's own stack is workflow code (a fanOut of a method reference).
+         */
+        String startedAt;
         /** The loops the lane's last step was in, outermost first, and the pass of each it was in. */
         List<String> passLoops = List.of();
         List<Integer> passNums = List.of();
@@ -1203,9 +1206,9 @@ public final class Replayer {
         private Lane spawn(Group g, Supplier<?> laneBody) {
             Lane child = new Lane("fork_" + g.index + "." + g.members.size(), false, laneBody);
             child.startedInLoops = loopsHere();
+            child.startedInPasses = passesFor(child.startedInLoops);
             String here = Entries.site();
             child.startedAt = here != null ? here : startedAt;
-            child.startedInPasses = passesFor(child.startedInLoops);
             g.members.add(child);
             child.group = g;
             if (!groups.contains(g)) {
@@ -1370,11 +1373,18 @@ public final class Replayer {
          */
         private RuntimeException held(String codeDoes, String recordingHas) {
             String here = Entries.site(); // null when no frame on the stack is workflow code
-            String at = here != null
-                    ? "at " + here + " "
-                    : startedAt != null ? "at " + startedAt + ", in a branch started there, " : "";
+            String at;
+            String ending = HELD_ENDING;
+            if (here != null) {
+                at = "at " + here + " ";
+            } else if (startedAt != null) {
+                at = "at " + startedAt + ", in a branch started there, ";
+            } else {
+                at = "";
+                ending = HELD_ENDING_NO_LINE;
+            }
             return diverged("The running code differs from what this execution recorded: " + at + "it " + codeDoes
-                    + ", but the recording has " + recordingHas + " there." + (at.isEmpty() ? HELD_ENDING_NO_LINE : HELD_ENDING));
+                    + ", but the recording has " + recordingHas + " there." + ending);
         }
 
         private Map<String, Object> joinEntry(String joinRef) {
