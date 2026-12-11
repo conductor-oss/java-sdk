@@ -618,10 +618,11 @@ public final class Fixtures {
             tasks.mark(either);
             // chars Java computes: the task is passed the character all the same
             tasks.mark((char) (n + 63));
-            tasks.mark((char) ('A' + 2));
             tasks.mark(n > 3 ? (char) (n + 63) : 'Z');
             int code = tasks.count(text);
+            tasks.mark((char) code);
             tasks.mark((char) (code * 20));
+            tasks.mark((char) ('A' + 2)); // javac folds it to the literal
             return boxed;
         }
 
@@ -651,10 +652,11 @@ public final class Fixtures {
             tasks.mark(either);
             // chars Java computes: the task is passed the character all the same
             tasks.mark((char) (n + 63));
-            tasks.mark((char) ('A' + 2));
             tasks.mark(n > 3 ? (char) (n + 63) : 'Z');
             int code = tasks.count(text);
+            tasks.mark((char) code);
             tasks.mark((char) (code * 20));
+            tasks.mark((char) ('A' + 2)); // javac folds it to the literal
             return boxed;
         }
     }

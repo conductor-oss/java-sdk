@@ -68,6 +68,11 @@ class CompilerTest {
             return String.valueOf(mark);
         }
 
+        @WorkerTask("ct_code")
+        public int code(@InputParam("n") int n) {
+            return n + 63;
+        }
+
         @WorkerTask("ct_book")
         public String book(@InputParam("carrier") String carrier, @InputParam("orderId") String orderId) {
             return carrier + ":" + orderId;
@@ -136,6 +141,7 @@ class CompilerTest {
         public String run(@InputParam("n") int n) {
             tasks.mark((char) (n + 63));
             tasks.mark(n > 3 ? (char) (n + 63) : 'Z');
+            tasks.mark((char) tasks.code(n));
             return tasks.mark((char) ('A' + 2));
         }
     }
@@ -348,9 +354,13 @@ class CompilerTest {
     void aCharJavaComputesReachesATaskThroughJava() {
         Compiler.Compiled c = compile(ComputedCharToTask.class);
         List<Map<String, Object>> tasks = tasks(c);
-        // the casts are computed by Java, which passes the character; the constant is folded
-        assertTrue(all(tasks, "name").contains("ct_mark"), String.valueOf(tasks));
-        assertTrue(String.valueOf(c.definition).contains("mark=C"), String.valueOf(c.definition));
+        // each cast is computed by a glue task, which passes the character as Java does
+        for (String ref : List.of("ct_mark", "ct_mark_2", "ct_mark_3")) {
+            Object mark = ((Map<?, ?>) task(tasks, ref).get("inputParameters")).get("mark");
+            assertTrue(String.valueOf(mark).matches("\\$\\{glue_\\d+\\.output\\.input\\.mark}"), ref + ": " + mark);
+        }
+        // javac folds (char) ('A' + 2) to the literal
+        assertEquals(Map.of("mark", "C"), task(tasks, "ct_mark_4").get("inputParameters"));
     }
 
     @Test
