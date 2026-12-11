@@ -1035,9 +1035,10 @@ public final class Workers implements AutoCloseable {
                 LOGGER.debug("message {} of execution {} was already handled", id, exec.workflowId);
                 continue;
             }
-            // a query sent as a message must not change the execution:
-            // whatever its handler does to the instance is undone
-            Map<String, Object> beforeQuery = "query".equals(kind) ? spec.captureVariables(instance) : null;
+            // a query sent as a message must not change the execution, nor may a handler that
+            // throws: whatever the handler did to the instance is undone
+            Map<String, Object> before = spec.captureVariables(instance);
+            boolean undo = "query".equals(kind);
             try {
                 Method handler = spec.handler(kind, name);
                 Object value = Replayer.invokeHandler(instance, handler, payload.get("args"));
@@ -1048,9 +1049,10 @@ public final class Workers implements AutoCloseable {
             } catch (RuntimeException e) {
                 LOGGER.warn("handler {} {} of execution {} failed: {}", kind, name, exec.workflowId, e.toString());
                 replies.put(id, "signal".equals(kind) ? reply(null, null) : reply("error", e.toString()));
+                undo = true;
             } finally {
-                if (beforeQuery != null) {
-                    spec.restoreVariables(instance, beforeQuery);
+                if (undo) {
+                    spec.restoreVariables(instance, before);
                 }
             }
         }
