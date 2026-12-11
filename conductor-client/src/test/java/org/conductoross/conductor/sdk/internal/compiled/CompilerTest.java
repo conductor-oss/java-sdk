@@ -320,7 +320,8 @@ class CompilerTest {
     }
 
     private static Map<String, Object> task(List<Map<String, Object>> tasks, String ref) {
-        return tasks.stream().filter(t -> ref.equals(t.get("taskReferenceName"))).findFirst().orElseThrow();
+        return tasks.stream().filter(t -> ref.equals(t.get("taskReferenceName"))).findFirst()
+                .orElseThrow(() -> new AssertionError("no task " + ref));
     }
 
     private static List<String> all(List<Map<String, Object>> tasks, String key) {

@@ -494,7 +494,7 @@ final class Evaluator {
         if (raw == boolean.class) { // the JVM returns a boolean as an int
             v = v instanceof Concrete c && c.value() instanceof Integer i ? new Concrete(i != 0) : asJava(v, Type.BOOLEAN_TYPE);
         } else {
-            v = charOut(v, raw); // and a char as its code
+            v = charOutIfChar(v, raw); // a char or Character, which the JVM holds as its code
         }
         if (v instanceof Concrete c) {
             return Entries.escape(Json.encodeOutput(c.value()));
@@ -2866,7 +2866,7 @@ final class Evaluator {
                 for (int i = 0; i < args.length; i++) {
                     Class<?> param = m.getParameterTypes()[i];
                     // the JVM holds a char as its code: a worker, native or Java, is passed the character
-                    Value arg = charOut(args[i], param);
+                    Value arg = charOutIfChar(args[i], param);
                     real[i] = arg instanceof Concrete k ? toJava(k.value(), param)
                             : arg instanceof Fresh fr ? realCollection(fr, site)
                             : arg instanceof Sym sym ? numberMarker(sym, param)
@@ -3082,7 +3082,7 @@ final class Evaluator {
 
     /** A value as part of a server object or list. */
     private Expr exprOf(Value v, java.lang.reflect.Type type, String site) {
-        v = charOut(v, type);
+        v = charOutIfChar(v, type);
         return switch (v) {
             case Concrete c -> new Expr.Lit(Json.plain(c.value() instanceof Integer i && type == boolean.class ? i != 0 : c.value()));
             case Sym s -> s.expr();
@@ -3494,7 +3494,7 @@ final class Evaluator {
      * its code, for a value Java types as char or Character. A char read from outside (a task's
      * output) is the character already.
      */
-    private Value charOut(Value v, java.lang.reflect.Type type) {
+    private Value charOutIfChar(Value v, java.lang.reflect.Type type) {
         return type == char.class || type == Character.class ? charOut(v) : v;
     }
 
