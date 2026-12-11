@@ -53,6 +53,11 @@ class CompilerTest {
             return text.toUpperCase();
         }
 
+        @WorkerTask("ct_take")
+        public String take(@InputParam("v") Object v) {
+            return String.valueOf(v);
+        }
+
         @WorkerTask("ct_billing")
         public String billing() {
             return "billing";
@@ -96,6 +101,49 @@ class CompilerTest {
             }
             tasks.shout("grade " + grade + ", paged " + paged);
             return new Marked(paged, grade, 'x');
+        }
+    }
+
+    public record Count(int n, String s) {}
+
+    /** A list and a map built here and changed by Java alone: in a loop, and in a try block. */
+    public static class ChangedByJava {
+        private final Tasks tasks;
+
+        public ChangedByJava(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_loop_list")
+        public String loopList(Count in) {
+            List<Integer> xs = new java.util.ArrayList<>();
+            for (int i = 0; i < in.n(); i++) {
+                xs.add(i);
+            }
+            return tasks.take(xs);
+        }
+
+        @Workflow(name = "ct_loop_map")
+        public String loopMap(Count in) {
+            Map<String, String> m = new java.util.LinkedHashMap<>();
+            m.put("k", "init");
+            int i = 0;
+            while (i < in.n()) {
+                m.put("k", "v" + i);
+                i++;
+            }
+            return tasks.take(m);
+        }
+
+        @Workflow(name = "ct_try_list")
+        public String tryList(Count in) {
+            List<String> out = new java.util.ArrayList<>();
+            try {
+                out.add(in.s().substring(1));
+            } catch (RuntimeException e) {
+                out.add("none");
+            }
+            return tasks.take(out);
         }
     }
 
@@ -339,6 +387,26 @@ class CompilerTest {
         });
         List<String> refs = all(tasks, "taskReferenceName");
         assertEquals(new HashSet<>(refs).size(), refs.size(), "references are unique: " + refs);
+    }
+
+    @Test
+    void aListOrMapJavaChangesInALoopOrATryBlockIsReadFromJava() {
+        for (String method : List.of("loopList", "loopMap", "tryList")) {
+            Compiler.Compiled c = Compiler.compile(WorkflowSpec.of(ChangedByJava.class).stream()
+                    .filter(w -> w.method.getName().equals(method)).findFirst().orElseThrow());
+            List<Map<String, Object>> take = new java.util.ArrayList<>();
+            Entries.forEachEntry(tasks(c), e -> {
+                if ("ct_take".equals(e.get("name"))) {
+                    take.add(e);
+                }
+            });
+            assertFalse(take.isEmpty(), method + ": " + c.definition);
+            for (Map<String, Object> t : take) {
+                Object v = ((Map<?, ?>) t.get("inputParameters")).get("v");
+                // what Java computed, never the collection as it was before the loop or the try
+                assertTrue(v instanceof String text && text.contains("${"), method + ": v = " + v);
+            }
+        }
     }
 
     @Test
