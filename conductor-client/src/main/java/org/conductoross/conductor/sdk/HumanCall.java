@@ -58,7 +58,8 @@ public final class HumanCall {
      * Waits for the answer unless {@code condition} holds first, as {@link Conductor#awaitCondition}
      * waits: the condition is checked now and after every signal or update. When it holds, the
      * human task is closed unanswered, so a late answer is refused, and the outcome is {@link
-     * HumanOutcome.Ended#CONDITION}. A condition that already holds creates no task.
+     * HumanOutcome.Ended#CONDITION}. A condition that already holds creates no task. A condition
+     * that throws behaves as {@link Conductor#awaitCondition}'s does.
      *
      * <p>The output key {@code conductor.endedBy} is reserved: the SDK writes it when the condition
      * ends the wait, so an answer must not carry it.
