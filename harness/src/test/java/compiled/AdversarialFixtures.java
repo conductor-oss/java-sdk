@@ -54,6 +54,21 @@ public final class AdversarialFixtures {
             return v == null ? "null" : v + ":" + v.getClass().getSimpleName();
         }
 
+        @WorkerTask("adv_even")
+        public boolean even(@InputParam("text") String text) {
+            return text != null && text.length() % 2 == 0;
+        }
+
+        @WorkerTask("adv_initial")
+        public char initial(@InputParam("text") String text) {
+            return text == null || text.isEmpty() ? '?' : text.charAt(0);
+        }
+
+        @WorkerTask("adv_half")
+        public double half(@InputParam("n") int n) {
+            return n / 2.0;
+        }
+
         @WorkerTask("adv_names")
         public String names(@InputParam("names") List<String> names) {
             return String.valueOf(names);
@@ -1291,6 +1306,351 @@ public final class AdversarialFixtures {
                 return task("adv_echo").ref("throw").input("text", "matched").as(String.class);
             }
             throw new IllegalStateException("no code in the text");
+        }
+    }
+
+    // ------------------------------------------------------------------ a boolean the JVM holds as 1 or 0
+
+    /*
+     * A boolean set to a constant in one arm is the JVM's 1 or 0; set to a task's result in the other
+     * it is true or false. Compared with ==, a boolean is compared as an int (f == true is f == 1).
+     */
+
+    public static class BoolArmsShow {
+        private final Tasks tasks;
+
+        public BoolArmsShow(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_bool_arms_show_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f;
+            if (n > 2) {
+                f = true;
+            } else {
+                f = tasks.even(text);
+            }
+            return tasks.show(f) + "/" + f;
+        }
+
+        @Workflow(name = "adv_bool_arms_show", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f;
+            if (n > 2) {
+                f = true;
+            } else {
+                f = tasks.even(text);
+            }
+            return tasks.show(f) + "/" + f;
+        }
+    }
+
+    public static class BoolArmsNot {
+        private final Tasks tasks;
+
+        public BoolArmsNot(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_bool_arms_not_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f;
+            if (n > 2) {
+                f = true;
+            } else {
+                f = tasks.even(text);
+            }
+            return tasks.show(!f);
+        }
+
+        @Workflow(name = "adv_bool_arms_not", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f;
+            if (n > 2) {
+                f = true;
+            } else {
+                f = tasks.even(text);
+            }
+            return tasks.show(!f);
+        }
+    }
+
+    public static class BoolArmsEqualsTrue {
+        private final Tasks tasks;
+
+        public BoolArmsEqualsTrue(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_bool_arms_eq_true_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f;
+            if (n > 2) {
+                f = true;
+            } else {
+                f = tasks.even(text);
+            }
+            if (f == true) {
+                return tasks.echo("yes");
+            }
+            return "no";
+        }
+
+        @Workflow(name = "adv_bool_arms_eq_true", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f;
+            if (n > 2) {
+                f = true;
+            } else {
+                f = tasks.even(text);
+            }
+            if (f == true) {
+                return tasks.echo("yes");
+            }
+            return "no";
+        }
+    }
+
+    public static class BoolTernaryShow {
+        private final Tasks tasks;
+
+        public BoolTernaryShow(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_bool_ternary_show_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f = n > 2 ? true : tasks.even(text);
+            return tasks.show(f);
+        }
+
+        @Workflow(name = "adv_bool_ternary_show", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f = n > 2 ? true : tasks.even(text);
+            return tasks.show(f);
+        }
+    }
+
+    public static class BoolEqualsTrue {
+        private final Tasks tasks;
+
+        public BoolEqualsTrue(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_bool_eq_true_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f = tasks.even(text);
+            if (f == true) {
+                return tasks.echo("yes");
+            }
+            return "no";
+        }
+
+        @Workflow(name = "adv_bool_eq_true", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f = tasks.even(text);
+            if (f == true) {
+                return tasks.echo("yes");
+            }
+            return "no";
+        }
+    }
+
+    public static class BoolEqualsCondition {
+        private final Tasks tasks;
+
+        public BoolEqualsCondition(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_bool_eq_cond_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f = tasks.even(text);
+            int k = f == (n > 2) ? 10 : 20;
+            return tasks.show(k);
+        }
+
+        @Workflow(name = "adv_bool_eq_cond", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean f = tasks.even(text);
+            int k = f == (n > 2) ? 10 : 20;
+            return tasks.show(k);
+        }
+    }
+
+    /** So with a char: a constant is its code, a task's result the character. */
+    public static class CharArmsShow {
+        private final Tasks tasks;
+
+        public CharArmsShow(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_char_arms_show_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            char c;
+            if (n > 2) {
+                c = 'z';
+            } else {
+                c = tasks.initial(text);
+            }
+            return tasks.show(c) + "/" + c;
+        }
+
+        @Workflow(name = "adv_char_arms_show", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            char c;
+            if (n > 2) {
+                c = 'z';
+            } else {
+                c = tasks.initial(text);
+            }
+            return tasks.show(c) + "/" + c;
+        }
+    }
+
+    /** A double the server computes: JavaScript's whole numbers are integers (2, where Java writes 2.0). */
+    public record Measure(double d) {}
+
+    public static class DoubleInRecord {
+        private final Tasks tasks;
+
+        public DoubleInRecord(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_double_in_record_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            return tasks.show(new Measure(n * 1.0));
+        }
+
+        @Workflow(name = "adv_double_in_record", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            return tasks.show(new Measure(n * 1.0));
+        }
+    }
+
+    public static class DoubleCastInRecord {
+        private final Tasks tasks;
+
+        public DoubleCastInRecord(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_double_cast_in_record_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            return tasks.show(new Measure((double) n));
+        }
+
+        @Workflow(name = "adv_double_cast_in_record", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            return tasks.show(new Measure((double) n));
+        }
+    }
+
+    public static class DoubleTernaryInRecord {
+        private final Tasks tasks;
+
+        public DoubleTernaryInRecord(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_double_ternary_in_record_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            return tasks.show(new Measure(n > 2 ? n * 2 / 2.0 : 0.5));
+        }
+
+        @Workflow(name = "adv_double_ternary_in_record", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            return tasks.show(new Measure(n > 2 ? n * 2 / 2.0 : 0.5));
+        }
+    }
+
+    public static class BoolSelectShow {
+        private final Tasks tasks;
+
+        public BoolSelectShow(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_bool_select_show_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean g = tasks.even(text);
+            boolean f = n > 2 ? true : g;
+            return tasks.show(f) + "/" + (f == true);
+        }
+
+        @Workflow(name = "adv_bool_select_show", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            boolean g = tasks.even(text);
+            boolean f = n > 2 ? true : g;
+            return tasks.show(f) + "/" + (f == true);
+        }
+    }
+
+    public static class CharSelectShow {
+        private final Tasks tasks;
+
+        public CharSelectShow(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_char_select_show_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            char c0 = tasks.initial(text);
+            char c = n > 2 ? 'z' : c0;
+            return tasks.show(c);
+        }
+
+        @Workflow(name = "adv_char_select_show", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            char c0 = tasks.initial(text);
+            char c = n > 2 ? 'z' : c0;
+            return tasks.show(c);
+        }
+    }
+
+    public static class CharWidenShow {
+        private final Tasks tasks;
+
+        public CharWidenShow(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_char_widen_show_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            char c = tasks.initial(text);
+            int code = c;
+            return tasks.show(code) + "/" + (int) c;
+        }
+
+        @Workflow(name = "adv_char_widen_show", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            char c = tasks.initial(text);
+            int code = c;
+            return tasks.show(code) + "/" + (int) c;
+        }
+    }
+
+    public static class DoubleSelectInRecord {
+        private final Tasks tasks;
+
+        public DoubleSelectInRecord(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "adv_double_select_in_record_native")
+        public String nativeRun(@InputParam("n") int n, @InputParam("text") String text) {
+            double h = tasks.half(n * 2);
+            return tasks.show(new Measure(n > 2 ? h : 0.5));
+        }
+
+        @Workflow(name = "adv_double_select_in_record", compiled = true)
+        public String compiledRun(@InputParam("n") int n, @InputParam("text") String text) {
+            double h = tasks.half(n * 2);
+            return tasks.show(new Measure(n > 2 ? h : 0.5));
         }
     }
 }

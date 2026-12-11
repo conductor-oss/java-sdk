@@ -495,6 +495,8 @@ final class Evaluator {
             v = v instanceof Concrete c && c.value() instanceof Integer i ? new Concrete(i != 0) : asJava(v, Type.BOOLEAN_TYPE);
         } else if (raw == char.class) { // and a char as its code
             v = charOut(v);
+        } else {
+            v = widenChar(v, Type.getType(raw)); // a char returned as a number
         }
         if (v instanceof Concrete c) {
             return Entries.escape(Json.encodeOutput(c.value()));
@@ -1096,6 +1098,12 @@ final class Evaluator {
 
     /** A value chosen by the decision's tests, as JavaScript; values not JavaScript-able are Java's. */
     private Value select(DNode tree, Map<Integer, Value> byLeaf, Frame f, int pc) {
+        List<Integer> leaves = List.copyOf(byLeaf.keySet());
+        List<Value> made = alike(leaves.stream().map(byLeaf::get).toList(), false);
+        byLeaf = new LinkedHashMap<>();
+        for (int i = 0; i < leaves.size(); i++) {
+            byLeaf.put(leaves.get(i), made.get(i));
+        }
         java.lang.reflect.Type type = null;
         boolean nullable = false;
         for (Value v : byLeaf.values()) {
@@ -1106,7 +1114,12 @@ final class Evaluator {
             type = type == null ? typeOf(v) : common(type, typeOf(v));
             nullable |= v instanceof Sym s ? s.nullable() : ((Concrete) v).value() == null;
         }
-        return new Sym(new Expr.Js(selectJs(tree, byLeaf)), type, nullable);
+        java.lang.reflect.Type chosen = alikeType(made, type);
+        if (made.stream().allMatch(v -> floating(rawOf(typeOf(v))))) {
+            // JavaScript chooses the value, so it is a computed double whatever the arms are (2, not 2.0)
+            chosen = double.class;
+        }
+        return new Sym(new Expr.Js(selectJs(tree, byLeaf)), chosen, nullable);
     }
 
     private JsNode selectJs(DNode n, Map<Integer, Value> byLeaf) {
@@ -1215,8 +1228,63 @@ final class Evaluator {
         return merged;
     }
 
+    /**
+     * The values arms give one variable, in one form. An arm that sets a boolean to a constant holds
+     * the JVM's 1 or 0, an arm that sets it to a task's result or a condition true or false; Java
+     * assigns a boolean to nothing but a boolean, so when one arm's value is a boolean, every arm's
+     * is, held as true or false. So with a char: a constant is its code, a task's result the
+     * character, held as the character where the value is stored ({@code chars}; JavaScript reads a
+     * char as its code). A value only Java computes is left as it is (glue makes it).
+     */
+    private List<Value> alike(List<Value> values, boolean chars) {
+        if (!values.stream().allMatch(v -> v != null && taintOf(v) == null)) {
+            return values;
+        }
+        if (values.stream().anyMatch(Evaluator::booleanValue)) {
+            return values.stream().map(v -> v instanceof Concrete c && c.value() instanceof Integer i ? new Concrete(i != 0)
+                    : v instanceof Sym ? asJava(v, Type.BOOLEAN_TYPE) : v).toList();
+        }
+        if (chars && values.stream().anyMatch(Evaluator::characterValue)) {
+            return values.stream().map(this::charOut).toList();
+        }
+        return values;
+    }
+
+    /**
+     * The type of values {@link #alike} made one form: a boolean or a char as above; a double when
+     * every arm is one (a constant arm is a Double, a computed one a double), so that a double one
+     * arm computes is still known as one.
+     */
+    private java.lang.reflect.Type alikeType(List<Value> values, java.lang.reflect.Type common) {
+        if (values.stream().anyMatch(Evaluator::booleanValue)) {
+            return boolean.class;
+        }
+        if (values.stream().anyMatch(Evaluator::characterValue)) {
+            return char.class;
+        }
+        if (computedFloat(values) && values.stream().allMatch(v -> floating(rawOf(typeOf(v))))) {
+            return double.class;
+        }
+        return common;
+    }
+
+    private static boolean booleanValue(Value v) {
+        return isBoolean(v) || v instanceof Sym s && s.expr() instanceof Expr.Js js && isBoolean(js.node());
+    }
+
+    private static boolean characterValue(Value v) {
+        return v instanceof Sym s && !(s.expr() instanceof Expr.Js) && (rawOf(s.type()) == char.class
+                || rawOf(s.type()) == Character.class);
+    }
+
+    /** A double JavaScript computed: its whole numbers are held as integers (2, where Java has 2.0). */
+    private static boolean computedFloat(List<Value> values) {
+        return values.stream().anyMatch(v -> v instanceof Sym s && s.expr() instanceof Expr.Js && floating(rawOf(s.type())));
+    }
+
     private Value phiValue(List<Value> values, List<List<Map<String, Object>>> seqs, List<Map<String, Object>> sets,
             Frame f, String site) {
+        values = alike(values, true);
         java.lang.reflect.Type type = null;
         boolean nullable = false;
         for (Value v : values) {
@@ -1229,11 +1297,17 @@ final class Evaluator {
             type = type == null ? typeOf(v) : common(type, typeOf(v));
             nullable |= !(v instanceof Concrete c && c.value() != null) && !(v instanceof Sym s && !s.nullable());
         }
+        type = alikeType(values, type);
         String var = "phi_" + (++phis);
         for (int k = 0; k < values.size(); k++) {
             sets.get(k).put(var, pathOf(values.get(k), seqs.get(k), site));
         }
-        return new Sym(new Expr.Path("${workflow.variables." + var + "}"), type, nullable);
+        Expr.Path path = new Expr.Path("${workflow.variables." + var + "}");
+        // a double an arm computed is still a computed one, which an object does not take as it is
+        if (computedFloat(values) && floating(rawOf(type))) {
+            return new Sym(new Expr.Js(new JsNode.Bind(path)), type, nullable);
+        }
+        return new Sym(path, type, nullable);
     }
 
     /** Where a value can be read: its path, or a task that holds it. */
@@ -2550,7 +2624,10 @@ final class Evaluator {
             }
             case Opcodes.I2D -> {
                 Value a = s.pop();
-                s.push(a instanceof Concrete c ? new Concrete((double) intOf(c.value())) : retype(a, double.class));
+                // the server still holds the int (2, where Java has 2.0): a computed double from here
+                s.push(a instanceof Concrete c ? new Concrete((double) intOf(c.value()))
+                        : a instanceof Sym sa && !(sa.expr() instanceof Expr.Js) ? js(jsOf(a), double.class, a)
+                        : retype(a, double.class));
             }
             case Opcodes.ARRAYLENGTH -> {
                 Value a = s.pop();
@@ -3084,6 +3161,10 @@ final class Evaluator {
         }
         return switch (v) {
             case Concrete c -> new Expr.Lit(Json.plain(c.value() instanceof Integer i && type == boolean.class ? i != 0 : c.value()));
+            // an INLINE's number comes back as an integer when it is whole (2, where Java writes 2.0)
+            case Sym s when s.expr() instanceof Expr.Js && floating(rawOf(s.type())) -> new Expr.Tainted(
+                    "puts a computed " + rawOf(s.type()).getSimpleName() + " in an object, which only Java writes in its own"
+                            + " form (3.0, not 3)", site);
             case Sym s -> s.expr();
             case Fresh fr -> {
                 if (fr.map) {
@@ -3248,6 +3329,9 @@ final class Evaluator {
         }
         String bsm = indy.bsm.getOwner();
         if (bsm.equals("java/lang/invoke/StringConcatFactory") && indy.bsm.getName().equals("makeConcatWithConstants")) {
+            for (int i = 0; i < args.length; i++) {
+                args[i] = widenChar(args[i], argTypes[i]);
+            }
             s.push(concat((String) indy.bsmArgs[0], Arrays.copyOfRange(indy.bsmArgs, 1, indy.bsmArgs.length), args, argTypes, site));
             return;
         }
@@ -3469,6 +3553,7 @@ final class Evaluator {
      * or 0; as JSON either would be a number where Java passes true or false.
      */
     private Value asJava(Value v, Type t) {
+        v = widenChar(v, t);
         if (t.getSort() != Type.BOOLEAN || !(v instanceof Sym s)) {
             return v;
         }
@@ -3478,6 +3563,20 @@ final class Evaluator {
         if (intLike(s)) {
             // Java passes nothing but 1 or 0 where it types a boolean: the JVM's int for it
             return new Sym(new Expr.Js(new JsNode.Call("z", List.of(new JsNode.Bind(s.expr())))), boolean.class, false);
+        }
+        return v;
+    }
+
+    /**
+     * A char where Java widens it to a number (int code = c, (int) c, a call that takes an int): its
+     * code. Widening is no instruction, so the value is still the char, which the server holds as the
+     * character when it came from a task ("a", where Java has 97).
+     */
+    private Value widenChar(Value v, Type t) {
+        int sort = t.getSort();
+        if ((sort == Type.INT || sort == Type.LONG || sort == Type.DOUBLE || sort == Type.FLOAT) && v instanceof Sym s
+                && !(s.expr() instanceof Expr.Js) && (rawOf(s.type()) == char.class || rawOf(s.type()) == Character.class)) {
+            return new Sym(new Expr.Js(jsOf(v)), int.class, s.nullable());
         }
         return v;
     }
@@ -3540,7 +3639,15 @@ final class Evaluator {
         if (v instanceof Concrete c && c.value() instanceof Number n) {
             return new JsNode.Const(n.intValue());
         }
-        return jsOf(v);
+        if (v instanceof Concrete c && c.value() instanceof Boolean b) {
+            return new JsNode.Const(b ? 1 : 0);
+        }
+        JsNode js = jsOf(v);
+        if (isBoolean(v) || isBoolean(js)) {
+            // the JVM's int for a boolean (f == true is f compared with 1): JavaScript's true is not 1
+            return new JsNode.Cond(js, new JsNode.Const(1), new JsNode.Const(0));
+        }
+        return js;
     }
 
     /**

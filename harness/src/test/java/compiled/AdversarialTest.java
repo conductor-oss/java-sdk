@@ -76,6 +76,12 @@ class AdversarialTest {
         AdversarialFixtures.GlueThenLambda.class, AdversarialFixtures.LambdaSiteCount.class, AdversarialFixtures.VoidValidator.class,
         AdversarialFixtures.UnusedParse.class, AdversarialFixtures.LateThrow.class, AdversarialFixtures.StaticConfig.class,
         AdversarialFixtures.NullConcat.class, AdversarialFixtures.CustomExceptions.class, AdversarialFixtures.SealedSwitch.class,
+        AdversarialFixtures.BoolArmsShow.class, AdversarialFixtures.BoolArmsNot.class, AdversarialFixtures.BoolArmsEqualsTrue.class,
+        AdversarialFixtures.BoolTernaryShow.class, AdversarialFixtures.BoolEqualsTrue.class, AdversarialFixtures.BoolEqualsCondition.class,
+        AdversarialFixtures.CharArmsShow.class, AdversarialFixtures.DoubleInRecord.class,
+        AdversarialFixtures.DoubleCastInRecord.class, AdversarialFixtures.DoubleTernaryInRecord.class,
+        AdversarialFixtures.BoolSelectShow.class, AdversarialFixtures.CharSelectShow.class,
+        AdversarialFixtures.CharWidenShow.class, AdversarialFixtures.DoubleSelectInRecord.class,
     };
 
     /**
@@ -770,6 +776,166 @@ class AdversarialTest {
         for (String s : new String[] {"see [code]", "nothing"}) {
             p.same(s, () -> conductor.start(AdversarialFixtures.RefThrow::nativeRun, s),
                     () -> conductor.start(AdversarialFixtures.RefThrow::compiledRun, s));
+        }
+        p.check();
+    }
+
+    /** Each arm, and the task's answer both ways: true ("ab"), false ("abc") and false for a null. */
+    private static final List<Object[]> BOOL_INPUTS = List.of(new Object[] {5, "abc"}, new Object[] {1, "ab"},
+            new Object[] {1, "abc"}, new Object[] {0, null}, new Object[] {3, "ab"});
+
+    // ------------------------------------------------------------------ a boolean the JVM holds as 1 or 0
+
+    @Test
+    void boolArmsShow() {
+        Pairs p = new Pairs("BoolArmsShow");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.BoolArmsShow::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.BoolArmsShow::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void boolArmsNot() {
+        Pairs p = new Pairs("BoolArmsNot");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.BoolArmsNot::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.BoolArmsNot::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void boolArmsEqualsTrue() {
+        Pairs p = new Pairs("BoolArmsEqualsTrue");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.BoolArmsEqualsTrue::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.BoolArmsEqualsTrue::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void boolTernaryShow() {
+        Pairs p = new Pairs("BoolTernaryShow");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.BoolTernaryShow::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.BoolTernaryShow::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void boolEqualsTrue() {
+        Pairs p = new Pairs("BoolEqualsTrue");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.BoolEqualsTrue::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.BoolEqualsTrue::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void boolEqualsCondition() {
+        Pairs p = new Pairs("BoolEqualsCondition");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.BoolEqualsCondition::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.BoolEqualsCondition::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void charArmsShow() {
+        Pairs p = new Pairs("CharArmsShow");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.CharArmsShow::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.CharArmsShow::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void doubleInRecord() {
+        Pairs p = new Pairs("DoubleInRecord");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.DoubleInRecord::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.DoubleInRecord::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void doubleCastInRecord() {
+        Pairs p = new Pairs("DoubleCastInRecord");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.DoubleCastInRecord::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.DoubleCastInRecord::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void doubleTernaryInRecord() {
+        Pairs p = new Pairs("DoubleTernaryInRecord");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.DoubleTernaryInRecord::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.DoubleTernaryInRecord::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void boolSelectShow() {
+        Pairs p = new Pairs("BoolSelectShow");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.BoolSelectShow::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.BoolSelectShow::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void charSelectShow() {
+        Pairs p = new Pairs("CharSelectShow");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.CharSelectShow::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.CharSelectShow::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void charWidenShow() {
+        Pairs p = new Pairs("CharWidenShow");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.CharWidenShow::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.CharWidenShow::compiledRun, (Integer) in[0], (String) in[1]));
+        }
+        p.check();
+    }
+
+    @Test
+    void doubleSelectInRecord() {
+        Pairs p = new Pairs("DoubleSelectInRecord");
+        for (Object[] in : BOOL_INPUTS) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.DoubleSelectInRecord::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.DoubleSelectInRecord::compiledRun, (Integer) in[0], (String) in[1]));
         }
         p.check();
     }

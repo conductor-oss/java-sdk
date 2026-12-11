@@ -246,9 +246,31 @@ class CompiledFuzzTest {
     }
 
     private static Object rawOutput(LiveServer.Hosted hosted, String workflowId) {
-        return hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
+        return canonical(hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
                 .path("/workflow/" + workflowId).addQueryParam("includeTasks", "false").build(),
-                new TypeReference<Map<String, Object>>() {}).getData().get("output");
+                new TypeReference<Map<String, Object>>() {}).getData().get("output"));
+    }
+
+    /**
+     * A JSON value as two runs are compared on: keys in order, and no null entries in objects. The
+     * native encoder leaves out null fields where the compiled graph writes them (compiled.md), and
+     * an object's keys have no order; neither is a difference a client sees.
+     */
+    @SuppressWarnings("unchecked")
+    private static Object canonical(Object v) {
+        if (v instanceof Map<?, ?> m) {
+            Map<String, Object> out = new java.util.TreeMap<>();
+            m.forEach((k, x) -> {
+                if (x != null) {
+                    out.put(String.valueOf(k), canonical(x));
+                }
+            });
+            return out;
+        }
+        if (v instanceof List<?> l) {
+            return l.stream().map(CompiledFuzzTest::canonical).toList();
+        }
+        return v;
     }
 
     private static String outcome(WorkflowHandle<?> run) {
@@ -313,7 +335,8 @@ class CompiledFuzzTest {
                     value = p.getType() == boolean.class ? false : 0; // as the worker decodes a missing primitive
                 }
                 try {
-                    decoded.put(name, MAPPER.writeValueAsString(MAPPER.convertValue(value, MAPPER.constructType(p.getParameterizedType()))));
+                    decoded.put(name, MAPPER.writeValueAsString(canonical(MAPPER.convertValue(MAPPER.convertValue(value,
+                            MAPPER.constructType(p.getParameterizedType())), Object.class))));
                 } catch (IllegalArgumentException | tools.jackson.core.JacksonException e) {
                     decoded.put(name, "!undecodable " + value);
                 }
