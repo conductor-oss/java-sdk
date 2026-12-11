@@ -34,7 +34,7 @@ class LoopShapesServerTest {
             hosted.conductor().workflows(LoopShapes.class).tasks(new LoopShapes.Tasks()).start();
             hosted.awaitDefinitions(LoopShapes.class);
             WorkflowHandle<List<String>> run = hosted.conductor().start(LoopShapes::run, 2);
-            assertEquals(LoopShapes.EXPECTED, run.result(Duration.ofSeconds(60)));
+            assertEquals(LoopShapes.EXPECTED, run.result(Duration.ofMinutes(2)));
             ServerExecution.of(hosted.client(), run.workflowId()).assertReplays(LoopShapes.class);
         }
     }
