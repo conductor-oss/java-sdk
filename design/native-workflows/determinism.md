@@ -81,8 +81,8 @@ lambdas, so it chooses what runs. Once a `switchOn` has been decided, every late
 recorded case. Once a `doWhile` pass has been decided, every later run makes the same number of
 passes. The code still computes its value each time (a condition may itself call tasks, and those
 calls must be reached), but the recording decides. When the two disagree the worker logs a warning
-that names the switch or the loop, because it means the value came from something that is not
-recorded.
+that names the switch or the loop and its source line, because the code changed, or something it
+reads that is not recorded did.
 
 **Plain `if`, `switch`, `for` and `while` cannot be steered.** They are ordinary Java, and nothing
 at run time can make an `if` take the other arm. They take the same path only when what they test
@@ -372,7 +372,9 @@ there, with the source line:
 
 ```
 The running code differs from what this execution recorded: at ShipOrder.ship:42 it calls
-book_carrier, but the recording has print_label there. Deploy a compatible build to continue.
+book_carrier, but the recording has print_label there. Deploy a build that agrees with the
+recording; if the build did not change, the code is not deterministic: look before this line for a
+value that is not recorded.
 ```
 
 Two causes, told apart by whether the code changed:
@@ -382,8 +384,8 @@ Two causes, told apart by whether the code changed:
   continues by itself once a compatible worker polls.
 - **The code did not change.** Then something it depends on did: look upstream of the named line
   for a value that is not recorded (rules 1 to 3), and for the warnings the workers logged at
-  start. A warning that a switch or loop "took ... in the recorded execution and the code now
-  computes ..." points at the same kind of value, in a place where the SDK kept the execution on
+  start. A warning that a switch or loop took a path in the recorded execution that the code no
+  longer computes points at the same kind of value, in a place where the SDK kept the execution on
   its path.
 
 ## Summary
