@@ -613,9 +613,9 @@ what a retry and a rerun do, and how to write a workflow that always takes the s
    written). A continuation that would pass the cap fails the execution, and a retry cannot
    recover it. The passes of `repeatUntil` and `forEach` run on the server and do not count.
 8. A server-side loop reads its input once. `repeatUntil` and `forEach` take their input when the
-   call is made: `@Signal` and `@Update` handlers and `@Variable` changes do not reach the loop,
-   and a `@Query` sees the values from when it started. A loop that must react to messages is a
-   plain Java loop or a `doWhile`, under the cap of rule 7.
+   call is made. `@Signal` and `@Update` handlers still run while the loop does, and a `@Query`
+   sees the `@Variable` values they change, but the loop keeps the input it was given. A loop that
+   must react to messages is a plain Java loop or a `doWhile`, under the cap of rule 7.
 9. Lanes must not share mutable state. Lanes that add to one list leave it in a different order in
    memory, on the server and after a replay. Return each lane's result through its `Future`, `join`
    or `fanOut`, and combine the results after the `join`.

@@ -331,9 +331,9 @@ public final class Conductor implements AutoCloseable {
      * items, tasks::labelItem)}; the stub is not called. The task method takes the item as its
      * only parameter. For items in parallel, use {@link #fanOut}.
      *
-     * <p>The items are read once, here: {@code @Signal} and {@code @Update} handlers and
-     * {@code @Variable} changes made later do not reach the loop, and a {@code @Query} sees the
-     * values from when the loop started.
+     * <p>The items are read once, here. {@code @Signal} and {@code @Update} handlers still run
+     * while the loop does, and a {@code @Query} sees the {@code @Variable} values they change, but
+     * the loop keeps the items it was given.
      */
     @SuppressWarnings("unchecked")
     public static <I, R> List<R> forEach(String name, List<I> items, Functions.TaskOf<I, R> task) {
@@ -357,9 +357,9 @@ public final class Conductor implements AutoCloseable {
      * the last one, the condition still false. A check that failed is retried as a task; when the
      * last attempt's check failed, this throws its {@link TaskFailure}.
      *
-     * <p>The call's input is evaluated once, here: {@code @Signal} and {@code @Update} handlers and
-     * {@code @Variable} changes do not reach the passes, and a {@code @Query} sees the values from
-     * when the loop started. A loop that must react to messages is a plain Java loop or a {@link
+     * <p>The call's input is evaluated once, here. {@code @Signal} and {@code @Update} handlers
+     * still run during the passes, and a {@code @Query} sees the {@code @Variable} values they
+     * change, but the passes keep that input. A loop that must react to messages is a plain Java loop or a {@link
      * #doWhile}, under the server's cap.
      */
     @SuppressWarnings("unchecked")
