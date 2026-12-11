@@ -55,9 +55,9 @@ import static org.conductoross.conductor.sdk.Conductor.sleep;
  * <p>A plain Java loop or a {@code doWhile} is capped by the server's {@code
  * conductor.app.nativeWorkflow.maxDefinitionTasks}: a continuation that would pass the cap fails
  * the execution, and a retry cannot recover it. The passes of {@code forEach} and
- * {@code repeatUntil} run on the server and do not count, but they read their input once, so
- * messages do not reach them. See rules 7 and 8 of "Rules for workflow code" in
- * design/native-workflows/README.md.
+ * {@code repeatUntil} run on the server and do not count, but they read their input once: message
+ * handlers still run, and the passes keep the input they were given. See rules 7 and 8 of "Rules
+ * for workflow code" in design/native-workflows/README.md.
  *
  * <pre>
  *   CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:loops

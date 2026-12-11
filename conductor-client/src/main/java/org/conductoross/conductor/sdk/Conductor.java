@@ -359,8 +359,8 @@ public final class Conductor implements AutoCloseable {
      *
      * <p>The call's input is evaluated once, here. {@code @Signal} and {@code @Update} handlers
      * still run during the passes, and a {@code @Query} sees the {@code @Variable} values they
-     * change, but the passes keep that input. A loop that must react to messages is a plain Java loop or a {@link
-     * #doWhile}, under the server's cap.
+     * change, but the passes keep that input. A loop that must react to messages is a plain Java
+     * loop or a {@link #doWhile}, under the server's cap.
      */
     @SuppressWarnings("unchecked")
     public static <T> T repeatUntil(Supplier<T> body, Pred<T> until, Backoff backoff) {

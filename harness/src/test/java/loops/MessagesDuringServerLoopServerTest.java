@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.conductoross.conductor.sdk.Backoff;
 import org.conductoross.conductor.sdk.Query;
@@ -47,34 +48,46 @@ class MessagesDuringServerLoopServerTest {
 
     private static final Duration WAIT = Duration.ofSeconds(60);
 
-    public record Status(boolean done) {}
+    /** What a pass of the polled task saw: the items it was given, and whether the loop is done. */
+    public record Seen(List<String> items, boolean done) {}
 
-    /** Each task holds its first pass until the test lets it go, so the test can act mid-loop. */
+    /** Holds a task's first pass until the test opens it, so the test can act mid-loop. */
+    static final class Gate {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch open = new CountDownLatch(1);
+
+        void hold() {
+            entered.countDown();
+            try {
+                if (!open.await(WAIT.toSeconds(), TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("the test did not open the gate");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
     public static class Tasks {
-        static volatile CountDownLatch eachEntered;
-        static volatile CountDownLatch eachRelease;
-        static volatile CountDownLatch untilEntered;
-        static volatile CountDownLatch untilRelease;
+        static volatile Gate each;
+        static volatile Gate poll;
+        static final AtomicInteger polls = new AtomicInteger();
 
         @WorkerTask("msgloop_each")
         public String each(String item) {
-            hold(eachEntered, eachRelease);
+            each.hold();
             return "did " + item;
         }
 
-        @WorkerTask("msgloop_until")
-        public Status until(String key) {
-            hold(untilEntered, untilRelease);
-            return new Status(true);
-        }
-
-        private static void hold(CountDownLatch entered, CountDownLatch release) {
-            entered.countDown();
-            try {
-                release.await(WAIT.toSeconds(), TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        /** The first pass waits at the gate and is not done; the second is. */
+        @WorkerTask("msgloop_poll")
+        public Seen poll(List<String> items) {
+            if (polls.incrementAndGet() == 1) {
+                poll.hold();
+                return new Seen(items, false);
             }
+            return new Seen(items, true);
         }
     }
 
@@ -102,40 +115,39 @@ class MessagesDuringServerLoopServerTest {
         public List<String> run(List<String> start) {
             items.addAll(start);
             List<String> done = new ArrayList<>(forEach("each_item", items, tasks::each));
-            Status polled = repeatUntil(() -> tasks.until("k"), Status::done, Backoff.every(Duration.ofSeconds(1)));
-            done.add("polled " + polled.done());
+            Seen polled = repeatUntil(() -> tasks.poll(items), Seen::done, Backoff.every(Duration.ofSeconds(1)));
+            done.add("polled " + polled.items());
             return done;
         }
     }
 
     @Test
     void aQueryDuringAServerLoopSeesMessagesTheLoopDoesNot() throws Exception {
-        Tasks.eachEntered = new CountDownLatch(1);
-        Tasks.eachRelease = new CountDownLatch(1);
-        Tasks.untilEntered = new CountDownLatch(1);
-        Tasks.untilRelease = new CountDownLatch(1);
+        Tasks.each = new Gate();
+        Tasks.poll = new Gate();
+        Tasks.polls.set(0);
         try (LiveServer.Hosted hosted = LiveServer.get().conductor()) {
             hosted.conductor().workflows(Cart.class).tasks(new Tasks()).start();
             hosted.awaitDefinitions(Cart.class);
             WorkflowHandle<List<String>> run = hosted.conductor().start(Cart::run, List.of("a"));
 
-            assertTrue(Tasks.eachEntered.await(WAIT.toSeconds(), TimeUnit.SECONDS), "forEach started its pass");
-            assertEquals(List.of("a"), run.query(Cart::items), "the query before any message");
-            int size = CompletableFuture.supplyAsync(() -> run.update(Cart::add, "b"))
-                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-            assertEquals(2, size, "the update ran while forEach was on the server");
-            assertEquals(List.of("a", "b"), run.query(Cart::items), "the query sees the update during forEach");
-            Tasks.eachRelease.countDown();
+            addDuring(run, Tasks.each, "b", List.of("a", "b"), "forEach");
+            addDuring(run, Tasks.poll, "c", List.of("a", "b", "c"), "repeatUntil");
 
-            assertTrue(Tasks.untilEntered.await(WAIT.toSeconds(), TimeUnit.SECONDS), "repeatUntil started its pass");
-            int size2 = CompletableFuture.supplyAsync(() -> run.update(Cart::add, "c"))
-                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-            assertEquals(3, size2, "the update ran while repeatUntil was on the server");
-            assertEquals(List.of("a", "b", "c"), run.query(Cart::items),
-                    "the query sees the update during repeatUntil");
-            Tasks.untilRelease.countDown();
-
-            assertEquals(List.of("did a", "polled true"), run.result(WAIT), "forEach kept the items it was given");
+            assertEquals(List.of("did a", "polled [a, b]"), run.result(WAIT),
+                    "each loop kept the items it was given when the call was made");
+            assertEquals(2, Tasks.polls.get(), "repeatUntil made a second pass after the update");
         }
+    }
+
+    /** With the loop's first pass held at the gate, adds an item and queries the cart, then opens the gate. */
+    private static void addDuring(WorkflowHandle<List<String>> run, Gate gate, String item, List<String> expected,
+            String loop) throws Exception {
+        assertTrue(gate.entered.await(WAIT.toSeconds(), TimeUnit.SECONDS), loop + " started its pass");
+        // on a thread of its own, so an update the server held until the loop ended fails here, not hangs
+        int size = CompletableFuture.supplyAsync(() -> run.update(Cart::add, item)).get(WAIT.toSeconds(), TimeUnit.SECONDS);
+        assertEquals(expected.size(), size, "the update ran while " + loop + " was on the server");
+        assertEquals(expected, run.query(Cart::items), "the query sees the update during " + loop);
+        gate.open.countDown();
     }
 }
