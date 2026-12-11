@@ -254,6 +254,41 @@ class TestEnvironmentTest {
         }
     }
 
+    /** Breaking: version bumped, same code; no host of version 1 is left for executions recorded on it. */
+    public static class ReplayV2Bumped {
+        private final ReplayTasks tasks;
+        public ReplayV2Bumped(ReplayTasks tasks) { this.tasks = tasks; }
+
+        @Workflow(name = "rp_wf", version = 2)
+        public String run(@InputParam("x") String x) {
+            return tasks.b(tasks.a(x));
+        }
+    }
+
+    @Test
+    void aClassWithoutTheRecordedVersionIsDetectedAsABreakingChange() throws IOException {
+        Path exec = recordV1Execution();
+        AssertionError e = assertThrows(AssertionError.class,
+            () -> DurableReplay.assertCompatible(ReplayV2Bumped.class, exec));
+        assertTrue(e.getMessage().contains("ReplayV2Bumped has no @Workflow rp_wf version 1"), e.getMessage());
+    }
+
+    @Test
+    void theRecordedVersionReplaysAgainstTheClassThatRecordedIt() throws IOException {
+        Path exec = recordV1Execution();
+        assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplayV1.class, exec));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRecordingWithoutAVersionIsMatchedByNameAlone() throws IOException {
+        Path exec = recordV1Execution();
+        Map<String, Object> json = Json.MAPPER.readValue(Files.readString(exec), Map.class);
+        ((Map<String, Object>) json.get("workflowDefinition")).remove("version");
+        Files.writeString(exec, Json.MAPPER.writeValueAsString(json));
+        assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplayV1.class, exec));
+    }
+
     @Test
     void insertingATaskBeforeExistingOnesIsDetectedAsABreakingChange() throws IOException {
         Path exec = recordV1Execution();
