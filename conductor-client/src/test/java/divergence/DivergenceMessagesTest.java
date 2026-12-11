@@ -316,4 +316,16 @@ class DivergenceMessagesTest {
         assertTrue(message.contains(" it joins as fan_join, but the recording has dv_done there."), message);
         assertBothCauses(message);
     }
+
+    @Test
+    void aCallInABranchWithNoLineOfItsOwnNamesTheLineThatStartedTheBranch() {
+        // TASKS::other is the branch's body: no frame of the branch's stack is workflow code
+        String message = held(Forks.class);
+        assertTrue(message.startsWith("The running code differs from what this execution recorded: at "
+                + "DivergenceMessagesTest$Forks.run:"), message);
+        assertTrue(message.contains(", in a branch started there, it calls dv_other, but the recording has no further"
+                + " call there."), message);
+        assertBothCauses(message);
+    }
+
 }

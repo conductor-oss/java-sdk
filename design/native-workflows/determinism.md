@@ -377,6 +377,10 @@ recording; if the build did not change, the code is not deterministic: look befo
 value that is not recorded.
 ```
 
+When the code that diverged is a branch whose body is a method reference, such as
+`fanOut("ship", items, tasks::ship)`, no line of the branch is workflow code; the message names
+the line that started the branch and says "in a branch started there".
+
 Two causes, told apart by whether the code changed:
 
 - **The code changed** (rule 7). Deploy a build that agrees with the recording, or host the old
