@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.conductoross.conductor.sdk.Backoff;
 import org.conductoross.conductor.sdk.Workflow;
+import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.internal.Execution;
 import org.conductoross.conductor.sdk.internal.Replayer;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
@@ -33,6 +34,8 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 import static org.conductoross.conductor.sdk.Conductor.http;
 import static org.conductoross.conductor.sdk.Conductor.repeatUntil;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SuppressWarnings("unchecked")
 class RepeatUntilConditionTest {
@@ -42,6 +45,9 @@ class RepeatUntilConditionTest {
     public record Health(boolean healthy) {}
 
     static final Backoff THREE = Backoff.every(Duration.ofSeconds(1)).attempts(3);
+
+    static final String REFUSED =
+            "IllegalArgumentException: repeatUntil needs a result with properties, not java.lang.String";
 
     public static class Tasks {
         @WorkerTask("rc_plain")
@@ -57,9 +63,25 @@ class RepeatUntilConditionTest {
             return new Status(true);
         }
 
+        final AtomicInteger flagRuns = new AtomicInteger();
+
         @WorkerTask("rc_flag")
         public Boolean flag(@InputParam("key") String key) {
+            flagRuns.incrementAndGet();
             return true;
+        }
+
+        final AtomicInteger namedFlagRuns = new AtomicInteger();
+
+        @WorkerTask("rc_named_flag")
+        public @OutputParam("ok") Boolean namedFlag(@InputParam("key") String key) {
+            namedFlagRuns.incrementAndGet();
+            return true;
+        }
+
+        @WorkerTask("rc_word")
+        public String word(@InputParam("key") String key) {
+            return "ready";
         }
     }
 
@@ -107,6 +129,40 @@ class RepeatUntilConditionTest {
         @Workflow(name = "rc_flag_wf")
         public String run(@InputParam("key") String key) {
             return "" + repeatUntil(() -> tasks.flag(key), Boolean::booleanValue, THREE);
+        }
+    }
+
+    public static class NamedFlag {
+        private final Tasks tasks;
+
+        public NamedFlag(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "rc_named_flag_wf")
+        public String run(@InputParam("key") String key) {
+            return "" + repeatUntil(() -> tasks.namedFlag(key), Boolean::booleanValue, THREE);
+        }
+    }
+
+    public static class HttpFlag {
+        @Workflow(name = "rc_http_flag_wf")
+        public String run(@InputParam("key") String key) {
+            return "" + repeatUntil(
+                    () -> http("ready").get("http://localhost:8080/ready").as(Boolean.class), Boolean::booleanValue, THREE);
+        }
+    }
+
+    public static class Word {
+        private final Tasks tasks;
+
+        public Word(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "rc_word_wf")
+        public String run(@InputParam("key") String key) {
+            return repeatUntil(() -> tasks.word(key), String::isEmpty, THREE);
         }
     }
 
@@ -172,6 +228,99 @@ class RepeatUntilConditionTest {
         assertEquals(
                 "(($.poll_check['response'] || {})['body'] || {})['healthy'] != true && $.poll['iteration'] < 3",
                 condition(Http.class));
+    }
+
+    @Test
+    void aBooleanResultIsReadUnderResult() {
+        assertEquals("$.poll_check['result'] != true && $.poll['iteration'] < 3", condition(Flag.class));
+    }
+
+    @Test
+    void aNamedBooleanIsReadBelowItsName() {
+        assertEquals("$.poll_check['ok'] != true && $.poll['iteration'] < 3", condition(NamedFlag.class));
+    }
+
+    @Test
+    void anHttpBooleanIsReadInTheResponseBody() {
+        assertEquals(
+                "($.poll_check['response'] || {})['body'] != true && $.poll['iteration'] < 3", condition(HttpFlag.class));
+    }
+
+    @Test
+    void theInMemoryServerStopsANamedBooleanLoopOnTheFirstTrue() {
+        Tasks tasks = new Tasks();
+        try (DurableTestEnvironment env =
+                DurableTestEnvironment.inMemoryServer().workflows(NamedFlag.class).tasks(tasks)) {
+            assertEquals("true", env.conductor().start(NamedFlag::run, "k").result(Duration.ofSeconds(30)));
+            assertEquals(1, tasks.namedFlagRuns.get());
+        }
+    }
+
+    @Test
+    void theInMemoryServerReadsAnHttpBooleanInTheResponseBody() {
+        try (DurableTestEnvironment env =
+                DurableTestEnvironment.inMemoryServer().workflows(HttpFlag.class).tasks(new Tasks())) {
+            env.http("ready").respond("true");
+            assertEquals("true", env.conductor().start(HttpFlag::run, "k").result(Duration.ofSeconds(30)));
+        }
+    }
+
+    @Test
+    void aBooleanResultStopsOnTheFirstTrueInMemory() {
+        Tasks tasks = new Tasks();
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()) {
+            env.workflows(Flag.class).tasks(tasks);
+            assertEquals("true", env.start(Flag::run, "k").result());
+            assertEquals(1, tasks.flagRuns.get());
+        }
+    }
+
+    @Test
+    void theInMemoryServerStopsABooleanLoopOnTheFirstTrue() {
+        Tasks tasks = new Tasks();
+        try (DurableTestEnvironment env =
+                DurableTestEnvironment.inMemoryServer().workflows(Flag.class).tasks(tasks)) {
+            assertEquals("true", env.conductor().start(Flag::run, "k").result(Duration.ofSeconds(30)));
+            assertEquals(1, tasks.flagRuns.get());
+        }
+    }
+
+    @Test
+    void aSimpleValueIsRefusedAgainstAServer() {
+        Map<String, Object> error = (Map<String, Object>) started(Word.class).get("error");
+        assertNotNull(error);
+        assertEquals(REFUSED, error.get("message"));
+    }
+
+    @Test
+    void aSimpleValueIsRefusedInMemoryToo() {
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()) {
+            env.workflows(Word.class).tasks(new Tasks());
+            WorkflowFailedException e =
+                    assertThrows(WorkflowFailedException.class, () -> env.start(Word::run, "k").result());
+            assertEquals(REFUSED, e.getMessage());
+        }
+    }
+
+    @Test
+    void aLoopThatAlreadyRunsIsNotRefused() {
+        WorkflowSpec spec = WorkflowSpec.of(Word.class).get(0);
+        Object definition = List.of(Map.of(
+                "name", "poll",
+                "taskReferenceName", "poll",
+                "type", "DO_WHILE",
+                "metadata", Map.of("lane", "main", "continuation", 2)));
+        Map<String, Object> loop = task("poll", "DO_WHILE", "COMPLETED", 1);
+        loop.put("workflowTask", Map.of("type", "DO_WHILE", "metadata", Map.of("lane", "main", "continuation", 2)));
+        loop.put("continuation", marker(0));
+        Map<String, Object> lastCheck = task("poll_check__3", "rc_word", "COMPLETED", 2);
+        lastCheck.put("outputData", Map.of("result", "ready"));
+
+        Replayer.Outcome out = new Replayer(
+                        spec, spec.newInstance(), execution(definition, List.of(loop, lastCheck), marker(1)))
+                .process("main", 2);
+
+        assertEquals(Map.of("result", "ready"), out.output.get("result"));
     }
 
     @Test

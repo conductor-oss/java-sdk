@@ -2072,6 +2072,12 @@ public final class Replayer {
         }
 
         private Map<String, Object> loopEntry(String loopRef, Command check, String checkRef, String property, Backoff b) {
+            boolean booleanResult = (check.resultType == Boolean.class || check.resultType == boolean.class)
+                    && property.equals("booleanValue");
+            if (Json.isWrapped(check.resultType) && !booleanResult) {
+                throw new IllegalArgumentException(
+                        "repeatUntil needs a result with properties, not " + check.resultType.getTypeName());
+            }
             Map<String, Object> backoffInput = new LinkedHashMap<>();
             backoffInput.put("evaluatorType", "graaljs");
             backoffInput.put(
@@ -2098,18 +2104,26 @@ public final class Replayer {
             loop.put("taskReferenceName", loopRef);
             loop.put("type", "DO_WHILE");
             loop.put("inputParameters", new LinkedHashMap<>());
-            String result = "$." + checkRef;
-            if (check.httpBody) {
-                result = "((" + result + "['response'] || {})['body'] || {})";
-            } else if (check.outputKey != null) {
-                result = "(" + result + "['" + check.outputKey + "'] || {})";
-            }
             loop.put(
                     "loopCondition",
-                    result + "['" + property + "'] != true && $." + loopRef + "['iteration'] < " + b.attempts());
+                    conditionValue(check, checkRef, property, booleanResult) + " != true && $." + loopRef + "['iteration'] < "
+                            + b.attempts());
             loop.put("loopOver", List.of(backoffTask, waitTask, checkTask));
             loop.put("metadata", Entries.metadata(id));
             return loop;
+        }
+
+        private String conditionValue(Command check, String checkRef, String property, boolean booleanResult) {
+            String result = "$." + checkRef;
+            if (check.httpBody) {
+                String body = "(" + result + "['response'] || {})['body']";
+                return booleanResult ? body : "(" + body + " || {})['" + property + "']";
+            }
+            if (check.outputKey != null) {
+                String named = result + "['" + check.outputKey + "']";
+                return booleanResult ? named : "(" + named + " || {})['" + property + "']";
+            }
+            return result + "['" + (booleanResult ? "result" : property) + "']";
         }
     }
 
