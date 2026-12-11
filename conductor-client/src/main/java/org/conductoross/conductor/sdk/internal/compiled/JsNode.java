@@ -129,7 +129,8 @@ sealed interface JsNode {
         // Objects.equals of values of different classes: equal only when both are null
         h.put("bothnull", "function (a, b) { return (a === null || a === undefined) && (b === null || b === undefined); }");
         h.put("zstr", "function (v) { return v === true || v === 1 ? 'true' : 'false'; }");
-        h.put("cstr", "function (v) { return String.fromCharCode(v); }");
+        // a boxed Character may be null, which stays null
+        h.put("cstr", "function (v) { return v === null || v === undefined ? null : String.fromCharCode(v); }");
         return h;
     }
 

@@ -493,8 +493,8 @@ final class Evaluator {
         }
         if (raw == boolean.class) { // the JVM returns a boolean as an int
             v = v instanceof Concrete c && c.value() instanceof Integer i ? new Concrete(i != 0) : asJava(v, Type.BOOLEAN_TYPE);
-        } else if (raw == char.class) { // and a char as its code
-            v = charOut(v);
+        } else {
+            v = charOutIfChar(v, raw); // a char or Character, which the JVM holds as its code
         }
         if (v instanceof Concrete c) {
             return Entries.escape(Json.encodeOutput(c.value()));
@@ -2864,9 +2864,12 @@ final class Evaluator {
                 // the method is never run: its arguments are only encoded, so any value can be a marker
                 Object[] real = new Object[args.length];
                 for (int i = 0; i < args.length; i++) {
-                    real[i] = args[i] instanceof Concrete k ? toJava(k.value(), m.getParameterTypes()[i])
-                            : args[i] instanceof Fresh fr ? realCollection(fr, site)
-                            : args[i] instanceof Sym sym ? numberMarker(sym, m.getParameterTypes()[i])
+                    Class<?> param = m.getParameterTypes()[i];
+                    // the JVM holds a char as its code: a worker, native or Java, is passed the character
+                    Value arg = charOutIfChar(args[i], param);
+                    real[i] = arg instanceof Concrete k ? toJava(k.value(), param)
+                            : arg instanceof Fresh fr ? realCollection(fr, site)
+                            : arg instanceof Sym sym ? numberMarker(sym, param)
                             : refuseValue(site, "a lambda or an unfinished object");
                 }
                 Command call;
@@ -3079,9 +3082,7 @@ final class Evaluator {
 
     /** A value as part of a server object or list. */
     private Expr exprOf(Value v, java.lang.reflect.Type type, String site) {
-        if (type == char.class || type == Character.class) {
-            v = charOut(v);
-        }
+        v = charOutIfChar(v, type);
         return switch (v) {
             case Concrete c -> new Expr.Lit(Json.plain(c.value() instanceof Integer i && type == boolean.class ? i != 0 : c.value()));
             case Sym s -> s.expr();
@@ -3490,9 +3491,17 @@ final class Evaluator {
 
     /**
      * A char as the server holds it, the character, where the JVM and the compiled JavaScript keep
-     * its code. A char read from outside (a task's output) is the character already.
+     * its code, for a value Java types as char or Character. A char read from outside (a task's
+     * output) is the character already.
      */
+    private Value charOutIfChar(Value v, java.lang.reflect.Type type) {
+        return type == char.class || type == Character.class ? charOut(v) : v;
+    }
+
     private Value charOut(Value v) {
+        if (taintOf(v) != null) { // computed by Java, which passes the character itself
+            return v;
+        }
         if (v instanceof Concrete c && c.value() instanceof Integer i) {
             return new Concrete((char) i.intValue());
         }
