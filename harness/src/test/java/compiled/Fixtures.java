@@ -98,6 +98,16 @@ public final class Fixtures {
             return text.length() > 3 ? 'A' : 'B';
         }
 
+        @WorkerTask("cf_badge")
+        public String badge(@InputParam("badge") Badge badge) {
+            return badge.mark() + badge.text();
+        }
+
+        @WorkerTask("cf_marks")
+        public String marks(@InputParam("marks") List<Character> marks) {
+            return String.valueOf(marks);
+        }
+
         @WorkerTask(value = "cf_fail", retryCount = 0)
         public String fail(@InputParam("why") String why) {
             throw new IllegalStateException(why);
@@ -111,6 +121,8 @@ public final class Fixtures {
     public record Shipment(String carrier, String label, String delivery) {}
 
     public record Customer(String name, String tier) {}
+
+    public record Badge(char mark, String text) {}
 
     public record Account(String id, Customer customer) {}
 
@@ -658,6 +670,34 @@ public final class Fixtures {
             tasks.mark((char) (code * 20));
             tasks.mark((char) ('A' + 2)); // javac folds it to the literal
             return boxed;
+        }
+    }
+
+    /**
+     * A char Java computes, in an object, in a list and as the workflow's output: each is the
+     * character, as the native run has it.
+     */
+    public static class ComputedChars {
+        private final Tasks tasks;
+
+        public ComputedChars(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_computed_chars_native")
+        public char nativeRun(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            tasks.badge(new Badge((char) (n + 63), text));
+            tasks.marks(List.of((char) (n + 63), 'A'));
+            return (char) (n + 63);
+        }
+
+        @Workflow(name = "cf_computed_chars", compiled = true)
+        public char compiledRun(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            tasks.badge(new Badge((char) (n + 63), text));
+            tasks.marks(List.of((char) (n + 63), 'A'));
+            return (char) (n + 63);
         }
     }
 

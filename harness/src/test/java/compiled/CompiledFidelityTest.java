@@ -38,6 +38,7 @@ import servertest.LiveServer;
 import tools.jackson.core.type.TypeReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Each fixture runs as a native workflow and as a compiled one, with the same inputs: the two must
@@ -59,7 +60,7 @@ class CompiledFidelityTest {
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
             Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
-            Fixtures.CharInputs.class};
+            Fixtures.CharInputs.class, Fixtures.ComputedChars.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -149,6 +150,8 @@ class CompiledFidelityTest {
         for (String text : new String[] {"ab", "abc", "abcd"}) {
             report.same(() -> conductor.start(Fixtures.CharInputs::nativeRun, text),
                     () -> conductor.start(Fixtures.CharInputs::compiledRun, text));
+            report.same(() -> conductor.start(Fixtures.ComputedChars::nativeRun, text),
+                    () -> conductor.start(Fixtures.ComputedChars::compiledRun, text));
         }
         // the input each worker was given, as the server holds it: a worker in another language
         // reads it as it is
@@ -258,17 +261,23 @@ class CompiledFidelityTest {
         return tasks.stream().map(t -> String.valueOf(t.get("taskDefName"))).toList();
     }
 
-    /** The input of each task a worker of the fixtures ran, in order, as the server holds it. */
-    private static List<String> workerInputs(String workflowId) {
+    /** In the name of a compiled run's own tasks, which Java runs: {@code <workflow>.v<n>.glue.<hash>}. */
+    private static final String GLUE_TASK = ".glue.";
+
+    /**
+     * The name and input of each task a worker of the fixtures ran, in order, as the server holds
+     * it. The input is compared as a map: the order of its keys is not part of the value.
+     */
+    private static List<List<Object>> workerInputs(String workflowId) {
         Map<String, Object> wf = hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
                 .path("/workflow/" + workflowId).addQueryParam("includeTasks", "true").build(),
                 new TypeReference<Map<String, Object>>() {}).getData();
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
-        // the compiled run's own glue tasks aside
-        return tasks.stream().filter(t -> String.valueOf(t.get("taskDefName")).startsWith("cf_")
-                        && !String.valueOf(t.get("taskDefName")).contains(".glue."))
-                .map(t -> t.get("taskDefName") + " " + t.get("inputData")).toList();
+        assertNotNull(tasks, "no tasks in " + workflowId);
+        return tasks.stream().map(t -> List.of(String.valueOf(t.get("taskDefName")), t.get("inputData")))
+                .filter(t -> ((String) t.get(0)).startsWith("cf_") && !((String) t.get(0)).contains(GLUE_TASK))
+                .toList();
     }
 
     @Test
