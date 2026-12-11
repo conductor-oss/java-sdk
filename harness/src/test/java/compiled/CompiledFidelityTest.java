@@ -268,17 +268,19 @@ class CompiledFidelityTest {
      * The name and input of each task a worker of the fixtures ran, in order, as the server holds
      * it. The input is compared as a map: the order of its keys is not part of the value.
      */
-    private static List<List<Object>> workerInputs(String workflowId) {
+    private static List<WorkerInput> workerInputs(String workflowId) {
         Map<String, Object> wf = hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
                 .path("/workflow/" + workflowId).addQueryParam("includeTasks", "true").build(),
                 new TypeReference<Map<String, Object>>() {}).getData();
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
         assertNotNull(tasks, "no tasks in " + workflowId);
-        return tasks.stream().map(t -> List.of(String.valueOf(t.get("taskDefName")), t.get("inputData")))
-                .filter(t -> ((String) t.get(0)).startsWith("cf_") && !((String) t.get(0)).contains(GLUE_TASK))
+        return tasks.stream().map(t -> new WorkerInput(String.valueOf(t.get("taskDefName")), t.get("inputData")))
+                .filter(t -> t.name().startsWith("cf_") && !t.name().contains(GLUE_TASK))
                 .toList();
     }
+
+    private record WorkerInput(String name, Object input) {}
 
     @Test
     void aFailureComesWhereJavaComputesItBeforeAnyLaterTask() {
