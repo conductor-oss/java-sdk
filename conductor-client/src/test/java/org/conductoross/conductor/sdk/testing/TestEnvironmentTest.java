@@ -299,8 +299,9 @@ class TestEnvironmentTest {
     @Test
     void removingATaskIsDetectedAsABreakingChange() throws IOException {
         Path exec = recordV1Execution();
-        assertThrows(AssertionError.class,
+        AssertionError e = assertThrows(AssertionError.class,
             () -> DurableReplay.assertCompatible(ReplayV2Remove.class, exec));
+        assertTrue(e.getMessage().contains("which already returned"), e.getMessage());
     }
 
     @Test
@@ -428,7 +429,7 @@ class TestEnvironmentTest {
     }
 
     @Test
-    void addingACallOfATaskBeforeItsRecordedCallsIsDetectedAsABreakingChange() throws IOException {
+    void addingACallOfATaskBetweenItsRecordedCallsIsDetectedAsABreakingChange() throws IOException {
         Path exec = recordSameTaskTwiceExecution();
         AssertionError e = assertThrows(AssertionError.class,
             () -> DurableReplay.assertCompatible(ReplaySameTaskCallAdded.class, exec));

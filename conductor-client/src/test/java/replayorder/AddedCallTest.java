@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 /**
  * A call added before the point an execution has reached is held when a later call of the same
  * task is replayed from a continuation already applied ({@code TestEnvironmentTest}
- * {@code addingACallOfATaskBeforeItsRecordedCallsIsDetectedAsABreakingChange}). When the execution
+ * {@code addingACallOfATaskBetweenItsRecordedCallsIsDetectedAsABreakingChange}). When the execution
  * is about to continue from that later call, the added call takes its result and the later call is
  * scheduled again, with no divergence. This pins that second case; determinism.md (rule 7)
  * describes both.
