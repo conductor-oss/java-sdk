@@ -318,14 +318,26 @@ class DivergenceMessagesTest {
     }
 
     @Test
-    void aCallInABranchWithNoLineOfItsOwnNamesTheLineThatStartedTheBranch() {
+    void aCallInABranchWithNoLineOfItsOwnNamesTheLineThatStartedTheBranch() throws Exception {
         // TASKS::other is the branch's body: no frame of the branch's stack is workflow code
         String message = held(Forks.class);
         assertTrue(message.startsWith("The running code differs from what this execution recorded: at "
-                + "DivergenceMessagesTest$Forks.run:"), message);
-        assertTrue(message.contains(", in a branch started there, it calls dv_other, but the recording has no further"
-                + " call there."), message);
+                + "DivergenceMessagesTest$Forks.run:" + lineOf("fanOut(\"fan\"") + ", in a branch started there, it calls"
+                + " dv_other, but the recording has no further call there."), message);
         assertBothCauses(message);
+        assertTrue(message.endsWith(": look before this line for a value that is not recorded."), message);
+    }
+
+    /** The line of this file that contains the text: the source line a message should name. */
+    private static int lineOf(String text) throws java.io.IOException {
+        List<String> lines = java.nio.file.Files.readAllLines(
+                java.nio.file.Path.of("src/test/java/divergence/DivergenceMessagesTest.java"));
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).contains(text)) {
+                return i + 1;
+            }
+        }
+        throw new AssertionError("no line contains " + text);
     }
 
 }
