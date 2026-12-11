@@ -506,6 +506,8 @@ class SwitchOnTest {
         assertEquals(1, warnings.size(), warnings.toString());
         assertTrue(warnings.get(0).contains("route") && warnings.get(0).contains("none") && warnings.get(0).contains(" a"),
                 warnings.get(0));
+        assertTrue(warnings.get(0).endsWith("The code, or something it reads that is not recorded, changed."),
+                warnings.get(0));
     }
 
     @SuppressWarnings("unchecked")
@@ -570,10 +572,10 @@ class SwitchOnTest {
                 marker("main", 1, "APPLIED", 1));
         NonDeterminismException e = assertThrows(NonDeterminismException.class,
                 () -> new Replayer(spec(ChangedFirstCall.class), new ChangedFirstCall(), exec).process("main", 2));
-        assertTrue(e.getMessage().startsWith("The running code differs from what this execution recorded: at "),
+        // every frame here is in the SDK's package, so no frame is workflow code: there is no line to name
+        assertTrue(e.getMessage().startsWith("The running code differs from what this execution recorded: it calls shipB,"),
                 e.getMessage());
-        assertTrue(e.getMessage().endsWith(
-                " it calls shipB, but the recording has shipA there. Deploy a compatible build to continue."),
+        assertTrue(e.getMessage().endsWith(" but the recording has shipA there." + Replayer.HELD_ENDING),
                 e.getMessage());
     }
 }
