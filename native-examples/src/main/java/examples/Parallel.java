@@ -44,6 +44,10 @@ import static org.conductoross.conductor.sdk.Conductor.join;
  *
  * The waiting is durable and on the server: no thread is held while the branches run.
  *
+ * <p>Branches must not share mutable state. Branches that add to one list leave it in a different
+ * order in memory, on the server and after a replay. Return each branch's result through its
+ * {@code Future}, {@code join} or {@code fanOut}, and combine the results after the {@code join}.
+ *
  * <pre>
  *   CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:parallel
  * </pre>

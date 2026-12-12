@@ -21,6 +21,7 @@ methods). Its packages:
 | `primitives` | one workflow per construct (task calls, decisions, loops, parallel, sub workflows, timers, messages, errors, side effects, system tasks) |
 | `loops`, `switches`, `failures`, `retrythrow` | loop shapes, `switchOn` edge cases, exceptions from workflow code, a retry after the code threw |
 | `hold` | a bad deploy holds an execution without failing it, and the rollback continues it |
+| `humanwait` | a condition ends a human task's wait, and the code then calls a task |
 | `operator` | retry, rerun from a task and restart of native executions; `@Schedule` |
 | `agents` | AGENT tasks against the stub A2A agents: polled, called back, asking for input, failing |
 | `kitchensink` | the kitchensink workflow, 49 checks, on its odd, even and failing paths; a replay test against a recorded execution |

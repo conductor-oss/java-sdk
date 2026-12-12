@@ -21,7 +21,7 @@ They come in three packages:
 | [Sub workflows](src/main/java/examples/SubWorkflows.java) | `child` to wait for a workflow's result, two at once with `async`, `startWorkflow` to start one and carry on. The deterministic counterpart is [Customer onboarding](src/main/java/examples/deterministic/CustomerOnboarding.java) |
 | [Signals](src/main/java/examples/Signals.java) | `@Signal`, `@Update`, `@Query`, `@Variable` and `awaitCondition`: a shopping cart |
 | [Timers](src/main/java/examples/Timers.java) | durable `sleep`, `now()`, and `@Schedule` |
-| [Error handling](src/main/java/examples/ErrorHandling.java) | retries, `NonRetryableException`, `catch (TaskFailure e)`, undoing with a saga, `WorkflowFailedException` |
+| [Error handling](src/main/java/examples/ErrorHandling.java) | retries, `NonRetryableException`, `catch (TaskFailure e)`, undoing with a saga, `WorkflowFailedException`. Tasks run at least once, so a task that charges or books should be idempotent; [Side effects](src/main/java/examples/SideEffects.java) passes the refund its id as an idempotency key |
 | [HTTP](src/main/java/examples/HttpCalls.java) | `http(ref)`: GET and POST from the server, typed responses |
 | [Human in the loop](src/main/java/examples/HumanInTheLoop.java) | `human(ref)` for a person's decision, `external(ref)` for another system, with timeouts |
 | [LLM](src/main/java/examples/LlmCalls.java) | `llm(ref)`: text, and structured output read into a record |
@@ -34,6 +34,7 @@ They come in three packages:
 | [Remote workers](src/main/java/examples/Checkout.java) | a workflow that calls workers run by other teams and services: one through a Java interface, one by name ([test](src/test/java/examples/CheckoutTest.java)). The test mocks the interface with Mockito (`when`, `thenThrow`, `verify`, `inOrder`) and stubs the by-name worker with `env.task(...)` |
 | [Chaos testing](src/main/java/examples/TripBooking.java) | trips booked while workers die, come back and get cut off, each ending as it does without faults. In a unit test, three hosts of an in-memory server under `env.chaos(seed)` ([test](src/test/java/examples/TripBookingChaosTest.java)). Against a real server, the harness books the same trips ([`TripBookingChaos`](src/main/java/examples/TripBookingChaos.java)) under `harness/workflow-chaos.sh` with worker processes killed, paused and cut off |
 | [Reusing workers](src/main/java/examples/Reuse.java) | a workflow that hosts no task of its own: it calls workers another team already runs ([`ExistingWorkers`](src/main/java/examples/ExistingWorkers.java)), by name and through a typed interface, in a task domain |
+| [repeatUntil with @OutputParam](src/main/java/examples/RepeatUntilOutputParam.java) | `repeatUntil` on a task that names its result with `@OutputParam` |
 
 ### Agentic
 

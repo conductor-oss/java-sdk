@@ -68,6 +68,16 @@ class CompilerTest {
             return "shipping";
         }
 
+        @WorkerTask("ct_mark")
+        public String mark(@InputParam("mark") char mark) {
+            return String.valueOf(mark);
+        }
+
+        @WorkerTask("ct_code")
+        public int code(@InputParam("n") int n) {
+            return n + 63;
+        }
+
         @WorkerTask("ct_book")
         public String book(@InputParam("carrier") String carrier, @InputParam("orderId") String orderId) {
             return carrier + ":" + orderId;
@@ -144,6 +154,43 @@ class CompilerTest {
                 out.add("none");
             }
             return tasks.take(out);
+        }
+    }
+
+    /** A char that both arms set to constants, passed to a task. */
+    public static class CharToTask {
+        private final Tasks tasks;
+
+        public CharToTask(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_char_to_task")
+        public String run(@InputParam("n") int n) {
+            char c;
+            if (n > 2) {
+                c = 'A';
+            } else {
+                c = 'B';
+            }
+            return tasks.mark(c);
+        }
+    }
+
+    /** Chars Java computes, passed to a task. */
+    public static class ComputedCharToTask {
+        private final Tasks tasks;
+
+        public ComputedCharToTask(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_computed_char_to_task")
+        public String run(@InputParam("n") int n) {
+            tasks.mark((char) (n + 63));
+            tasks.mark(n > 3 ? (char) (n + 63) : 'Z');
+            tasks.mark((char) tasks.code(n));
+            return tasks.mark((char) ('A' + 2));
         }
     }
 
@@ -311,6 +358,13 @@ class CompilerTest {
         }
     }
 
+    public static class HumanUnless {
+        @Workflow(name = "ct_human_unless")
+        public String run(@InputParam("item") String item) {
+            return Conductor.human("approve").awaitUnless(Map.class, Duration.ofHours(1), () -> false).toString();
+        }
+    }
+
     private static Compiler.Compiled compile(Class<?> type) {
         return Compiler.compile(WorkflowSpec.of(type).get(0));
     }
@@ -318,6 +372,11 @@ class CompilerTest {
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> tasks(Compiler.Compiled c) {
         return (List<Map<String, Object>>) c.definition.get("tasks");
+    }
+
+    private static Map<String, Object> task(List<Map<String, Object>> tasks, String ref) {
+        return tasks.stream().filter(t -> ref.equals(t.get("taskReferenceName"))).findFirst()
+                .orElseThrow(() -> new AssertionError("no task " + ref));
     }
 
     private static List<String> all(List<Map<String, Object>> tasks, String key) {
@@ -335,6 +394,29 @@ class CompilerTest {
         assertTrue(def.contains("J.z($.b0)") && def.contains("J.cstr($.b0)"), def);
         Object output = c.definition.get("outputParameters");
         assertEquals("x", ((Map<?, ?>) output).get("mark"), String.valueOf(output));
+    }
+
+    @Test
+    void aCharArmsSetToConstantsReachesATaskAsTheCharacter() {
+        Compiler.Compiled c = compile(CharToTask.class);
+        List<Map<String, Object>> tasks = tasks(c);
+        // the arms meet in the char's code: the task is passed the character, as Java passes it
+        assertEquals(Map.of("mark", "${compute.output.result}"), task(tasks, "ct_mark").get("inputParameters"));
+        String expression = String.valueOf(((Map<?, ?>) task(tasks, "compute").get("inputParameters")).get("expression"));
+        assertTrue(expression.contains("J.cstr("), expression);
+    }
+
+    @Test
+    void aCharJavaComputesReachesATaskThroughJava() {
+        Compiler.Compiled c = compile(ComputedCharToTask.class);
+        List<Map<String, Object>> tasks = tasks(c);
+        // each cast is computed by a glue task, which passes the character as Java does
+        for (String ref : List.of("ct_mark", "ct_mark_2", "ct_mark_3")) {
+            Object mark = ((Map<?, ?>) task(tasks, ref).get("inputParameters")).get("mark");
+            assertTrue(String.valueOf(mark).matches("\\$\\{glue_\\d+\\.output\\.input\\.mark}"), ref + ": " + mark);
+        }
+        // javac folds (char) ('A' + 2) to the literal
+        assertEquals(Map.of("mark", "C"), task(tasks, "ct_mark_4").get("inputParameters"));
     }
 
     @Test
@@ -431,6 +513,12 @@ class CompilerTest {
         assertTrue(all.contains("System.currentTimeMillis"), all);
         assertTrue(r.refusals().stream().allMatch(x -> x.site() != null && x.site().startsWith("CompilerTest$NotYet.")),
                 r.refusals().toString());
+    }
+
+    @Test
+    void aHumanWaitAConditionCanEndIsRefused() {
+        CompileRefusal r = assertThrows(CompileRefusal.class, () -> compile(HumanUnless.class));
+        assertTrue(r.getMessage().contains("awaitUnless is not compiled yet"), r.getMessage());
     }
 
     @Test

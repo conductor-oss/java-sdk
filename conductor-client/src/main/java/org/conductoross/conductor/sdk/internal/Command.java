@@ -16,6 +16,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Type;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * One call from workflow code to the server, described independently of how it is executed. The
@@ -59,6 +60,11 @@ public final class Command {
     public boolean httpBody;
     /** The result is this key of the task output rather than the whole output. */
     public String outputKey;
+    /**
+     * A human task's wait that this condition ends (awaitUnless): the call returns a HumanOutcome,
+     * and a handler run that makes it true closes the task.
+     */
+    public BooleanSupplier until;
 
     /** For the in-memory engine: the worker method and arguments, when known. */
     public Method method;
@@ -66,6 +72,16 @@ public final class Command {
     /** For the in-memory engine: the child workflow method and its arguments. */
     public Method childMethod;
     public Object[] childArgs;
+
+    /**
+     * Throws when this call cannot be a {@code repeatUntil} body: the server repeats the call on
+     * its own, so no handler run could end an {@code awaitUnless} wait.
+     */
+    public void assertRepeatable() {
+        if (until != null) {
+            throw new IllegalArgumentException("awaitUnless cannot be the body of a repeatUntil");
+        }
+    }
 
     public Command(Kind kind, String name) {
         this.kind = kind;
@@ -89,6 +105,7 @@ public final class Command {
         c.optional = optional;
         c.httpBody = httpBody;
         c.outputKey = outputKey;
+        c.until = until;
         c.method = method;
         c.args = args;
         c.childMethod = childMethod;

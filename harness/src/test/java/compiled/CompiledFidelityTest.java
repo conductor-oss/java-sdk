@@ -38,6 +38,7 @@ import servertest.LiveServer;
 import tools.jackson.core.type.TypeReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Each fixture runs as a native workflow and as a compiled one, with the same inputs: the two must
@@ -58,7 +59,8 @@ class CompiledFidelityTest {
         conductor = hosted.conductor();
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
-            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class};
+            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
+            Fixtures.CharInputs.class, Fixtures.ComputedChars.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -138,6 +140,26 @@ class CompiledFidelityTest {
                     () -> conductor.start(Fixtures.Chars::compiledGrade, text));
             report.same(() -> conductor.start(Fixtures.Chars::nativeText, text),
                     () -> conductor.start(Fixtures.Chars::compiledText, text));
+        }
+        report.check();
+    }
+
+    @Test
+    void charsPassedToTasks() {
+        Pairs report = new Pairs();
+        for (String text : new String[] {"ab", "abc", "abcd"}) {
+            report.same(() -> conductor.start(Fixtures.CharInputs::nativeRun, text),
+                    () -> conductor.start(Fixtures.CharInputs::compiledRun, text));
+            report.same(() -> conductor.start(Fixtures.ComputedChars::nativeRun, text),
+                    () -> conductor.start(Fixtures.ComputedChars::compiledRun, text));
+        }
+        // the input each worker was given, as the server holds it: a worker in another language
+        // reads it as it is
+        for (WorkflowHandle<?>[] pair : report.runs) {
+            outcome(pair[0]);
+            outcome(pair[1]);
+            assertEquals(workerInputs(pair[0].workflowId()), workerInputs(pair[1].workflowId()),
+                    "native " + pair[0].workflowId() + ", compiled " + pair[1].workflowId());
         }
         report.check();
     }
@@ -238,6 +260,27 @@ class CompiledFidelityTest {
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
         return tasks.stream().map(t -> String.valueOf(t.get("taskDefName"))).toList();
     }
+
+    /** In the name of a compiled run's own tasks, which Java runs: {@code <workflow>.v<n>.glue.<hash>}. */
+    private static final String GLUE_TASK = ".glue.";
+
+    /**
+     * The name and input of each task a worker of the fixtures ran, in order, as the server holds
+     * it. The input is compared as a map: the order of its keys is not part of the value.
+     */
+    private static List<WorkerInput> workerInputs(String workflowId) {
+        Map<String, Object> wf = hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
+                .path("/workflow/" + workflowId).addQueryParam("includeTasks", "true").build(),
+                new TypeReference<Map<String, Object>>() {}).getData();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
+        assertNotNull(tasks, "no tasks in " + workflowId);
+        return tasks.stream().map(t -> new WorkerInput(String.valueOf(t.get("taskDefName")), t.get("inputData")))
+                .filter(t -> t.name().startsWith("cf_") && !t.name().contains(GLUE_TASK))
+                .toList();
+    }
+
+    private record WorkerInput(String name, Object input) {}
 
     @Test
     void aFailureComesWhereJavaComputesItBeforeAnyLaterTask() {

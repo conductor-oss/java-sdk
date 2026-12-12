@@ -37,6 +37,8 @@ class CodeReaderTest {
     /** The task stub the workflows below call: its calls schedule the tasks. */
     static final Tasks TASKS = Conductor.stub(Tasks.class);
 
+    static final RandomTasks RANDOM_TASKS = Conductor.stub(RandomTasks.class);
+
     public record Plan(List<String> items, boolean needsApproval, Map<String, String> owner) {}
 
     public enum Tier {
@@ -65,9 +67,51 @@ class CodeReaderTest {
         public String tell(@InputParam("x") String x) {
             return x;
         }
+
+        @WorkerTask("fetch")
+        public String fetch() {
+            return "fetched";
+        }
+    }
+
+    public static class RandomTasks {
+        @WorkerTask("draw")
+        public String draw(@InputParam("x") String x) {
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return x + Math.random();
+        }
     }
 
     public static class Flows {
+        @Workflow(name = "method_ref")
+        public String methodRef(String x) {
+            List.of("a").forEach(TASKS::ship);
+            return x;
+        }
+
+        @Workflow(name = "method_ref_random")
+        public String methodRefRandom(String x) {
+            List.of("a").forEach(RANDOM_TASKS::draw);
+            return x;
+        }
+
+        @Workflow(name = "fan_out_method_ref_random")
+        public String fanOutMethodRefRandom(String x) {
+            fanOut(List.of("a"), RANDOM_TASKS::draw);
+            return x;
+        }
+
+        @Workflow(name = "async_method_ref")
+        public String asyncMethodRef(String x) {
+            Future<String> p = Conductor.async(TASKS::fetch);
+            Conductor.join(p);
+            return p.resultNow();
+        }
+
         @Workflow(name = "needs_real_values")
         public String needsRealValues(String x) {
             Plan plan = TASKS.plan(x);
@@ -191,6 +235,35 @@ class CodeReaderTest {
 
     private static List<Object> refs(List<Map<String, Object>> entries) {
         return entries.stream().map(e -> e.get("taskReferenceName")).toList();
+    }
+
+    @Test
+    void aTaskMethodReferenceIsReadAsATaskCall() {
+        assertEquals(List.of("ship"), refs(discover("method_ref")));
+        assertEquals(List.of("draw"), refs(discover("method_ref_random")));
+    }
+
+    @Test
+    void theBodyOfATaskGivenAsAMethodReferenceIsNotCheckedAsWorkflowCode() throws Exception {
+        java.lang.reflect.Method m = Flows.class.getMethod("methodRefRandom", String.class);
+        assertEquals(List.of(), CodeReader.rawSources(m));
+        assertEquals(List.of(), CodeReader.threadSleeps(m));
+    }
+
+    @Test
+    void theBodyOfATaskGivenAsAMethodReferenceToAnSdkCallIsNotCheckedAsWorkflowCode() throws Exception {
+        java.lang.reflect.Method m = Flows.class.getMethod("fanOutMethodRefRandom", String.class);
+        assertEquals(List.of(), CodeReader.rawSources(m));
+        assertEquals(List.of(), CodeReader.threadSleeps(m));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aTaskMethodReferenceGivenToAsyncIsTheTaskOfItsBranch() {
+        List<Map<String, Object>> entries = discover("async_method_ref");
+        assertEquals(List.of("fork", "fork_join"), refs(entries));
+        List<List<Map<String, Object>>> branches = (List<List<Map<String, Object>>>) entries.get(0).get("forkTasks");
+        assertEquals(List.of(List.of("fetch")), branches.stream().map(CodeReaderTest::refs).toList());
     }
 
     @Test

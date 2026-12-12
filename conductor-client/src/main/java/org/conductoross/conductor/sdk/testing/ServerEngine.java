@@ -50,7 +50,8 @@ final class ServerEngine {
     private static final Pattern PIN_DOMAIN = Pattern.compile("[A-Za-z0-9_.-]{1,100}");
     private static final Pattern REF_EXPRESSION = Pattern.compile("^\\$\\{([A-Za-z0-9_]+)\\.output\\.([A-Za-z0-9_]+)}$");
     private static final Pattern REPEAT_CONDITION = Pattern.compile(
-            "\\$\\.([A-Za-z0-9_]+)\\['([^']+)'] != true && \\$\\.([A-Za-z0-9_]+)\\['iteration'] < (\\d+)");
+            "\\$\\.([A-Za-z0-9_]+)((?:\\['[^']+'])+) != true && \\$\\.([A-Za-z0-9_]+)\\['iteration'] < (\\d+)");
+    private static final Pattern CONDITION_KEY = Pattern.compile("\\['([^']+)']");
     private static final Pattern BACKOFF = Pattern.compile(
             "Math\\.round\\(([0-9.]+) \\* Math\\.pow\\(([0-9.]+), i - 1\\)\\); return Math\\.max\\(1, Math\\.min\\(s, ([0-9.]+)\\)\\)");
     private static final Set<String> TERMINAL = Set.of(
@@ -222,6 +223,11 @@ final class ServerEngine {
     // ------------------------------------------------------------------ engine
 
     private final InMemoryServer server;
+    /**
+     * Whether a release's {@code status: SKIPPED} ends a HUMAN or WAIT task SKIPPED. A server that
+     * does not honour it completes every released task; this one does that too, unless a test sets this.
+     */
+    volatile boolean honoursReleaseStatus;
     private final DurableTestEnvironment env;
     final Map<String, Map<Integer, Map<String, Object>>> defs = new HashMap<>();
     final Map<String, Map<String, Object>> taskDefs = new LinkedHashMap<>();
@@ -794,12 +800,16 @@ final class ServerEngine {
         if ("false".equals(condition)) {
             return false;
         }
-        Matcher m = REPEAT_CONDITION.matcher(condition);
+        Matcher m = REPEAT_CONDITION.matcher(condition.replace("(", "").replace(" || {})", ""));
         if (!m.find()) {
             return null;
         }
         Row check = run.latest(m.group(1) + passSuffix);
-        Object done = check == null ? null : check.output.get(m.group(2));
+        Object done = check == null ? null : check.output;
+        Matcher key = CONDITION_KEY.matcher(m.group(2));
+        while (key.find()) {
+            done = done instanceof Map<?, ?> map ? map.get(key.group(1)) : null;
+        }
         return !Boolean.TRUE.equals(done) && loop.iteration < Integer.parseInt(m.group(4));
     }
 
@@ -1372,7 +1382,10 @@ final class ServerEngine {
                 Map<String, Object> release = (Map<String, Object>) o;
                 Row row = release.get("ref") == null ? null : run.latest(String.valueOf(release.get("ref")));
                 if (row != null && !row.terminal()) {
-                    row.status = "COMPLETED";
+                    // SKIPPED is honoured for a human task or a wait only, and only when asked to
+                    boolean skip = honoursReleaseStatus && "SKIPPED".equals(release.get("status"))
+                            && ("HUMAN".equals(row.type) || "WAIT".equals(row.type));
+                    row.status = skip ? "SKIPPED" : "COMPLETED";
                     row.version++;
                     row.endTime = server.now();
                     if (release.get("output") instanceof Map<?, ?> o2) {

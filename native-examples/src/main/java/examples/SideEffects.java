@@ -43,8 +43,8 @@ import static org.conductoross.conductor.sdk.Conductor.workflowId;
  *       The first run records it; every run after gets the recorded value back, and the lambda given
  *       to {@code once} does not run again.
  *   <li><b>Something done to the world</b> (a payment, an email, a row written): make it a task. A task
- *       runs once, is retried when it fails and shows in the execution. Done from plain workflow code,
- *       it would happen again on every run of the code.
+ *       runs at least once, is retried when it fails and shows in the execution. Done from plain
+ *       workflow code, it would happen again on every run of the code.
  * </ul>
  *
  * <pre>

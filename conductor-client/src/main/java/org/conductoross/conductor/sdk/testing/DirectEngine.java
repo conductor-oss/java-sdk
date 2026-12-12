@@ -33,6 +33,7 @@ import java.util.function.Supplier;
 
 import org.conductoross.conductor.sdk.Backoff;
 import org.conductoross.conductor.sdk.Functions;
+import org.conductoross.conductor.sdk.HumanOutcome;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.internal.Command;
@@ -121,6 +122,9 @@ final class DirectEngine implements Engine {
             throw new Command.Capture(cmd);
         }
         settleGroup();
+        if (cmd.until != null && cmd.until.getAsBoolean()) {
+            return HumanOutcome.condition(); // as Replayer.call: already true, no task
+        }
         // numbered like Replayer.call: x, x_2, x_3 by how many came before
         String ref = alloc(cmd.ref());
         return execute(cmd, ref);
@@ -155,16 +159,18 @@ final class DirectEngine implements Engine {
                             && def.get("timeoutSeconds") instanceof Number seconds) {
                         skipped = skipped.plusSeconds(seconds.longValue());
                     }
-                    yield Optional.empty();
+                    // with awaitUnless, signals were applied before the code started: only the timeout is left
+                    yield cmd.until != null ? HumanOutcome.timeout() : Optional.empty();
                 }
-                yield Optional.ofNullable(Json.convert(a.value, cmd.resultType));
+                Object answer = Json.convert(a.value, cmd.resultType);
+                yield cmd.until != null ? HumanOutcome.answered(answer) : Optional.ofNullable(answer);
             }
             case HTTP -> {
                 DurableTestEnvironment.Answer a = answer("http:", cmd, ref);
                 if (a == null || a.failure != null) {
                     throw new TaskFailure(ref, "FAILED", a == null ? "no http stub for " + ref : a.failure);
                 }
-                yield Json.convert(Waits.parse(String.valueOf(a.value)), cmd.resultType);
+                yield Json.convertAnswer(Waits.parse(String.valueOf(a.value)), cmd.resultType);
             }
             case MCP_LIST, MCP_CALL, AGENT -> {
                 String kind = cmd.kind == Command.Kind.AGENT ? "agent:" : "mcp:";
@@ -173,7 +179,7 @@ final class DirectEngine implements Engine {
                     throw new TaskFailure(ref, "FAILED", a == null ? "no stub for " + ref : a.failure);
                 }
                 if (cmd.outputKey != null) {
-                    yield Json.convert(a.value, cmd.resultType);
+                    yield Json.convertAnswer(a.value, cmd.resultType);
                 }
                 yield decode(cmd, Json.encodeOutput(a.value));
             }
@@ -184,7 +190,7 @@ final class DirectEngine implements Engine {
                 }
                 Map<String, Object> output = DurableTestEnvironment.llmOutput(a.value, cmd.input);
                 yield cmd.outputKey != null
-                        ? Json.convert(output.get(cmd.outputKey), cmd.resultType)
+                        ? Json.convertAnswer(output.get(cmd.outputKey), cmd.resultType)
                         : Json.convert(output, cmd.resultType);
             }
             case INDEX_TEXT -> null; // the server embeds and stores it: nothing comes back
@@ -450,10 +456,17 @@ final class DirectEngine implements Engine {
             throw new IllegalArgumentException("the repeatUntil body must make exactly one task call");
         } catch (Command.Capture c) {
             check = c.command;
+            check.assertRepeatable();
         } finally {
             capture = false;
         }
-        MethodRefs.resolve(condition);
+        String property = MethodRefs.propertyName(MethodRefs.resolve(condition));
+        boolean booleanResult = (check.resultType == Boolean.class || check.resultType == boolean.class)
+                && property.equals("booleanValue");
+        if (Json.isWrapped(check.resultType) && !booleanResult) {
+            throw new IllegalArgumentException(
+                    "repeatUntil needs a result with properties, not " + check.resultType.getTypeName());
+        }
         String loopRef = alloc("poll");
         String checkRef = loopRef + "_check";
         used.add(loopRef + "_backoff");
