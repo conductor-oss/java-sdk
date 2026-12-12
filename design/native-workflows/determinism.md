@@ -156,7 +156,8 @@ The first run draws `0.3`, takes the lucky arm and schedules `apply_discount`. W
 completes the method runs again and draws `0.8`. Now it takes the other arm:
 
 - the plain `if` took `true` in the recording and takes `false` now: a divergence, and the
-  execution is held with `if_... took true in the recorded execution but the code now takes false`;
+  execution is held with `at <the if's line> it takes the false arm of if_..., but the recording
+  has the true arm there`;
 - had the decision gone the same way by luck, `send_coupon` would be scheduled with one id and the
   workflow would return another, because `code` is drawn again on the run after it.
 

@@ -35,6 +35,7 @@ import static org.conductoross.conductor.sdk.Conductor.forEach;
 import static org.conductoross.conductor.sdk.Conductor.once;
 import static org.conductoross.conductor.sdk.Conductor.repeatUntil;
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -140,6 +141,34 @@ class DivergenceMessagesTest {
         }
     }
 
+    /** Code that now returns before a call the recording has. */
+    public static class Returns {
+        @Workflow(name = "dv_flow")
+        public String run(Map<String, Object> input) {
+            return TASKS.first("a");
+        }
+    }
+
+    /** A fan-out over one item, where the recording has two. */
+    public static class FansOutOnce {
+        @Workflow(name = "dv_flow")
+        public String run(Map<String, Object> input) {
+            TASKS.first("a");
+            fanOut("fan", List.of("a"), TASKS::other);
+            return TASKS.done("z");
+        }
+    }
+
+    /** A switch whose recorded case the code no longer has. */
+    public static class LosesACase {
+        @Workflow(name = "dv_flow")
+        public String run(Map<String, Object> input) {
+            TASKS.first("a");
+            switchOn("route", "b").when("b", () -> "x").run();
+            return TASKS.done("z");
+        }
+    }
+
     /**
      * A recording of {@code dv_first} then {@code dv_done}, replayed while {@code dv_done}'s
      * continuation runs: the code between the two is replayed against it. {@code dv_done} is
@@ -219,6 +248,11 @@ class DivergenceMessagesTest {
         return assertThrows(NonDeterminismException.class,
                 () -> new Replayer(spec, spec.newInstance(), firstThenDone("main", between)).process("main", 3)).getMessage();
     }
+
+    private static final String LINE_ENDING = " Deploy a build that agrees with the recording; if the build did not"
+            + " change, the code is not deterministic: look before this line for a value that is not recorded.";
+    private static final String NO_LINE_ENDING = " Deploy a build that agrees with the recording; if the build did not"
+            + " change, the code is not deterministic: look for a value that is not recorded.";
 
     /** The message ends with what to do for either cause: a changed build, or code that is not deterministic. */
     private static void assertBothCauses(String message) {
@@ -338,6 +372,43 @@ class DivergenceMessagesTest {
             }
         }
         throw new AssertionError("no line contains " + text);
+    }
+
+
+
+    @Test
+    void aCallTheCodeNoLongerReachesNamesItsRecordedLineAndBothCauses() {
+        Map<String, Object> other = entry("dv_other", "main", 2);
+        other.put("metadata", Map.of("lane", "main", "continuation", 2, "site", "Flow.run:12"));
+        String message = held(Returns.class, List.of(other));
+        assertEquals("The running code differs from what this execution recorded: at Flow.run:12 the recording has"
+                + " dv_other, which the code no longer reaches." + LINE_ENDING, message);
+    }
+
+    @Test
+    void aFanOutThatShrinksNamesTheBranchCallItNoLongerReachesAndBothCauses() {
+        Map<String, Object> fork = entry("fan", "main", 2);
+        fork.put("type", "FORK_JOIN");
+        Map<String, Object> join = entry("fan_join", "main", 2);
+        join.put("type", "JOIN");
+        String message = held(FansOutOnce.class, List.of(fork, entry("dv_other", "fork_1.0", 1),
+                entry("dv_other_2", "fork_1.1", 1), join));
+        // the branch's call was recorded with no line (a method reference): the message names none
+        assertEquals("The running code differs from what this execution recorded: the recording has dv_other_2,"
+                + " which the code no longer reaches." + NO_LINE_ENDING, message);
+    }
+
+    @Test
+    void aSwitchWhoseRecordedCaseIsGoneNamesItsLineAndBothCauses() {
+        Map<String, Object> route = entry("route", "main", 2);
+        route.put("type", "SWITCH");
+        route.put("inputParameters", Map.of("switchCaseValue", "a"));
+        route.put("decisionCases", Map.of("a", List.of()));
+        String message = held(LosesACase.class, List.of(route));
+        assertTrue(message.startsWith("The running code differs from what this execution recorded: at "
+                + "DivergenceMessagesTest$LosesACase.run:"), message);
+        assertTrue(message.endsWith(" it takes case b of switch route and has no case for a, but the recording has"
+                + " case a there." + LINE_ENDING), message);
     }
 
 }
