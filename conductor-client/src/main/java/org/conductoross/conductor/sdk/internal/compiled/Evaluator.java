@@ -76,6 +76,10 @@ import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TableSwitchInsnNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
+import org.objectweb.asm.tree.analysis.Analyzer;
+import org.objectweb.asm.tree.analysis.AnalyzerException;
+import org.objectweb.asm.tree.analysis.SourceInterpreter;
+import org.objectweb.asm.tree.analysis.SourceValue;
 
 /**
  * Reads a workflow method's bytecode and writes the definition the server runs instead of the code.
@@ -1313,67 +1317,341 @@ final class Evaluator {
         taintChangedCollections(f, s, from, to, why);
     }
 
-    /** Methods of java.util collections that change them. */
-    private static final Set<String> CHANGES_A_COLLECTION = Set.of("add", "addAll", "addFirst", "addLast", "put",
-            "putAll", "putIfAbsent", "remove", "removeAll", "removeIf", "retainAll", "clear", "set", "replaceAll", "sort",
-            "compute", "computeIfAbsent", "computeIfPresent", "merge", "replace");
-
     /**
-     * A list or map built here that Java alone may change between {@code from} and {@code to}: the
-     * region loads it, and a call there (add, put, a helper) changes it with no store the region
-     * shows. Every reference to it is Java's from here on, as a local the region stores is.
+     * A list or map built here that Java alone may change between {@code from} and {@code to}: a
+     * call there (add, put, a helper, a lambda) may change it with no store the region shows. Each
+     * one the region may change is Java's from here on, as a local the region stores is; one it only
+     * reads keeps the contents it has. One that a record or another collection holds, and the region
+     * may change, is refused: the holder took its contents as they were, so it would differ from Java.
      */
     private void taintChangedCollections(Frame f, State s, int from, int to, String why) {
         Set<Fresh> reached = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<Fresh> captured = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         String site = null;
-        boolean changes = false;
         for (int i = from; i < to && i < f.code.size(); i++) {
-            AbstractInsnNode insn = f.code.get(i);
-            Value loaded = insn instanceof VarInsnNode v && v.getOpcode() == Opcodes.ALOAD ? s.locals[v.var]
-                    : insn instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.GETFIELD ? s.fields.get(fi.name)
-                    : null;
-            if (loaded instanceof Fresh fr && reach(fr, reached) && site == null) {
+            Value loaded = loaded(f.code.get(i), s);
+            if (loaded != null && reachValue(loaded, reached) && site == null) {
                 site = f.site(i);
             }
-            changes |= insn instanceof MethodInsnNode mi && mi.owner.startsWith("java/util/")
-                    && CHANGES_A_COLLECTION.contains(mi.name);
+            if (loaded instanceof Closure cl) {
+                cl.captured().forEach(v -> reachValue(v, captured)); // Java may call it here
+            }
         }
         if (reached.isEmpty()) {
             return;
         }
-        for (Fresh fr : reached) {
-            if (fr.held && changes) {
-                throw refuse(f, from, "changes a list or map after putting it in a record or another collection",
-                        "finish the list before you make the record");
-            }
+        Changes changes = new Changes(f, s, from, to, reached);
+        Set<Fresh> changed = changes.changed;
+        changed.addAll(captured);
+        int at = changes.firstChangeOf(fr -> fr.held);
+        if (at < 0 && captured.stream().anyMatch(fr -> fr.held)) {
+            at = from;
+        }
+        if (at >= 0) {
+            throw refuse(f, at, "changes a list or map after putting it in a record or another collection",
+                    "finish the list before you make the record");
         }
         Value java = new Sym(new Expr.Tainted(why, site), Object.class, true);
         for (int i = 0; i < s.locals.length; i++) {
-            if (s.locals[i] instanceof Fresh fr && reached.contains(fr)) {
+            if (s.locals[i] instanceof Fresh fr && changed.contains(fr)) {
                 s.locals[i] = java;
             }
         }
-        s.fields.replaceAll((name, v) -> v instanceof Fresh fr && reached.contains(fr) ? java : v);
-        s.stack.replaceAll(v -> v instanceof Fresh fr && reached.contains(fr) ? java : v);
+        s.fields.replaceAll((name, v) -> v instanceof Fresh fr && changed.contains(fr) ? java : v);
+        s.stack.replaceAll(v -> v instanceof Fresh fr && changed.contains(fr) ? java : v);
+    }
+
+    /** The value an instruction loads from a local or a field of the workflow, as the region starts. */
+    private static Value loaded(AbstractInsnNode insn, State s) {
+        return insn instanceof VarInsnNode v && v.getOpcode() == Opcodes.ALOAD ? s.locals[v.var]
+                : insn instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.GETFIELD ? s.fields.get(fi.name)
+                : null;
+    }
+
+    /**
+     * Calls on a java.util collection, iterator or map entry that leave it as it is. A view one returns
+     * (an iterator, keySet, entrySet, subList) is a value the region does not show where it comes
+     * from: a change made through it changes any collection.
+     */
+    private static final Set<String> READS_A_COLLECTION = Set.of("size", "isEmpty", "get", "getOrDefault", "contains",
+            "containsKey", "containsValue", "containsAll", "indexOf", "lastIndexOf", "equals", "hashCode", "toString",
+            "getFirst", "getLast", "peek", "peekFirst", "peekLast", "element", "firstKey", "lastKey", "stream", "toArray",
+            "forEach", "iterator", "listIterator", "spliterator", "keySet", "values", "entrySet", "subList", "hasNext",
+            "next", "hasPrevious", "previous", "nextIndex", "previousIndex", "getKey", "getValue");
+
+    /** Methods of java.util.Collections that change the collection given first. */
+    private static final Set<String> COLLECTIONS_CHANGE_FIRST = Set.of("sort", "shuffle", "reverse", "swap", "fill", "rotate",
+            "addAll", "copy", "replaceAll");
+
+    private final Map<MethodNode, org.objectweb.asm.tree.analysis.Frame<SourceValue>[]> sources = new IdentityHashMap<>();
+
+    /**
+     * Which collections a region of Java may change, from where each value it calls with comes from.
+     * A call changes a collection when it is the receiver of a java.util call that is not a read,
+     * the first argument of a java.util.Collections method that changes it, or any argument of
+     * other code: a helper method, a constructor, or a lambda that captures it. A value whose source
+     * the region does not show (the result of a call, an element of an array) may be any collection.
+     */
+    private final class Changes {
+        private final Frame f;
+        private final State s;
+        private final int from;
+        private final int to;
+        private final org.objectweb.asm.tree.analysis.Frame<SourceValue>[] frames;
+        /** The collections the region reaches that it may change. */
+        final Set<Fresh> changed = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        /** Each call that may change one: where, and which (all that are reached, when it cannot tell). */
+        private final List<Map.Entry<Integer, Set<Fresh>>> calls = new ArrayList<>();
+
+        Changes(Frame f, State s, int from, int to, Set<Fresh> reached) {
+            this.f = f;
+            this.s = s;
+            this.from = from;
+            this.to = Math.min(to, f.code.size());
+            this.frames = sources.computeIfAbsent(f.node, node -> {
+                try {
+                    return new Analyzer<>(new SourceInterpreter()).analyze(Type.getInternalName(f.owner), node);
+                } catch (AnalyzerException e) {
+                    return null;
+                }
+            });
+            for (int i = from; i < this.to; i++) {
+                AbstractInsnNode insn = f.code.get(i);
+                if (!(insn instanceof MethodInsnNode || insn instanceof InvokeDynamicInsnNode)) {
+                    continue;
+                }
+                Set<Fresh> here = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+                if (frames == null) {
+                    here.addAll(reached); // the code could not be followed: any call may change any of them
+                } else if (frames[i] != null) {
+                    for (SourceValue v : changedBy(insn, frames[i])) {
+                        Origin o = origin(v, new java.util.HashSet<>());
+                        if (o.unknown) {
+                            here.addAll(reached);
+                        } else {
+                            o.collections.stream().filter(reached::contains).forEach(here::add);
+                        }
+                    }
+                }
+                if (!here.isEmpty()) {
+                    calls.add(Map.entry(i, here));
+                    changed.addAll(here);
+                }
+            }
+        }
+
+        /** The first call that may change a collection that {@code which} picks; -1 when none does. */
+        int firstChangeOf(java.util.function.Predicate<Fresh> which) {
+            for (var call : calls) {
+                if (call.getValue().stream().anyMatch(which)) {
+                    return call.getKey();
+                }
+            }
+            return -1;
+        }
+
+        /** The values a call may change: its receiver, its arguments, or none. */
+        private List<SourceValue> changedBy(AbstractInsnNode insn, org.objectweb.asm.tree.analysis.Frame<SourceValue> frame) {
+            int top = frame.getStackSize();
+            if (insn instanceof InvokeDynamicInsnNode indy) {
+                if (indy.bsm.getOwner().equals("java/lang/invoke/StringConcatFactory")) {
+                    return List.of(); // "text " + list reads it
+                }
+                int n = Type.getArgumentTypes(indy.desc).length;
+                return deep(stack(frame, top - n, top)); // a lambda may change what it captures
+            }
+            MethodInsnNode mi = (MethodInsnNode) insn;
+            int n = Type.getArgumentTypes(mi.desc).length;
+            boolean isStatic = mi.getOpcode() == Opcodes.INVOKESTATIC;
+            List<SourceValue> args = stack(frame, top - n, top);
+            SourceValue receiver = isStatic ? null : frame.getStack(top - n - 1);
+            Class<?> owner = loadOrNull(mi.owner);
+            if (owner != null && !isStatic && !mi.name.equals("<init>")
+                    && (java.util.Collection.class.isAssignableFrom(owner) || Map.class.isAssignableFrom(owner)
+                            || java.util.Iterator.class.isAssignableFrom(owner) || Map.Entry.class.isAssignableFrom(owner))) {
+                // the receiver alone: list.add(x) changes the list, not x
+                return READS_A_COLLECTION.contains(mi.name) ? List.of() : List.of(receiver);
+            }
+            if (mi.owner.equals("java/util/Collections")) {
+                return COLLECTIONS_CHANGE_FIRST.contains(mi.name) && n > 0 ? List.of(args.get(0)) : List.of();
+            }
+            if (mi.owner.startsWith("java/") && !mi.owner.startsWith("java/util/function/") || logs(mi.owner)
+                    || owner != null && owner.isRecord()) {
+                return List.of(); // the JDK reads what it is given (new ArrayList<>(list) copies it); a record holds it
+            }
+            List<SourceValue> all = new ArrayList<>(args);
+            if (receiver != null) {
+                all.add(receiver);
+            }
+            return deep(all); // other code may change anything it is given, and what that holds
+        }
+
+        private List<SourceValue> stack(org.objectweb.asm.tree.analysis.Frame<SourceValue> frame, int start, int end) {
+            List<SourceValue> out = new ArrayList<>();
+            for (int k = Math.max(0, start); k < end; k++) {
+                out.add(frame.getStack(k));
+            }
+            return out;
+        }
+
+        /** Marks values as changed together with the collections they hold. */
+        private List<SourceValue> deep(List<SourceValue> values) {
+            List<SourceValue> out = new ArrayList<>(values.size());
+            for (SourceValue v : values) {
+                out.add(new DeepSource(v));
+            }
+            return out;
+        }
+
+        /** Where a value may come from: collections built here, or something the region does not show. */
+        private Origin origin(SourceValue v, Set<AbstractInsnNode> seen) {
+            Origin o = new Origin();
+            boolean deep = v instanceof DeepSource;
+            SourceValue value = deep ? ((DeepSource) v).value : v;
+            for (AbstractInsnNode src : value.insns) {
+                o.add(originOf(src, seen));
+            }
+            if (deep) {
+                Set<Fresh> all = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+                o.collections.forEach(fr -> reach(fr, all));
+                o.collections.clear();
+                o.collections.addAll(all);
+            }
+            return o;
+        }
+
+        private Origin originOf(AbstractInsnNode src, Set<AbstractInsnNode> seen) {
+            Origin o = new Origin();
+            if (!seen.add(src)) {
+                return o; // a value carried around the loop: its other sources tell
+            }
+            int i = f.code.indexOf(src);
+            var frame = frames[i];
+            switch (src) {
+                case VarInsnNode v when v.getOpcode() == Opcodes.ALOAD -> {
+                    SourceValue local = frame.getLocal(v.var);
+                    boolean before = local.insns.isEmpty();
+                    for (AbstractInsnNode store : local.insns) {
+                        int at = f.code.indexOf(store);
+                        if (at >= from && at < to && store.getOpcode() == Opcodes.ASTORE) {
+                            o.add(origin(frames[at].getStack(frames[at].getStackSize() - 1), seen));
+                        } else {
+                            before = true;
+                        }
+                    }
+                    if (before) {
+                        o.add(entry(s.locals[v.var]));
+                    }
+                }
+                case VarInsnNode v -> {} // a primitive
+                case FieldInsnNode fi when fi.getOpcode() == Opcodes.GETFIELD -> {
+                    Value field = s.fields.get(fi.name);
+                    o.add(field != null ? entry(field) : mayHold(typeOf(fi.desc)));
+                }
+                case FieldInsnNode fi -> o.add(mayHold(typeOf(fi.desc)));
+                case TypeInsnNode t when t.getOpcode() == Opcodes.CHECKCAST ->
+                    o.add(origin(frame.getStack(frame.getStackSize() - 1), seen));
+                case TypeInsnNode t when t.getOpcode() == Opcodes.NEW -> {} // made here, by Java
+                case MethodInsnNode mi -> o.add(mayHold(loadType(Type.getReturnType(mi.desc))));
+                case InvokeDynamicInsnNode indy -> o.add(mayHold(loadType(Type.getReturnType(indy.desc))));
+                default -> o.unknown = src.getOpcode() == Opcodes.AALOAD; // else a constant, arithmetic or null
+            }
+            return o;
+        }
+
+        /** What a local or field holds as the region starts. */
+        private Origin entry(Value v) {
+            Origin o = new Origin();
+            if (v instanceof Fresh || v instanceof Closure) {
+                reachValue(v, o.collections);
+            } else if (v instanceof Concrete c && c.value() == instance && instance != null) {
+                s.fields.values().forEach(field -> reachValue(field, o.collections)); // the workflow: what its fields hold
+            } else if (v instanceof Sym sym && (sym.expr() instanceof Expr.Obj || sym.expr() instanceof Expr.Arr)) {
+                reachValue(v, o.collections); // a record or list of values made here: what it holds
+            } else if (v instanceof Sym sym && Expr.taint(sym.expr()) != null) {
+                // Java's object: it may be one built here, by another name
+                java.lang.reflect.Type t = typeOf(v);
+                o.unknown = !(t instanceof Class<?> c) || mayHold(c).unknown;
+            }
+            // a value the server reads, a constant, or a value Java made: no collection built here
+            return o;
+        }
+
+        /** A value of this type may be, or hold, a collection built here. */
+        private Origin mayHold(Class<?> type) {
+            Origin o = new Origin();
+            o.unknown = !(type.isPrimitive() || type == String.class || Number.class.isAssignableFrom(type)
+                    || type == Boolean.class || type == Character.class || type.isEnum() || type == void.class);
+            return o;
+        }
+    }
+
+    /** A value given to code that may change it and anything it holds. */
+    private static final class DeepSource extends SourceValue {
+        final SourceValue value;
+
+        DeepSource(SourceValue value) {
+            super(value.size, value.insns);
+            this.value = value;
+        }
+    }
+
+    private static final class Origin {
+        final Set<Fresh> collections = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        boolean unknown;
+
+        void add(Origin other) {
+            collections.addAll(other.collections);
+            unknown |= other.unknown;
+        }
+    }
+
+    /** Adds the collections built here that a value is or holds; true when it added one. */
+    private boolean reachValue(Value v, Set<Fresh> reached) {
+        return switch (v) {
+            case Fresh fr -> reach(fr, reached);
+            case Sym sym -> reachExpr(sym.expr(), reached);
+            case Closure cl -> {
+                boolean added = false;
+                for (Value c : cl.captured()) {
+                    added |= reachValue(c, reached);
+                }
+                yield added;
+            }
+            case null, default -> false;
+        };
     }
 
     /** Adds a collection and the collections it holds; true when it was not reached before. */
-    private static boolean reach(Fresh fr, Set<Fresh> reached) {
+    private boolean reach(Fresh fr, Set<Fresh> reached) {
         if (!reached.add(fr)) {
             return false;
         }
-        fr.items.forEach(v -> {
-            if (v instanceof Fresh inner) {
-                reach(inner, reached);
-            }
-        });
-        fr.entries.values().forEach(v -> {
-            if (v instanceof Fresh inner) {
-                reach(inner, reached);
-            }
-        });
+        fr.items.forEach(v -> reachValue(v, reached));
+        fr.entries.values().forEach(v -> reachValue(v, reached));
         return true;
     }
+
+    /** The collections a record or list of values made here holds: those it was given. */
+    private boolean reachExpr(Expr e, Set<Fresh> reached) {
+        boolean added = false;
+        for (Fresh fr : holders.getOrDefault(e, Set.of())) {
+            added |= reach(fr, reached);
+        }
+        if (e instanceof Expr.Obj o) {
+            for (Expr part : o.fields().values()) {
+                added |= reachExpr(part, reached);
+            }
+        } else if (e instanceof Expr.Arr arr) {
+            for (Expr part : arr.items()) {
+                added |= reachExpr(part, reached);
+            }
+        }
+        return added;
+    }
+
+    /** For each record made here (its expression), the lists and maps it holds. */
+    private final Map<Expr, Set<Fresh>> holders = new IdentityHashMap<>();
 
     /** Calls the server makes cannot sit in code only Java runs. */
     private void refuseCallsBetween(Frame f, int from, int to, String what) {
@@ -3114,6 +3392,7 @@ final class Evaluator {
                 made = newReal(type, mi, args, site);
             } else {
                 LinkedHashMap<String, Expr> fields = new LinkedHashMap<>();
+                Set<Fresh> heldHere = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
                 RecordComponent[] rcs = type.getRecordComponents();
                 for (int i = 0; i < rcs.length; i++) {
                     Value a = args[i];
@@ -3122,10 +3401,15 @@ final class Evaluator {
                     }
                     if (a instanceof Fresh held) {
                         held.held = true; // the record holds the list itself: what is added later is in it too
+                        heldHere.add(held);
                     }
                     fields.put(MethodRefs.propertyName(rcs[i].getAccessor()), exprOf(a, rcs[i].getGenericType(), site));
                 }
-                made = new Sym(new Expr.Obj(fields), type, false);
+                Expr.Obj obj = new Expr.Obj(fields);
+                if (!heldHere.isEmpty()) {
+                    holders.put(obj, heldHere);
+                }
+                made = new Sym(obj, type, false);
             }
         } else {
             made = owed(s, new Sym(new Expr.Tainted("makes a " + type.getSimpleName(), site), type, false), site);
