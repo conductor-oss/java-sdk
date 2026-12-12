@@ -113,11 +113,11 @@ import static org.conductoross.conductor.sdk.Conductor.workflowId;
  * Three rules:
  *   1. anything non-deterministic or with a side effect that is not a task goes through once(), now()
  *      or random()
- *   2. calls are matched by task name and ordinal on a re-run; inputs are not compared. Logging,
- *      and changing calls in code that running executions have not reached yet, are safe. Most
- *      changes to calls before that point hold them, but some are not detected and give a call
- *      the result recorded for another: two calls of the same task swapped, a call's input
- *      changed, and some calls added or removed (the rule 7 table in
+ *   2. calls are matched by task name and ordinal within their lane on a re-run; inputs are not
+ *      compared. Logging, and changing calls in code that running executions have not reached
+ *      yet, are safe. Most changes to calls before that point hold them, but some are not
+ *      detected and give a call the result recorded for another: two calls of the same task
+ *      swapped, a call's input changed, and some calls added or removed (the rule 7 table in
  *      design/native-workflows/determinism.md lists each)
  *   3. blocking I/O belongs in tasks, or in once() when it is small
  *

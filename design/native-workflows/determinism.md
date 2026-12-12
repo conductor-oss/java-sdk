@@ -376,7 +376,8 @@ calls its task again at the point the execution has reached.
 
 - **A replay test** runs the current code against a recorded execution and fails where replay
   would hold the execution. Export an execution (`conductor workflow export <id>`), keep the file
-  with the tests, and assert `DurableReplay.assertCompatible(ShipOrder.class, Path.of("ship-order.json"))`. It
+  with the tests, and assert
+  `DurableReplay.assertCompatible(ShipOrder.class, Path.of("ship-order.json"))`. It
   catches the code changes of rule 7 that hold an execution, in CI; those marked "not detected"
   pass it. `harness` `KitchenSinkTest` has one.
 - **A start test** asserts a workflow passes the check: host it with the setting on and no server;
