@@ -81,8 +81,8 @@ lambdas, so it chooses what runs. Once a `switchOn` has been decided, every late
 recorded case. Once a `doWhile` pass has been decided, every later run makes the same number of
 passes. The code still computes its value each time (a condition may itself call tasks, and those
 calls must be reached), but the recording decides. When the two disagree the worker logs a warning
-that names the switch or the loop, because it means the value came from something that is not
-recorded.
+that names the switch or the loop and its source line, because the code changed, or something it
+reads that is not recorded did.
 
 **Plain `if`, `switch`, `for` and `while` cannot be steered.** They are ordinary Java, and nothing
 at run time can make an `if` take the other arm. They take the same path only when what they test
@@ -156,7 +156,8 @@ The first run draws `0.3`, takes the lucky arm and schedules `apply_discount`. W
 completes the method runs again and draws `0.8`. Now it takes the other arm:
 
 - the plain `if` took `true` in the recording and takes `false` now: a divergence, and the
-  execution is held with `if_... took true in the recorded execution but the code now takes false`;
+  execution is held with `at <the if's line> it takes the false arm of if_..., but the recording
+  has the true arm there`;
 - had the decision gone the same way by luck, `send_coupon` would be scheduled with one id and the
   workflow would return another, because `code` is drawn again on the run after it.
 
@@ -372,8 +373,14 @@ there, with the source line:
 
 ```
 The running code differs from what this execution recorded: at ShipOrder.ship:42 it calls
-book_carrier, but the recording has print_label there. Deploy a compatible build to continue.
+book_carrier, but the recording has print_label there. Deploy a build that agrees with the
+recording; if the build did not change, the code is not deterministic: look before this line for a
+value that is not recorded.
 ```
+
+When the code that diverged is a branch whose body is a method reference, such as
+`fanOut("ship", items, tasks::ship)`, no line of the branch is workflow code; the message names
+the line that started the branch and says "in a branch started there".
 
 Two causes, told apart by whether the code changed:
 
@@ -382,8 +389,8 @@ Two causes, told apart by whether the code changed:
   continues by itself once a compatible worker polls.
 - **The code did not change.** Then something it depends on did: look upstream of the named line
   for a value that is not recorded (rules 1 to 3), and for the warnings the workers logged at
-  start. A warning that a switch or loop "took ... in the recorded execution and the code now
-  computes ..." points at the same kind of value, in a place where the SDK kept the execution on
+  start. A warning that a switch or loop took a path in the recorded execution that the code no
+  longer computes points at the same kind of value, in a place where the SDK kept the execution on
   its path.
 
 ## Summary
