@@ -25,6 +25,7 @@ import org.conductoross.conductor.sdk.internal.Execution;
 import org.conductoross.conductor.sdk.internal.Replayer;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
+import org.conductoross.conductor.sdk.testing.TestRun;
 import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.sdk.workflow.task.InputParam;
@@ -207,6 +208,11 @@ class RepeatUntilConditionTest {
                 .output;
     }
 
+    /** How many times the loop ran its check: poll_check__1, poll_check__2, and so on. */
+    private static long checks(TestRun<?> run) {
+        return run.ranTasks().stream().filter(r -> r.startsWith("poll_check")).count();
+    }
+
     private static String condition(Class<?> workflow) {
         List<Map<String, Object>> fragment = (List<Map<String, Object>>) started(workflow).get("fragment");
         return (String) fragment.get(0).get("loopCondition");
@@ -261,7 +267,9 @@ class RepeatUntilConditionTest {
         try (DurableTestEnvironment env =
                 DurableTestEnvironment.inMemoryServer().workflows(HttpFlag.class).tasks(new Tasks())) {
             env.http("ready").respond("true");
-            assertEquals("true", env.conductor().start(HttpFlag::run, "k").result(Duration.ofSeconds(30)));
+            TestRun<String> run = env.start(HttpFlag::run, "k");
+            assertEquals("true", run.result());
+            assertEquals(1, checks(run), run.ranTasks().toString());
         }
     }
 
@@ -338,7 +346,9 @@ class RepeatUntilConditionTest {
         try (DurableTestEnvironment env =
                 DurableTestEnvironment.inMemoryServer().workflows(Http.class).tasks(new Tasks())) {
             env.http("health").respond("{\"healthy\": true}");
-            assertEquals("Health[healthy=true]", env.conductor().start(Http::run, "k").result(Duration.ofSeconds(30)));
+            TestRun<String> run = env.start(Http::run, "k");
+            assertEquals("Health[healthy=true]", run.result());
+            assertEquals(1, checks(run), run.ranTasks().toString());
         }
     }
 }
