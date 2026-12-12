@@ -184,10 +184,15 @@ public final class TestRun<R> {
         if (m.getAnnotation(Update.class) == null) {
             throw new IllegalArgumentException(m.getName() + " is not an @Update handler");
         }
+        Object target = instance();
+        WorkflowSpec spec = WorkflowSpec.forMethod(type, method);
+        Map<String, Object> before = spec.captureVariables(target);
         Object value;
         try {
-            value = Replayer.invokeHandler(instance(), m, Json.plain(argument));
+            value = Replayer.invokeHandler(target, m, Json.plain(argument));
         } catch (RuntimeException e) {
+            // as on a server: a handler that throws changes nothing
+            spec.restoreVariables(target, before);
             // what a client gets from the handler lane's reply
             throw new IllegalStateException("handler failed: " + e, e);
         }
@@ -245,7 +250,13 @@ public final class TestRun<R> {
                 if (handler.getAnnotation(Signal.class) == null) {
                     throw new IllegalArgumentException(handler.getName() + " is not a @Signal handler");
                 }
-                Replayer.invokeHandler(target, handler, Json.plain(s[1]));
+                // as on a server: a signal handler that throws changes nothing, and nobody hears of it
+                Map<String, Object> before = spec.captureVariables(target);
+                try {
+                    Replayer.invokeHandler(target, handler, Json.plain(s[1]));
+                } catch (RuntimeException e) {
+                    spec.restoreVariables(target, before);
+                }
             }
             try {
                 Object value = DirectEngine.runWorkflow(spec, target, WorkflowSpec.startInput(method, args), engine);

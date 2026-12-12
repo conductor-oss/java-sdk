@@ -65,9 +65,23 @@ class HandlerFailureTest {
         }
     }
 
+    private static DurableTestEnvironment env(boolean server) {
+        return (server ? DurableTestEnvironment.inMemoryServer() : DurableTestEnvironment.inMemory())
+                .workflows(Basket.class);
+    }
+
     @Test
     void anUpdateThatThrowsLeavesTheVariablesAsTheyWere() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer().workflows(Basket.class);
+        anUpdateThatThrowsLeavesTheVariablesAsTheyWere(true);
+    }
+
+    @Test
+    void anUpdateThatThrowsLeavesTheVariablesAsTheyWereInMemory() {
+        anUpdateThatThrowsLeavesTheVariablesAsTheyWere(false);
+    }
+
+    private void anUpdateThatThrowsLeavesTheVariablesAsTheyWere(boolean server) {
+        DurableTestEnvironment env = env(server);
         TestRun<List<Integer>> run = env.start(Basket::run);
 
         assertEquals(1, (int) run.update(Basket::add, 1));
@@ -80,7 +94,16 @@ class HandlerFailureTest {
 
     @Test
     void aSignalThatThrowsLeavesTheVariablesAsTheyWere() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer().workflows(Basket.class);
+        aSignalThatThrowsLeavesTheVariablesAsTheyWere(true);
+    }
+
+    @Test
+    void aSignalThatThrowsLeavesTheVariablesAsTheyWereInMemory() {
+        aSignalThatThrowsLeavesTheVariablesAsTheyWere(false);
+    }
+
+    private void aSignalThatThrowsLeavesTheVariablesAsTheyWere(boolean server) {
+        DurableTestEnvironment env = env(server);
         TestRun<List<Integer>> run = env.start(Basket::run);
 
         run.signal(Basket::addQuietly, 1);
