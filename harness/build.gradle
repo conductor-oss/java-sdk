@@ -58,7 +58,7 @@ tasks.register('kitchensink', JavaExec) {
 }
 
 // The correctness suites against a real Conductor server (conformance, branches, primitives, loops,
-// switches, operator, failures, retrythrow, hold, agents.Agents, the examples, compiled workflows),
+// switches, operator, failures, retrythrow, hold, humanwait, agents.Agents, the examples, compiled workflows),
 // each a test tagged "server":
 //   ./gradlew :harness:serverTest
 // They start servers on this machine (servertest.LiveServer): the server jar run with java -jar

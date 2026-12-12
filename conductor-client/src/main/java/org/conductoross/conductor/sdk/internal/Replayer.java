@@ -39,6 +39,7 @@ import java.util.function.Supplier;
 
 import org.conductoross.conductor.sdk.Backoff;
 import org.conductoross.conductor.sdk.Functions;
+import org.conductoross.conductor.sdk.HumanOutcome;
 import org.conductoross.conductor.sdk.NonDeterminismException;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.WorkflowFailedException;
@@ -101,6 +102,11 @@ public final class Replayer {
         public final Map<String, Object> output = new LinkedHashMap<>();
         /** The condition waits still waiting, by reference name; only from a replay with no active lane. */
         public final Map<String, BooleanSupplier> pendingConditions = new LinkedHashMap<>();
+        /**
+         * The human tasks waited for with a condition ({@code awaitUnless}) still pending, by
+         * reference name; only from a replay with no active lane.
+         */
+        public final Map<String, BooleanSupplier> pendingHumanConditions = new LinkedHashMap<>();
     }
 
     private final WorkflowSpec spec;
@@ -112,6 +118,8 @@ public final class Replayer {
     private final Participant driver = new Participant();
     /** The condition waits the replay left waiting, for {@link Outcome#pendingConditions}. */
     private final Map<String, BooleanSupplier> pendingConditions = new LinkedHashMap<>();
+    /** The human tasks with a condition the replay left waiting, for {@link Outcome#pendingHumanConditions}. */
+    private final Map<String, BooleanSupplier> pendingHumanConditions = new LinkedHashMap<>();
     private int groupCounter;
     private Mode mode = Mode.REPLAY;
     private volatile boolean aborting;
@@ -153,6 +161,7 @@ public final class Replayer {
         if (activeLane == null) {
             Outcome outcome = new Outcome();
             outcome.pendingConditions.putAll(pendingConditions); // the condition waits still waiting
+            outcome.pendingHumanConditions.putAll(pendingHumanConditions);
             return outcome;
         }
         return active(activeLane, activeContinuation, exec.variables);
@@ -1047,6 +1056,9 @@ public final class Replayer {
             }
             flushPendingGroup();
             follow();
+            if (cmd.until != null && cmd.until.getAsBoolean()) {
+                return HumanOutcome.condition(); // as awaitCondition: already true, nothing to wait for
+            }
             // a name given in the code is a base like a task's: a call made again, in a loop or
             // written out again, is numbered by how many came before (x, x_2, x_3), never by the
             // shape of the bytecode
@@ -1064,9 +1076,19 @@ public final class Replayer {
                 if (cmd.blocking()) {
                     Entries.continuation(entry, counter + 1);
                 }
+                if (cmd.until != null) {
+                    // a handler run evaluates the condition of a pending task marked so
+                    ((Map<String, Object>) entry.get("metadata")).put(Entries.UNTIL, true);
+                }
             }
             if (!cmd.blocking()) {
                 return null;
+            }
+            if (cmd.until != null && mode != Mode.ACTIVE) {
+                Execution.TaskView t = exec.latest(ref);
+                if (t == null || !t.terminal()) {
+                    pendingHumanConditions.put(ref, cmd.until);
+                }
             }
             // Every blocking call was a pause in the live run, so it is a pause in the replay too,
             // even when the result is already recorded: the lane continues only when the
@@ -1074,6 +1096,7 @@ public final class Replayer {
             // continues here, in the continuation that follows the task, with the result the task
             // has by then.
             pause(this);
+            pendingHumanConditions.remove(ref);
             try {
                 return resultOf(cmd, ref);
             } catch (TaskFailure f) {
@@ -1950,6 +1973,7 @@ public final class Replayer {
                 throw new IllegalArgumentException("the repeatUntil body must make exactly one task call");
             } catch (Command.Capture c) {
                 check = c.command;
+                check.assertRepeatable();
             } finally {
                 capture = false;
             }
@@ -2084,6 +2108,19 @@ public final class Replayer {
     }
 
     private Object decode(Command cmd, String ref, Execution.TaskView t) {
+        if (cmd.until != null) {
+            if (t.successful() && Entries.ENDED_BY_CONDITION.equals(t.output.get(Entries.ENDED_BY))) {
+                return HumanOutcome.condition();
+            }
+            if (cmd.timeoutIsEmpty && "TIMED_OUT".equals(t.status)) {
+                return HumanOutcome.timeout();
+            }
+            return HumanOutcome.answered(((Optional<?>) decodeResult(cmd, ref, t)).orElse(null));
+        }
+        return decodeResult(cmd, ref, t);
+    }
+
+    private Object decodeResult(Command cmd, String ref, Execution.TaskView t) {
         if (t.successful()) {
             Map<String, Object> output = t.output;
             if (cmd.emptyIsEmpty && (output == null || output.isEmpty())) {

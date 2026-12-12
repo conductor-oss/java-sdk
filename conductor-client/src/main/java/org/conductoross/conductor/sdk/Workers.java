@@ -30,6 +30,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.conductoross.conductor.sdk.internal.CodeReader;
+import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.internal.Execution;
 import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.Replayer;
@@ -1063,10 +1064,15 @@ public final class Workers implements AutoCloseable {
         return result(task, TaskResult.Status.COMPLETED, output, null);
     }
 
-    /** The condition waits whose condition holds over the variables the handlers produced. */
+    /**
+     * The condition waits, and the human tasks waited for with a condition, whose condition holds
+     * over the variables the handlers produced. A human task is asked to end SKIPPED, which a
+     * server that does not know the status completes instead; either way its output says the
+     * condition ended it, which is what the code reads. A condition that throws counts as false:
+     * the wait stays pending, and the next handler run checks it again.
+     */
     private List<Map<String, Object>> releases(WorkflowSpec spec, Execution exec, Map<String, Object> vars) {
-        boolean waiting = exec.tasks.stream().anyMatch(t -> t.ref.startsWith("condition") && "IN_PROGRESS".equals(t.status));
-        if (!waiting) {
+        if (exec.tasks.stream().noneMatch(t -> awaitsRelease(exec, t))) {
             return List.of();
         }
         List<Map<String, Object>> releases = new ArrayList<>();
@@ -1074,14 +1080,55 @@ public final class Workers implements AutoCloseable {
         Replayer.Outcome outcome = new Replayer(spec, instance, exec).process(null, 0);
         spec.restoreVariables(instance, vars);
         for (Map.Entry<String, BooleanSupplier> c : outcome.pendingConditions.entrySet()) {
-            if (c.getValue().getAsBoolean()) {
-                Map<String, Object> release = new LinkedHashMap<>();
-                release.put("ref", c.getKey());
-                release.put("output", Map.of("satisfied", true));
-                releases.add(release);
+            if (holds(c.getValue(), exec.workflowId, c.getKey())) {
+                releases.add(release(c.getKey(), null, Map.of("satisfied", true)));
+            }
+        }
+        for (Map.Entry<String, BooleanSupplier> c : outcome.pendingHumanConditions.entrySet()) {
+            if (holds(c.getValue(), exec.workflowId, c.getKey())) {
+                releases.add(release(c.getKey(), "SKIPPED", Map.of(Entries.ENDED_BY, Entries.ENDED_BY_CONDITION)));
             }
         }
         return releases;
+    }
+
+    /**
+     * Whether a wait's condition holds after a handler run. One that throws counts as false, so it
+     * cannot fail the handler run and lose the replies of the handlers that ran in it.
+     */
+    private static boolean holds(BooleanSupplier condition, String workflowId, String ref) {
+        try {
+            return condition.getAsBoolean();
+        } catch (RuntimeException e) {
+            LOGGER.warn("The condition of wait {} of execution {} threw after its handlers ran; it counts as false",
+                    ref, workflowId, e);
+            return false;
+        }
+    }
+
+    /** One entry of a handler run's {@code releases}: the task, the status asked for (null: completed), its output. */
+    private static Map<String, Object> release(String ref, String status, Map<String, Object> output) {
+        Map<String, Object> release = new LinkedHashMap<>();
+        release.put("ref", ref);
+        if (status != null) {
+            release.put("status", status);
+        }
+        release.put("output", output);
+        return release;
+    }
+
+    /** Whether a handler run can end this task: a pending condition wait, or a human task waited for with awaitUnless. */
+    private static boolean awaitsRelease(Execution exec, Execution.TaskView t) {
+        if (t.terminal()) {
+            return false;
+        }
+        return (t.ref.startsWith("condition") && "IN_PROGRESS".equals(t.status)) || hasCondition(exec, t.ref);
+    }
+
+    /** Whether the code waits for this task with a condition that can end the wait ({@code awaitUnless}). */
+    private static boolean hasCondition(Execution exec, String ref) {
+        Map<String, Object> entry = exec.entries.get(ref);
+        return entry != null && entry.get("metadata") instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get(Entries.UNTIL));
     }
 
     /**

@@ -310,6 +310,13 @@ class CompilerTest {
         }
     }
 
+    public static class HumanUnless {
+        @Workflow(name = "ct_human_unless")
+        public String run(@InputParam("item") String item) {
+            return Conductor.human("approve").awaitUnless(Map.class, Duration.ofHours(1), () -> false).toString();
+        }
+    }
+
     private static Compiler.Compiled compile(Class<?> type) {
         return Compiler.compile(WorkflowSpec.of(type).get(0));
     }
@@ -438,6 +445,12 @@ class CompilerTest {
         assertTrue(all.contains("System.currentTimeMillis"), all);
         assertTrue(r.refusals().stream().allMatch(x -> x.site() != null && x.site().startsWith("CompilerTest$NotYet.")),
                 r.refusals().toString());
+    }
+
+    @Test
+    void aHumanWaitAConditionCanEndIsRefused() {
+        CompileRefusal r = assertThrows(CompileRefusal.class, () -> compile(HumanUnless.class));
+        assertTrue(r.getMessage().contains("awaitUnless is not compiled yet"), r.getMessage());
     }
 
     @Test

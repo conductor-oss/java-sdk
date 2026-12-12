@@ -222,6 +222,11 @@ final class ServerEngine {
     // ------------------------------------------------------------------ engine
 
     private final InMemoryServer server;
+    /**
+     * Whether a release's {@code status: SKIPPED} ends a HUMAN or WAIT task SKIPPED. A server that
+     * does not honour it completes every released task; this one does that too, unless a test sets this.
+     */
+    volatile boolean honoursReleaseStatus;
     private final DurableTestEnvironment env;
     final Map<String, Map<Integer, Map<String, Object>>> defs = new HashMap<>();
     final Map<String, Map<String, Object>> taskDefs = new LinkedHashMap<>();
@@ -1372,7 +1377,10 @@ final class ServerEngine {
                 Map<String, Object> release = (Map<String, Object>) o;
                 Row row = release.get("ref") == null ? null : run.latest(String.valueOf(release.get("ref")));
                 if (row != null && !row.terminal()) {
-                    row.status = "COMPLETED";
+                    // SKIPPED is honoured for a human task or a wait only, and only when asked to
+                    boolean skip = honoursReleaseStatus && "SKIPPED".equals(release.get("status"))
+                            && ("HUMAN".equals(row.type) || "WAIT".equals(row.type));
+                    row.status = skip ? "SKIPPED" : "COMPLETED";
                     row.version++;
                     row.endTime = server.now();
                     if (release.get("output") instanceof Map<?, ?> o2) {

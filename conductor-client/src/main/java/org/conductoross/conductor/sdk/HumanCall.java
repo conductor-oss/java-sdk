@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 
 import org.conductoross.conductor.sdk.internal.Command;
 import org.conductoross.conductor.sdk.internal.Engine;
@@ -50,6 +51,27 @@ public final class HumanCall {
     /** Waits for the answer; empty when nobody answers within the timeout. */
     @SuppressWarnings("unchecked")
     public <T> Optional<T> await(Class<T> type, Duration timeout) {
+        return (Optional<T>) Engine.current().call(waitFor(type, timeout));
+    }
+
+    /**
+     * Waits for the answer unless {@code condition} holds first, as {@link Conductor#awaitCondition}
+     * waits: the condition is checked now and after every signal or update. When it holds, the
+     * human task is closed unanswered, so a late answer is refused, and the outcome is {@link
+     * HumanOutcome.Ended#CONDITION}. A condition that already holds creates no task. A condition
+     * that throws behaves as {@link Conductor#awaitCondition}'s does.
+     *
+     * <p>The output key {@code conductor.endedBy} is reserved: the SDK writes it when the condition
+     * ends the wait, so an answer must not carry it.
+     */
+    @SuppressWarnings("unchecked")
+    public <T> HumanOutcome<T> awaitUnless(Class<T> type, Duration timeout, BooleanSupplier condition) {
+        Command c = waitFor(type, timeout);
+        c.until = condition;
+        return (HumanOutcome<T>) Engine.current().call(c);
+    }
+
+    private Command waitFor(Class<?> type, Duration timeout) {
         Map<String, Object> def = new LinkedHashMap<>();
         def.put("name", command.name);
         def.put("timeoutSeconds", Math.max(1, timeout.toSeconds()));
@@ -64,6 +86,6 @@ public final class HumanCall {
         c.resultType = type;
         c.optional = true;
         c.timeoutIsEmpty = true;
-        return (Optional<T>) Engine.current().call(c);
+        return c;
     }
 }
