@@ -88,10 +88,10 @@ public final class Replayer {
      * How a held execution's message ends: what to do for either cause of a divergence, a changed
      * build or code that is not deterministic.
      */
-    static final String HELD_ENDING = heldEnding("look before this line");
+    private static final String HELD_ENDING = heldEnding("look before this line");
 
     /** {@link #HELD_ENDING} for a message that names no line. */
-    static final String HELD_ENDING_NO_LINE = heldEnding("look");
+    private static final String HELD_ENDING_NO_LINE = heldEnding("look");
 
     private static String heldEnding(String look) {
         return " Deploy a build that agrees with the recording; if the build did not change, the code is not"
@@ -103,8 +103,17 @@ public final class Replayer {
      * name), what differs there, and what to do for either cause.
      */
     static String heldMessage(String at, String what) {
-        return "The running code differs from what this execution recorded: " + (at == null ? "" : "at " + at + " ")
-                + what + (at == null ? HELD_ENDING_NO_LINE : HELD_ENDING);
+        return heldMessage(at, false, what);
+    }
+
+    /**
+     * {@link #heldMessage(String, String)}, where {@code inBranch} says {@code at} is not the code
+     * running now but the line that started its branch.
+     */
+    private static String heldMessage(String at, boolean inBranch, String what) {
+        String where = at == null ? "" : "at " + at + (inBranch ? ", in a branch started there, " : " ");
+        return "The running code differs from what this execution recorded: " + where + what
+                + (at == null ? HELD_ENDING_NO_LINE : HELD_ENDING);
     }
 
     /**
@@ -172,7 +181,7 @@ public final class Replayer {
      * execution's next continuation comes, or ends them with {@link #close}; it must do one.
      */
     public Outcome begin(String activeLane, int activeContinuation) {
-        Lane main = new Lane("main", true, this::invokeWorkflowMethod);
+        Lane main = new Lane("main", true, this::invokeWorkflowMethod, null);
         main.counter = 1;
         lanes.put(main.id, main);
         for (Execution.Marker seg : exec.segments()) {
@@ -541,11 +550,8 @@ public final class Replayer {
         lane.state = State.RUNNING;
     }
 
-    /**
-     * The name of the first call recorded for a lane that this replay has not reached, or "no further
-     * call".
-     */
-    private String nextRecordedCall(String laneId) {
+    /** The name of the first call recorded for a lane that this replay has not reached. */
+    private Optional<String> nextRecordedCall(String laneId) {
         for (Map.Entry<String, Map<String, Object>> entry : exec.entries.entrySet()) {
             if (used.contains(entry.getKey())
                     || !(entry.getValue().get("metadata") instanceof Map<?, ?> metadata)
@@ -554,9 +560,9 @@ public final class Replayer {
                     || plainBranch(entry.getValue())) {
                 continue;
             }
-            return String.valueOf(entry.getValue().get("name"));
+            return Optional.of(String.valueOf(entry.getValue().get("name")));
         }
-        return "no further call";
+        return Optional.empty();
     }
 
     /**
@@ -595,6 +601,8 @@ public final class Replayer {
      */
     private RuntimeException diverged(String message) {
         NonDeterminismException e = new NonDeterminismException(message);
+        // check-then-set without a lock: lanes hand control to each other through transfer(), so
+        // only one runs at a time
         if (fatal == null) {
             fatal = e;
         }
@@ -793,8 +801,9 @@ public final class Replayer {
         boolean capture;
         final LaneFuture<Object> future = new LaneFuture<>(this);
 
-        Lane(String id, boolean main, Supplier<?> body) {
+        Lane(String id, boolean main, Supplier<?> body, String startedAt) {
             this.id = id;
+            this.startedAt = startedAt;
             this.main = main;
             this.body = body;
         }
@@ -813,7 +822,7 @@ public final class Replayer {
          * The line of workflow code that started this lane, or null: what a divergence names when
          * no frame of the lane's own stack is workflow code (a fanOut of a method reference).
          */
-        String startedAt;
+        final String startedAt;
         /** The loops the lane's last step was in, outermost first, and the pass of each it was in. */
         List<String> passLoops = List.of();
         List<Integer> passNums = List.of();
@@ -1101,7 +1110,7 @@ public final class Replayer {
             String ref = alloc(cmd.ref());
             if (!exec.entries.containsKey(ref)) {
                 if (mode != Mode.ACTIVE) {
-                    throw held("calls " + cmd.name, nextRecordedCall(id));
+                    throw held("calls " + cmd.name, recordedNext());
                 }
                 Map<String, Object> entry = emit(Entries.of(cmd, ref, id));
                 if (cmd.blocking()) {
@@ -1218,11 +1227,10 @@ public final class Replayer {
         }
 
         private Lane spawn(Group g, Supplier<?> laneBody) {
-            Lane child = new Lane("fork_" + g.index + "." + g.members.size(), false, laneBody);
+            String here = Entries.site();
+            Lane child = new Lane("fork_" + g.index + "." + g.members.size(), false, laneBody, here != null ? here : startedAt);
             child.startedInLoops = loopsHere();
             child.startedInPasses = passesFor(child.startedInLoops);
-            String here = Entries.site();
-            child.startedAt = here != null ? here : startedAt;
             g.members.add(child);
             child.group = g;
             if (!groups.contains(g)) {
@@ -1301,7 +1309,7 @@ public final class Replayer {
                 }
                 emit(Entries.continuation(join, counter + 1));
             } else if (!exec.entries.containsKey(joinRef)) {
-                throw held("joins as " + joinRef, nextRecordedCall(id));
+                throw held("joins as " + joinRef, recordedNext());
             }
             pause(this);
             for (Lane l : wanted) {
@@ -1348,7 +1356,7 @@ public final class Replayer {
             if (mode == Mode.ACTIVE) {
                 emitFork(g, forkRef);
             } else if (!exec.entries.containsKey(forkRef)) {
-                throw held("forks as " + forkRef, nextRecordedCall(id));
+                throw held("forks as " + forkRef, recordedNext());
             }
             return joinRef;
         }
@@ -1385,6 +1393,11 @@ public final class Replayer {
          * recording has there, and what to do for either cause. A branch whose own stack has no
          * workflow code names the line that started it; with no line at all, the message names none.
          */
+        /** What the recording has next on this lane, as a message names it. */
+        private String recordedNext() {
+            return nextRecordedCall(id).orElse("no further call");
+        }
+
         private RuntimeException held(String codeDoes, String recordingHas) {
             return heldHere("it " + codeDoes + ", but the recording has " + recordingHas + " there.");
         }
@@ -1392,10 +1405,7 @@ public final class Replayer {
         /** A divergence, named at the line of workflow code running now ({@link #held}). */
         private RuntimeException heldHere(String what) {
             String here = Entries.site(); // null when no frame on the stack is workflow code
-            if (here == null && startedAt != null) {
-                here = startedAt + ", in a branch started there,";
-            }
-            return diverged(heldMessage(here, what));
+            return diverged(here != null ? heldMessage(here, what) : heldMessage(startedAt, startedAt != null, what));
         }
 
         private Map<String, Object> joinEntry(String joinRef) {
@@ -1447,7 +1457,7 @@ public final class Replayer {
                 return condition.getAsBoolean();
             }
             if (mode != Mode.ACTIVE) {
-                throw held("waits for a condition (" + ref + ")", nextRecordedCall(id));
+                throw held("waits for a condition (" + ref + ")", recordedNext());
             }
             // named "condition" whatever its reference, as sleep is "sleep": the UI folds a Java
             // loop's passes by call site and name, so a name numbered like the ref never repeats
@@ -1493,7 +1503,7 @@ public final class Replayer {
             int pausesBefore = counter;
             if (entry == null) {
                 if (mode != Mode.ACTIVE) {
-                    throw held("switches as " + ref, nextRecordedCall(id));
+                    throw held("switches as " + ref, recordedNext());
                 }
                 Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), Entries.site());
                 Map<String, List<Map<String, Object>>> decisionCases = (Map<String, List<Map<String, Object>>>) sw.get("decisionCases");
@@ -1546,7 +1556,8 @@ public final class Replayer {
                 }
             }
             if (body == null) {
-                throw held("takes case " + key + " of switch " + ref + " and has no case for " + recorded, "case " + recorded);
+                throw heldHere("it takes case " + key + " of switch " + ref + ", which no longer has the recorded case "
+                        + recorded + ".");
             }
             LOGGER.warn("Switch {} of workflow {} took case {} in the recorded execution and the code now computes {} ({}):"
                     + " continuing on the recorded case. " + KEPT_TO_RECORDING,
@@ -2027,7 +2038,7 @@ public final class Replayer {
             used.add(checkRef);
             if (!exec.entries.containsKey(loopRef)) {
                 if (mode != Mode.ACTIVE) {
-                    throw held("repeats " + check.name + " as " + loopRef, nextRecordedCall(id));
+                    throw held("repeats " + check.name + " as " + loopRef, recordedNext());
                 }
                 emit(Entries.continuation(loopEntry(loopRef, check, checkRef, property, backoff), counter + 1));
             }
@@ -2074,7 +2085,7 @@ public final class Replayer {
             used.add(taskRef);
             if (!exec.entries.containsKey(loopRef)) {
                 if (mode != Mode.ACTIVE) {
-                    throw held("iterates " + task.name + " as " + loopRef, nextRecordedCall(id));
+                    throw held("iterates " + task.name + " as " + loopRef, recordedNext());
                 }
                 Map<String, Object> each = Entries.of(task, taskRef, id);
                 // each iteration's task reads its item from the loop: an expression for the server

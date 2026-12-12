@@ -550,7 +550,8 @@ class SwitchOnTest {
                 marker("main", 1, "APPLIED", 1));
         NonDeterminismException e = assertThrows(NonDeterminismException.class,
                 () -> new Replayer(spec(NoOtherwise.class), new NoOtherwise(), exec).process("main", 2));
-        assertTrue(e.getMessage().contains("it takes case a of switch route and has no case for gone, but the recording has case gone there."), e.getMessage());
+        assertTrue(e.getMessage().contains("it takes case a of switch route, which no longer has the recorded case gone."),
+                e.getMessage());
     }
 
     @Test
@@ -575,7 +576,9 @@ class SwitchOnTest {
         // every frame here is in the SDK's package, so no frame is workflow code: there is no line to name
         assertTrue(e.getMessage().startsWith("The running code differs from what this execution recorded: it calls shipB,"),
                 e.getMessage());
-        assertTrue(e.getMessage().endsWith(" but the recording has shipA there." + Replayer.HELD_ENDING_NO_LINE),
+        assertTrue(e.getMessage().endsWith(" but the recording has shipA there. Deploy a build that agrees with the"
+                + " recording; if the build did not change, the code is not deterministic: look for a value that is not"
+                + " recorded."),
                 e.getMessage());
     }
 }
