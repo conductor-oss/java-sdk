@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import org.conductoross.conductor.sdk.Conductor;
+import org.conductoross.conductor.sdk.Functions;
 import org.conductoross.conductor.sdk.WorkflowHandle;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -39,6 +40,7 @@ import tools.jackson.core.type.TypeReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Each fixture runs as a native workflow and as a compiled one, with the same inputs: the two must
@@ -60,7 +62,7 @@ class CompiledFidelityTest {
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
             Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
-            Fixtures.CharInputs.class, Fixtures.ComputedChars.class};
+            Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.CollectionsJavaChanges.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -162,6 +164,54 @@ class CompiledFidelityTest {
                     "native " + pair[0].workflowId() + ", compiled " + pair[1].workflowId());
         }
         report.check();
+    }
+
+    /**
+     * A list or map Java changes in a loop or a try block reaches the next task as Java left it, and
+     * a list a record holds that the loop only reads keeps what it had. Each row: the workflow, its
+     * input, and the result both the native and the compiled run must give.
+     */
+    @Test
+    void collectionsJavaChangesInALoopOrATryBlock() {
+        record Row(String what, Functions.Fn1<Fixtures.CollectionsJavaChanges, String, String> nativeRun,
+                Functions.Fn1<Fixtures.CollectionsJavaChanges, String, String> compiledRun, String text, String expected) {}
+        List<Row> rows = List.of(
+                new Row("list filled in a loop", Fixtures.CollectionsJavaChanges::nativeLoopList,
+                        Fixtures.CollectionsJavaChanges::compiledLoopList, "abc", "[0, 1, 2]"),
+                new Row("list filled in a loop, no turns", Fixtures.CollectionsJavaChanges::nativeLoopList,
+                        Fixtures.CollectionsJavaChanges::compiledLoopList, "", "[]"),
+                new Row("map changed in a loop", Fixtures.CollectionsJavaChanges::nativeLoopMap,
+                        Fixtures.CollectionsJavaChanges::compiledLoopMap, "abc", "{k=v2}"),
+                new Row("map changed in a loop, no turns", Fixtures.CollectionsJavaChanges::nativeLoopMap,
+                        Fixtures.CollectionsJavaChanges::compiledLoopMap, "", "{k=init}"),
+                new Row("list changed in a try block", Fixtures.CollectionsJavaChanges::nativeTryList,
+                        Fixtures.CollectionsJavaChanges::compiledTryList, "abc", "[bc]"),
+                new Row("list changed in a catch block", Fixtures.CollectionsJavaChanges::nativeTryList,
+                        Fixtures.CollectionsJavaChanges::compiledTryList, "", "[none]"),
+                new Row("list a helper fills in a loop", Fixtures.CollectionsJavaChanges::nativeHelperList,
+                        Fixtures.CollectionsJavaChanges::compiledHelperList, "abc", "[a, h0, h1, h2]"),
+                new Row("list a record holds, only read in the loop", Fixtures.CollectionsJavaChanges::nativeHeldRead,
+                        Fixtures.CollectionsJavaChanges::compiledHeldRead, "abc", "{names=[a]} [0, 1, 2]"));
+        List<WorkflowHandle<String>[]> runs = new ArrayList<>();
+        for (Row row : rows) {
+            @SuppressWarnings("unchecked")
+            WorkflowHandle<String>[] pair = new WorkflowHandle[] {
+                conductor.start(row.nativeRun(), row.text()), conductor.start(row.compiledRun(), row.text())};
+            runs.add(pair);
+        }
+        List<String> report = new ArrayList<>();
+        boolean allMatch = true;
+        for (int i = 0; i < rows.size(); i++) {
+            Row row = rows.get(i);
+            String n = outcome(runs.get(i)[0]);
+            String c = outcome(runs.get(i)[1]);
+            boolean ok = n.equals("result " + row.expected()) && c.equals("result " + row.expected());
+            allMatch &= ok;
+            report.add(String.format("%s %-45s \"%s\"  expected %s%n      native:   %s%n      compiled: %s",
+                    ok ? "ok  " : "FAIL", row.what(), row.text(), row.expected(), n, c));
+        }
+        System.out.println(String.join("\n", report));
+        assertTrue(allMatch, String.join("\n", report));
     }
 
     @Test

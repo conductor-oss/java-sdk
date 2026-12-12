@@ -13,6 +13,8 @@
 package compiled;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -59,6 +61,12 @@ public final class Fixtures {
         @WorkerTask("cf_echo")
         public String echo(@InputParam("text") String text) {
             return text;
+        }
+
+        /** Whatever it is given, as text: a list, a map, or a record as its fields. */
+        @WorkerTask("cf_show")
+        public String show(@InputParam("value") Object value) {
+            return String.valueOf(value);
         }
 
         @WorkerTask("cf_count")
@@ -763,6 +771,149 @@ public final class Fixtures {
             boolean empty = text.isEmpty();
             String before = tasks.echo("before");
             return tasks.echo(before + " " + ratio + " " + empty);
+        }
+    }
+
+    /** A record that holds a list: what it was given. */
+    public record Box(List<String> names) {}
+
+    /**
+     * Lists and maps that Java changes in a loop or a try block, where the server sees no store:
+     * each workflow passes one to a task after the block, which must get what Java computed. The
+     * loop runs {@code count(text)} times: the length of the text.
+     */
+    public static class CollectionsJavaChanges {
+        private final Tasks tasks;
+
+        public CollectionsJavaChanges(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        /** Fills a list in a helper method, as Java code does. */
+        static void addTo(List<String> list, int i) {
+            list.add("h" + i);
+        }
+
+        // a list filled in a loop: "abc" gives [0, 1, 2]
+        @Workflow(name = "cf_loop_list_native")
+        public String nativeLoopList(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            List<Integer> xs = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                xs.add(i);
+            }
+            return tasks.show(xs);
+        }
+
+        @Workflow(name = "cf_loop_list", compiled = true)
+        public String compiledLoopList(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            List<Integer> xs = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                xs.add(i);
+            }
+            return tasks.show(xs);
+        }
+
+        // a map changed in a loop: "abc" gives {k=v2}, "" gives {k=init}
+        @Workflow(name = "cf_loop_map_native")
+        public String nativeLoopMap(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            Map<String, String> m = new LinkedHashMap<>();
+            m.put("k", "init");
+            for (int i = 0; i < n; i++) {
+                m.put("k", "v" + i);
+            }
+            return tasks.show(m);
+        }
+
+        @Workflow(name = "cf_loop_map", compiled = true)
+        public String compiledLoopMap(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            Map<String, String> m = new LinkedHashMap<>();
+            m.put("k", "init");
+            for (int i = 0; i < n; i++) {
+                m.put("k", "v" + i);
+            }
+            return tasks.show(m);
+        }
+
+        // a list changed in a try block: "abc" gives [bc], "" gives [none]
+        @Workflow(name = "cf_try_list_native")
+        public String nativeTryList(@InputParam("text") String text) {
+            List<String> out = new ArrayList<>();
+            try {
+                out.add(text.substring(1));
+            } catch (RuntimeException e) {
+                out.add("none");
+            }
+            return tasks.show(out);
+        }
+
+        @Workflow(name = "cf_try_list", compiled = true)
+        public String compiledTryList(@InputParam("text") String text) {
+            List<String> out = new ArrayList<>();
+            try {
+                out.add(text.substring(1));
+            } catch (RuntimeException e) {
+                out.add("none");
+            }
+            return tasks.show(out);
+        }
+
+        // a list a helper fills in a loop: "abc" gives [a, h0, h1, h2]
+        @Workflow(name = "cf_helper_list_native")
+        public String nativeHelperList(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            List<String> names = new ArrayList<>();
+            names.add("a");
+            for (int i = 0; i < n; i++) {
+                addTo(names, i);
+            }
+            return tasks.show(names);
+        }
+
+        @Workflow(name = "cf_helper_list", compiled = true)
+        public String compiledHelperList(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            List<String> names = new ArrayList<>();
+            names.add("a");
+            for (int i = 0; i < n; i++) {
+                addTo(names, i);
+            }
+            return tasks.show(names);
+        }
+
+        // a list a record holds, only read in the loop, while the loop fills another list:
+        // "abc" gives {names=[a]} [0, 1, 2]
+        @Workflow(name = "cf_held_read_native")
+        public String nativeHeldRead(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            List<String> names = new ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            List<Integer> seen = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                if (!names.isEmpty()) {
+                    seen.add(i);
+                }
+            }
+            return tasks.show(box) + " " + tasks.show(seen);
+        }
+
+        @Workflow(name = "cf_held_read", compiled = true)
+        public String compiledHeldRead(@InputParam("text") String text) {
+            int n = tasks.count(text);
+            List<String> names = new ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            List<Integer> seen = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                if (!names.isEmpty()) {
+                    seen.add(i);
+                }
+            }
+            return tasks.show(box) + " " + tasks.show(seen);
         }
     }
 }

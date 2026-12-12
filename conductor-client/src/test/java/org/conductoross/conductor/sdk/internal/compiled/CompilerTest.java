@@ -157,6 +157,118 @@ class CompilerTest {
         }
     }
 
+    public record Box(List<String> names) {}
+
+    /** Fills a list, as a helper method in the workflow's code does. */
+    static void addTo(List<String> list, int i) {
+        list.add("h" + i);
+    }
+
+    /** Fills the list a record holds, through the record. */
+    static void addToBox(Box box) {
+        box.names().add("b");
+    }
+
+    /**
+     * A list a record holds: the record took its contents as they were, so a loop or try block may
+     * read the list but not change it, however the change is made.
+     */
+    public static class HeldByARecord {
+        private final Tasks tasks;
+
+        public HeldByARecord(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        /** The loop reads the held list and fills another: compiled, the record as it was. */
+        @Workflow(name = "ct_held_read")
+        public String readOnly(Count in) {
+            List<String> names = new java.util.ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            List<Integer> seen = new java.util.ArrayList<>();
+            for (int i = 0; i < in.n(); i++) {
+                if (!names.isEmpty()) {
+                    seen.add(i);
+                }
+            }
+            return tasks.take(box) + tasks.take(seen);
+        }
+
+        @Workflow(name = "ct_held_helper")
+        public String helper(Count in) {
+            List<String> names = new java.util.ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            for (int i = 0; i < in.n(); i++) {
+                addTo(names, i);
+            }
+            return tasks.take(box);
+        }
+
+        @Workflow(name = "ct_held_through_record")
+        public String throughRecord(Count in) {
+            List<String> names = new java.util.ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            for (int i = 0; i < in.n(); i++) {
+                addToBox(box);
+            }
+            return tasks.take(box);
+        }
+
+        @Workflow(name = "ct_held_accessor")
+        public String accessor(Count in) {
+            List<String> names = new java.util.ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            for (int i = 0; i < in.n(); i++) {
+                box.names().add("x");
+            }
+            return tasks.take(box);
+        }
+
+        @Workflow(name = "ct_held_lambda")
+        public String lambda(Count in) {
+            List<String> names = new java.util.ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            for (int i = 0; i < in.n(); i++) {
+                Runnable add = () -> names.add("l");
+                add.run();
+            }
+            return tasks.take(box);
+        }
+
+        @Workflow(name = "ct_held_iterator_remove")
+        public String iteratorRemove(Count in) {
+            List<String> names = new java.util.ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            for (java.util.Iterator<String> it = names.iterator(); it.hasNext() && in.n() > 0; ) {
+                it.next();
+                it.remove();
+            }
+            return tasks.take(box);
+        }
+
+        /** The first loop only reads the list; the second changes it. */
+        @Workflow(name = "ct_held_second_loop")
+        public String secondLoop(Count in) {
+            List<String> names = new java.util.ArrayList<>();
+            names.add("a");
+            Box box = new Box(names);
+            int size = 0;
+            for (int i = 0; i < in.n(); i++) {
+                size += names.size();
+            }
+            for (int i = 0; i < in.n(); i++) {
+                names.add("x");
+            }
+            return tasks.take(box) + size;
+        }
+    }
+
     /** A char that both arms set to constants, passed to a task. */
     public static class CharToTask {
         private final Tasks tasks;
@@ -488,6 +600,38 @@ class CompilerTest {
                 // what Java computed, never the collection as it was before the loop or the try
                 assertTrue(v instanceof String text && text.contains("${"), method + ": v = " + v);
             }
+        }
+    }
+
+    private static Compiler.Compiled compile(Class<?> type, String method) {
+        return Compiler.compile(WorkflowSpec.of(type).stream()
+                .filter(w -> w.method.getName().equals(method)).findFirst().orElseThrow());
+    }
+
+    /** The {@code v} input of each ct_take call, in order. */
+    private static List<Object> takeInputs(Compiler.Compiled c) {
+        List<Object> out = new ArrayList<>();
+        Entries.forEachEntry(tasks(c), e -> {
+            if ("ct_take".equals(e.get("name"))) {
+                out.add(((Map<?, ?>) e.get("inputParameters")).get("v"));
+            }
+        });
+        return out;
+    }
+
+    @Test
+    void aListARecordHoldsThatALoopOnlyReadsIsCompiledAsItWas() {
+        List<Object> v = takeInputs(compile(HeldByARecord.class, "readOnly"));
+        assertEquals(Map.of("names", List.of("a")), v.get(0), "the record, as Java has it");
+        assertTrue(v.get(1) instanceof String text && text.contains("${"), "the filled list, from Java: " + v.get(1));
+    }
+
+    @Test
+    void aListARecordHoldsThatALoopMayChangeIsRefusedHoweverItIsChanged() {
+        for (String method : List.of("helper", "throughRecord", "accessor", "lambda", "iteratorRemove", "secondLoop")) {
+            CompileRefusal r = assertThrows(CompileRefusal.class, () -> compile(HeldByARecord.class, method), method);
+            assertTrue(r.getMessage().contains("changes a list or map after putting it in a record"),
+                    method + ": " + r.getMessage());
         }
     }
 
