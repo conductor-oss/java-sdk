@@ -99,6 +99,15 @@ public final class Replayer {
     }
 
     /**
+     * A held execution's message: where (a line of workflow code, or null when there is none to
+     * name), what differs there, and what to do for either cause.
+     */
+    static String heldMessage(String at, String what) {
+        return "The running code differs from what this execution recorded: " + (at == null ? "" : "at " + at + " ")
+                + what + (at == null ? HELD_ENDING_NO_LINE : HELD_ENDING);
+    }
+
+    /**
      * How a warning that a switch or loop kept to its recorded path ends. It names both causes,
      * because here a code change and a read of something not recorded look the same.
      */
@@ -453,14 +462,16 @@ public final class Replayer {
     private Lane runSegment(String laneId, int continuation, Mode m, Map<String, Object> vars) {
         Lane lane = lanes.get(laneId);
         if (lane == null) {
-            throw new NonDeterminismException("the recording continues lane " + laneId + ", which the code never started");
+            throw new NonDeterminismException(heldMessage(null, "the recording continues lane " + laneId
+                    + ", which the code never started."));
         }
         if (lane.state == State.DONE) {
-            throw new NonDeterminismException("the recording continues lane " + laneId + ", which already returned");
+            throw new NonDeterminismException(heldMessage(null, "the recording continues lane " + laneId
+                    + ", which already returned."));
         }
         if (lane.counter != continuation) {
-            throw new NonDeterminismException(
-                    "lane " + laneId + " paused at continuation " + lane.counter + " but the recording resumes continuation " + continuation);
+            throw new NonDeterminismException(heldMessage(null, "lane " + laneId + " paused at continuation " + lane.counter
+                    + " but the recording resumes continuation " + continuation + "."));
         }
         mode = m;
         spec.restoreVariables(instance, vars);
@@ -570,7 +581,10 @@ public final class Replayer {
                     && metadata.get("lane") != null
                     && !Boolean.TRUE.equals(metadata.get("preview"))
                     && !plainBranch(entry.getValue())) {
-                throw diverged("the recorded execution has " + entry.getKey() + " but the code no longer reaches it");
+                // the line that made the call when it was recorded, when it has one
+                Object site = metadata.get("site");
+                throw diverged(heldMessage(site == null ? null : String.valueOf(site),
+                        "the recording has " + entry.getKey() + ", which the code no longer reaches."));
             }
         }
     }
@@ -1114,7 +1128,7 @@ public final class Replayer {
         private Object resultOf(Command cmd, String ref) {
             Execution.TaskView t = exec.latest(ref);
             if (t == null || !t.terminal()) {
-                throw diverged("lane " + id + " resumed before task " + ref + " finished");
+                throw heldHere("lane " + id + " resumed before task " + ref + " finished.");
             }
             return decode(cmd, ref, t);
         }
@@ -1292,7 +1306,7 @@ public final class Replayer {
             pause(this);
             for (Lane l : wanted) {
                 if (l.state != State.DONE) {
-                    throw diverged("lane " + id + " resumed after " + joinRef + " but a joined lane has not finished");
+                    throw heldHere("lane " + id + " resumed after " + joinRef + " but a joined lane has not finished.");
                 }
             }
         }
@@ -1372,19 +1386,16 @@ public final class Replayer {
          * workflow code names the line that started it; with no line at all, the message names none.
          */
         private RuntimeException held(String codeDoes, String recordingHas) {
+            return heldHere("it " + codeDoes + ", but the recording has " + recordingHas + " there.");
+        }
+
+        /** A divergence, named at the line of workflow code running now ({@link #held}). */
+        private RuntimeException heldHere(String what) {
             String here = Entries.site(); // null when no frame on the stack is workflow code
-            String at;
-            String ending = HELD_ENDING;
-            if (here != null) {
-                at = "at " + here + " ";
-            } else if (startedAt != null) {
-                at = "at " + startedAt + ", in a branch started there, ";
-            } else {
-                at = "";
-                ending = HELD_ENDING_NO_LINE;
+            if (here == null && startedAt != null) {
+                here = startedAt + ", in a branch started there,";
             }
-            return diverged("The running code differs from what this execution recorded: " + at + "it " + codeDoes
-                    + ", but the recording has " + recordingHas + " there." + ending);
+            return diverged(heldMessage(here, what));
         }
 
         private Map<String, Object> joinEntry(String joinRef) {
@@ -1535,8 +1546,7 @@ public final class Replayer {
                 }
             }
             if (body == null) {
-                throw diverged("switch " + ref + " took case " + recorded + " in the recorded execution but the code now takes "
-                        + key + " and has no case for " + recorded);
+                throw held("takes case " + key + " of switch " + ref + " and has no case for " + recorded, "case " + recorded);
             }
             LOGGER.warn("Switch {} of workflow {} took case {} in the recorded execution and the code now computes {} ({}):"
                     + " continuing on the recorded case. " + KEPT_TO_RECORDING,
@@ -1823,7 +1833,7 @@ public final class Replayer {
                 String ref = branchRef(b, p.arm());
                 Map<String, Object> entry = exec.entries.get(ref);
                 if (entry != null) {
-                    checkTaken(ref, entry, p.arm());
+                    checkTaken(ref, entry, b, p.arm());
                     open.add(new Object[] {b, null});
                     return;
                 }
@@ -1888,7 +1898,7 @@ public final class Replayer {
             inside.add(in);
             Map<String, Object> entry = exec.entries.get(in.ref);
             if (entry != null) {
-                checkTaken(in.ref, entry, in.arm);
+                checkTaken(in.ref, entry, in.branch, in.arm);
                 in.drawn = true; // the calls go in this fragment, after the task paused on in there
                 return;
             }
@@ -1951,11 +1961,13 @@ public final class Replayer {
         }
 
         @SuppressWarnings("unchecked")
-        private void checkTaken(String ref, Map<String, Object> entry, CodeReader.Arm arm) {
+        private void checkTaken(String ref, Map<String, Object> entry, CodeReader.Branch branch, CodeReader.Arm arm) {
             Map<String, Object> in = (Map<String, Object>) entry.get("inputParameters");
             Object recorded = in == null ? null : in.get("switchCaseValue");
             if (!Entries.escape(arm.key()).equals(String.valueOf(recorded))) {
-                throw diverged(ref + " took " + recorded + " in the recorded execution but the code now takes " + arm.key());
+                // the line of the if or switch itself, read from the bytecode: the stack holds the next call
+                throw diverged(heldMessage(branch.site(), "it takes the " + arm.key() + " arm of " + ref
+                        + ", but the recording has the " + recorded + " arm there."));
             }
         }
 
@@ -2022,7 +2034,7 @@ public final class Replayer {
             pauseOnLoop();
             Execution.TaskView loop = exec.latest(loopRef);
             if (loop == null || !loop.terminal()) {
-                throw diverged("lane " + id + " resumed before loop " + loopRef + " finished");
+                throw heldHere("lane " + id + " resumed before loop " + loopRef + " finished.");
             }
             Execution.TaskView last = exec.latestByBase(checkRef);
             if (last == null) {
@@ -2083,7 +2095,7 @@ public final class Replayer {
             pauseOnLoop();
             Execution.TaskView loop = exec.latest(loopRef);
             if (loop == null || !loop.terminal()) {
-                throw diverged("lane " + id + " resumed before loop " + loopRef + " finished");
+                throw heldHere("lane " + id + " resumed before loop " + loopRef + " finished.");
             }
             List<Object> results = new ArrayList<>();
             for (int i = 1; i <= items.size(); i++) {

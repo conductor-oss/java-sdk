@@ -446,12 +446,28 @@ class PlainBranchesTest {
         assertEquals("if_route", metadata(fragment.get(0)).get("after"));
     }
 
+    /** The line of this file that contains the text: the source line a message should name. */
+    private static int lineOf(String text) throws java.io.IOException {
+        List<String> lines = java.nio.file.Files.readAllLines(
+                java.nio.file.Path.of("src/test/java/plainbranches/PlainBranchesTest.java"));
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).contains(text)) {
+                return i + 1;
+            }
+        }
+        throw new AssertionError("no line contains " + text);
+    }
+
     @Test
-    void anotherArmThanTheRecordedOneIsADivergence() {
+    void anotherArmThanTheRecordedOneIsADivergence() throws Exception {
         WorkflowSpec spec = spec(IfElse.class);
         NonDeterminismException e = assertThrows(NonDeterminismException.class,
                 () -> new Replayer(spec, spec.newInstance(), ifElseAfterA("false")).process(null, 0));
-        assertTrue(e.getMessage().contains("if_route took false in the recorded execution but the code now takes true"), e.getMessage());
+        // the line of the if itself, read from the bytecode: no call is on the stack when it is checked
+        assertTrue(e.getMessage().startsWith("The running code differs from what this execution recorded: at "
+                + "PlainBranchesTest$IfElse.run:" + lineOf("if (route.equals(\"a\"))") + " it takes the true arm of if_route, but the recording has the false arm"
+                + " there. Deploy a build that agrees with the recording;"), e.getMessage());
+        assertTrue(e.getMessage().endsWith(": look before this line for a value that is not recorded."), e.getMessage());
     }
 
     @Test
@@ -610,7 +626,8 @@ class PlainBranchesTest {
         WorkflowSpec spec = spec(WithoutSwitchOn.class);
         NonDeterminismException e = assertThrows(NonDeterminismException.class,
                 () -> new Replayer(spec, spec.newInstance(), recorded).process(null, 0));
-        assertTrue(e.getMessage().contains("the recorded execution has route but the code no longer reaches it"), e.getMessage());
+        assertTrue(e.getMessage().contains("the recording has route, which the code no longer reaches."), e.getMessage());
+        assertTrue(e.getMessage().contains(" Deploy a build that agrees with the recording;"), e.getMessage());
     }
 
     @Test

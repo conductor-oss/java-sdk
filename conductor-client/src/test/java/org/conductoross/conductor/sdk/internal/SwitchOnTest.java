@@ -550,7 +550,7 @@ class SwitchOnTest {
                 marker("main", 1, "APPLIED", 1));
         NonDeterminismException e = assertThrows(NonDeterminismException.class,
                 () -> new Replayer(spec(NoOtherwise.class), new NoOtherwise(), exec).process("main", 2));
-        assertTrue(e.getMessage().contains("took case gone"), e.getMessage());
+        assertTrue(e.getMessage().contains("it takes case a of switch route and has no case for gone, but the recording has case gone there."), e.getMessage());
     }
 
     @Test
