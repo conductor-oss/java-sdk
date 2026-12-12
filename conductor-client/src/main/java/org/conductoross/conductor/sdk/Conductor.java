@@ -189,7 +189,9 @@ public final class Conductor implements AutoCloseable {
     /**
      * Runs the body once per item, in parallel, each item a branch of a FORK_JOIN, and waits for
      * them all: returns the results in item order, as {@link #forEach} does for items one after
-     * another. A failed item throws here, as the item threw it.
+     * another. A failed item throws here, as the item threw it. On a replay the recorded results
+     * are paired with the items by position, so the list must hold the same items in the same
+     * order on every run.
      */
     public static <I, R> List<R> fanOut(String name, List<I> items, Function<I, R> body) {
         return Engine.current().fanOut(name, new ArrayList<>(items), body);
