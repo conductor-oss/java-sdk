@@ -296,7 +296,7 @@ cd order-service && ./mvnw -q compile exec:java
   - a `switchOn` counts as ran under its name (`run.ran("route")`), and the taken body simply runs (`DirectEngine.switchOn`);
   - a plain `if` or `switch` is code, not a step.
 - **The definition, with no server:** `Conductor.definitions(Fulfilment.class)` returns the JSON that would be registered. `DiscoveryTest` checks the task names, the fork branches, the switch cases, `inputParameters` and the handler inventory.
-- **Replay tests:** `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code against an execution exported with `conductor workflow export <id>`, and reports divergence.
+- **Replay tests:** `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code against an execution exported with `conductor workflow export <id>`, and fails where replay would hold the execution; the changes replay does not detect pass it (the rule 7 table in [determinism.md](determinism.md#7-change-code-with-executions-in-flight-carefully)).
 - **Under faults, on a real server:** `harness/workflow-chaos.sh` runs every branches and conformance case on several worker processes while workers are killed, paused and cut off. Each must end exactly as without faults: same result, same drawing, a replay that matches. Any workflow can be added as a `durability.ChaosSuite` named in `CHAOS_SUITES`, as example 18's `TripBookingChaos` is.
 - **Examples:** 16 (local workers), 17 (remote workers mocked with Mockito) and 18 (chaos) in `native-examples` show each kind of test.
 - **Task classes:** they're plain classes; test them with nothing.
