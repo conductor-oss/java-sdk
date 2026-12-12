@@ -34,6 +34,7 @@ They come in three packages:
 | [Remote workers](src/main/java/examples/Checkout.java) | a workflow that calls workers run by other teams and services: one through a Java interface, one by name ([test](src/test/java/examples/CheckoutTest.java)). The test mocks the interface with Mockito (`when`, `thenThrow`, `verify`, `inOrder`) and stubs the by-name worker with `env.task(...)` |
 | [Chaos testing](src/main/java/examples/TripBooking.java) | trips booked while workers die, come back and get cut off, each ending as it does without faults. In a unit test, three hosts of an in-memory server under `env.chaos(seed)` ([test](src/test/java/examples/TripBookingChaosTest.java)). Against a real server, the harness books the same trips ([`TripBookingChaos`](src/main/java/examples/TripBookingChaos.java)) under `harness/workflow-chaos.sh` with worker processes killed, paused and cut off |
 | [Reusing workers](src/main/java/examples/Reuse.java) | a workflow that hosts no task of its own: it calls workers another team already runs ([`ExistingWorkers`](src/main/java/examples/ExistingWorkers.java)), by name and through a typed interface, in a task domain |
+| [repeatUntil with @OutputParam](src/main/java/examples/RepeatUntilOutputParam.java) | `repeatUntil` on a task that names its result with `@OutputParam` |
 
 ### Agentic
 

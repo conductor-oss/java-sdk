@@ -460,7 +460,13 @@ final class DirectEngine implements Engine {
         } finally {
             capture = false;
         }
-        MethodRefs.resolve(condition);
+        String property = MethodRefs.propertyName(MethodRefs.resolve(condition));
+        boolean booleanResult = (check.resultType == Boolean.class || check.resultType == boolean.class)
+                && property.equals("booleanValue");
+        if (Json.isWrapped(check.resultType) && !booleanResult) {
+            throw new IllegalArgumentException(
+                    "repeatUntil needs a result with properties, not " + check.resultType.getTypeName());
+        }
         String loopRef = alloc("poll");
         String checkRef = loopRef + "_check";
         used.add(loopRef + "_backoff");
