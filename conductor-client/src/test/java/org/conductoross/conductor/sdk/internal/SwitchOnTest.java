@@ -57,6 +57,16 @@ class SwitchOnTest {
         public String send(@InputParam("x") String x) {
             return x;
         }
+
+        @WorkerTask("ping")
+        public String ping() {
+            return "ping";
+        }
+
+        @WorkerTask("pong")
+        public String pong() {
+            return "pong";
+        }
     }
 
     public static class Flow {
@@ -293,6 +303,36 @@ class SwitchOnTest {
                     .get();
             return "done";
         }
+    }
+
+    public static class LambdaCases {
+        @Workflow(name = "lambda_cases")
+        public String run(Map<String, Object> input) {
+            switchOn("sw", "a").when("a", () -> TASKS.ping()).when("b", () -> TASKS.pong()).get();
+            return "done";
+        }
+    }
+
+    public static class MethodRefCases {
+        @Workflow(name = "method_ref_cases")
+        public String run(Map<String, Object> input) {
+            switchOn("sw", "a").when("a", TASKS::ping).when("b", TASKS::pong).get();
+            return "done";
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> untakenCaseB(Class<?> workflow, Object instance) {
+        Execution exec = execution(Map.of(), List.of(), List.of(), marker("main", 1, "LEASED", 0));
+        Replayer.Outcome out = new Replayer(WorkflowSpec.of(workflow).get(0), instance, exec).process("main", 1);
+        Map<String, Object> sw = ((List<Map<String, Object>>) out.output.get("fragment")).get(0);
+        return ((Map<String, List<Map<String, Object>>>) sw.get("decisionCases")).get("b").stream().map(e -> e.get("taskReferenceName")).toList();
+    }
+
+    @Test
+    void anUntakenCaseGivenAsATaskMethodReferenceShowsItsTaskLikeALambda() {
+        assertEquals(List.of("pong_if_b"), untakenCaseB(LambdaCases.class, new LambdaCases()));
+        assertEquals(List.of("pong_if_b"), untakenCaseB(MethodRefCases.class, new MethodRefCases()));
     }
 
     @SuppressWarnings("unchecked")
