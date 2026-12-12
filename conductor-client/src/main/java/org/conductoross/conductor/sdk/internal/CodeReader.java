@@ -565,8 +565,17 @@ public final class CodeReader {
     /** The steps of a lambda or method reference, which must be serializable. */
     public static List<Step> read(Serializable body) {
         MethodRefs.Implementation impl = MethodRefs.implementation(body);
+        Method task = MethodRefs.method(body.getClass().getClassLoader(),
+                new Handle(Opcodes.H_INVOKEVIRTUAL, impl.owner(), impl.name(), impl.descriptor(), false));
+        if (task != null && task.isAnnotationPresent(WorkerTask.class)) {
+            return List.of(new Call(taskCall(task), null));
+        }
         return new CodeReader(body.getClass().getClassLoader(), impl.owner())
                 .walk(impl.owner(), impl.name(), impl.descriptor(), new HashSet<>());
+    }
+
+    private static Command taskCall(Method task) {
+        return new Command(Command.Kind.SIMPLE, task.getAnnotation(WorkerTask.class).value());
     }
 
     /**
@@ -881,7 +890,12 @@ public final class CodeReader {
                 if (insn instanceof InvokeDynamicInsnNode indy && !consumed.contains(insn) && implementation(indy) != null) {
                     // a lambda given to plain code, such as list.forEach(i -> task(...))
                     Handle h = implementation(indy);
-                    add(follow(h.getOwner(), h.getName(), h.getDesc()));
+                    Method task = taskOf(h);
+                    if (task != null) {
+                        call(taskCall(task));
+                    } else {
+                        add(follow(h.getOwner(), h.getName(), h.getDesc()));
+                    }
                 } else if (insn instanceof MethodInsnNode m) {
                     if (CONDUCTOR.equals(m.owner) && m.getOpcode() == Opcodes.INVOKESTATIC) {
                         sdkCall(i, m);
@@ -897,7 +911,7 @@ public final class CodeReader {
                                 + " schedules the tasks");
                     } else if (m.getOpcode() != Opcodes.INVOKESTATIC && !m.name.equals("<init>") && taskMethod(m) != null) {
                         // a call on a task stub, such as tasks.reserve(order)
-                        call(named(Command.Kind.SIMPLE, taskMethod(m).getAnnotation(WorkerTask.class).value()));
+                        call(taskCall(taskMethod(m)));
                     } else if ("java/lang/Thread".equals(m.owner) && m.name.equals("sleep")) {
                         sleeps.add(site());
                     } else if (rawSource(m.owner, m.name, m.desc) != null) {
@@ -2085,9 +2099,18 @@ public final class CodeReader {
         private List<Step> bodyOf(int i, int argc, int arg) {
             if (source(i, argc, arg) instanceof InvokeDynamicInsnNode indy && implementation(indy) != null) {
                 Handle h = implementation(indy);
+                Method task = taskOf(h);
+                if (task != null) {
+                    return List.of(new Call(taskCall(task), site()));
+                }
                 return follow(h.getOwner(), h.getName(), h.getDesc());
             }
             return List.of();
+        }
+
+        private Method taskOf(Handle h) {
+            Method task = taskType(h.getOwner()) == null ? null : MethodRefs.method(loader, h);
+            return task != null && task.isAnnotationPresent(WorkerTask.class) ? task : null;
         }
 
         /**
