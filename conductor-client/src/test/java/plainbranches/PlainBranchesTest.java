@@ -447,9 +447,8 @@ class PlainBranchesTest {
     }
 
     /** The line of this file that contains the text: the source line a message should name. */
-    private static int lineOf(String text) throws java.io.IOException {
-        List<String> lines = java.nio.file.Files.readAllLines(
-                java.nio.file.Path.of("src/test/java/plainbranches/PlainBranchesTest.java"));
+    private static int lineOf(String text) throws Exception {
+        List<String> lines = Files.readAllLines(Path.of("src/test/java/plainbranches/PlainBranchesTest.java"));
         for (int i = 0; i < lines.size(); i++) {
             if (lines.get(i).contains(text)) {
                 return i + 1;

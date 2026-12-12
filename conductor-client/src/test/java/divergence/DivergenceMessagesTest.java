@@ -12,7 +12,10 @@
  */
 package divergence;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -181,7 +184,7 @@ class DivergenceMessagesTest {
 
     /** As {@link #firstThenDone(String)}, with these entries recorded between the two. */
     private static Execution firstThenDone(String doneLane, List<Map<String, Object>> between) {
-        List<Map<String, Object>> entries = new java.util.ArrayList<>();
+        List<Map<String, Object>> entries = new ArrayList<>();
         entries.add(entry("dv_first", "main", 2));
         entries.addAll(between);
         entries.add(entry("dv_done", doneLane, 3));
@@ -363,9 +366,8 @@ class DivergenceMessagesTest {
     }
 
     /** The line of this file that contains the text: the source line a message should name. */
-    private static int lineOf(String text) throws java.io.IOException {
-        List<String> lines = java.nio.file.Files.readAllLines(
-                java.nio.file.Path.of("src/test/java/divergence/DivergenceMessagesTest.java"));
+    private static int lineOf(String text) throws Exception {
+        List<String> lines = Files.readAllLines(Path.of("src/test/java/divergence/DivergenceMessagesTest.java"));
         for (int i = 0; i < lines.size(); i++) {
             if (lines.get(i).contains(text)) {
                 return i + 1;
@@ -373,8 +375,6 @@ class DivergenceMessagesTest {
         }
         throw new AssertionError("no line contains " + text);
     }
-
-
 
     @Test
     void aCallTheCodeNoLongerReachesNamesItsRecordedLineAndBothCauses() {
@@ -407,8 +407,8 @@ class DivergenceMessagesTest {
         String message = held(LosesACase.class, List.of(route));
         assertTrue(message.startsWith("The running code differs from what this execution recorded: at "
                 + "DivergenceMessagesTest$LosesACase.run:"), message);
-        assertTrue(message.endsWith(" it takes case b of switch route and has no case for a, but the recording has"
-                + " case a there." + LINE_ENDING), message);
+        assertTrue(message.endsWith(" it takes case b of switch route, which no longer has the recorded case a."
+                + LINE_ENDING), message);
     }
 
 }
