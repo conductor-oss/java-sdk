@@ -16,6 +16,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import servertest.LiveServer;
 
@@ -28,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * decision and loop).
  */
 @Tag("server")
+@Isolated("it starts a server of its own, which does not start in two minutes while the other suites run")
 class KitchenSinkServerTest {
 
     @Test
