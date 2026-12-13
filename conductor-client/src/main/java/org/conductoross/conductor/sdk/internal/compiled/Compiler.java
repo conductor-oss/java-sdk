@@ -15,14 +15,22 @@ package org.conductoross.conductor.sdk.internal.compiled;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 import org.conductoross.conductor.sdk.internal.CodeReader;
 import org.conductoross.conductor.sdk.internal.Entries;
@@ -31,6 +39,14 @@ import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refusal;
 import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
 
 /**
  * Compiles a {@code @Workflow} method into a regular workflow definition, which the server runs
@@ -40,7 +56,10 @@ import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
 public final class Compiler {
 
     /** Changes when what the compiler writes changes: part of the code's hash. */
-    static final String VERSION = "2";
+    static final String VERSION = "3";
+
+    /** How long a glue task waits for a host with its build to poll it before it times out. */
+    static final int GLUE_POLL_TIMEOUT_SECONDS = 300;
 
     private Compiler() {}
 
@@ -188,16 +207,19 @@ public final class Compiler {
         return out;
     }
 
-    /** The code's identity: the workflow class's bytecode and the compiler's version. */
+    /**
+     * The code's identity: the compiler's version, the method, and the bytecode of every class its glue can run. That
+     * is the workflow class with its superclasses, and each class they reach that is built with them: helpers,
+     * records, nested classes and task classes. A change to any of these gives a new glue type, so a run started on
+     * one build is never served by another.
+     */
     static String hash(WorkflowSpec spec) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             md.update(VERSION.getBytes(StandardCharsets.UTF_8));
-            for (Class<?> c = spec.type; c != null && c != Object.class; c = c.getSuperclass()) {
-                md.update(bytes(c));
-            }
-            if (spec.method.getDeclaringClass() != spec.type) {
-                md.update(bytes(spec.method.getDeclaringClass()));
+            for (Map.Entry<String, byte[]> c : code(spec).entrySet()) {
+                md.update(c.getKey().getBytes(StandardCharsets.UTF_8));
+                md.update(c.getValue());
             }
             md.update(spec.method.getName().getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(md.digest());
@@ -206,10 +228,169 @@ public final class Compiler {
         }
     }
 
-    private static byte[] bytes(Class<?> c) {
-        String resource = c.getName().replace('.', '/') + ".class";
-        ClassLoader loader = c.getClassLoader() == null ? ClassLoader.getSystemClassLoader() : c.getClassLoader();
-        try (InputStream in = loader.getResourceAsStream(resource)) {
+    /** The JDK's classes: never part of the workflow's build, even when a jar ships them. */
+    private static final List<String> JDK = List.of("java/", "javax/", "jdk/", "sun/", "com/sun/");
+
+    /**
+     * The workflow class, its superclasses, and the classes they reach in the jar or directory the workflow class
+     * comes from, by internal name in sorted order. Libraries, the SDK among them, come from jars of their own.
+     */
+    private static SortedMap<String, byte[]> code(WorkflowSpec spec) {
+        ClassLoader loader = spec.type.getClassLoader() == null
+                ? ClassLoader.getSystemClassLoader()
+                : spec.type.getClassLoader();
+        String home = root(loader, internalName(spec.type));
+        SortedMap<String, byte[]> out = new TreeMap<>();
+        Set<String> seen = new HashSet<>();
+        Deque<String> next = new ArrayDeque<>();
+        for (Class<?> c = spec.type; c != null && c != Object.class; c = c.getSuperclass()) {
+            next.add(internalName(c));
+        }
+        next.add(internalName(spec.method.getDeclaringClass()));
+        int seeds = next.size();
+        while (!next.isEmpty()) {
+            String name = next.poll();
+            boolean own = seeds-- > 0;
+            if (!seen.add(name) || (!own && !followed(loader, home, name))) {
+                continue;
+            }
+            byte[] b = bytes(loader, name);
+            out.put(name, b);
+            if (b.length > 0) {
+                next.addAll(references(b));
+            }
+        }
+        return out;
+    }
+
+    private static boolean followed(ClassLoader loader, String home, String name) {
+        for (String jdk : JDK) {
+            if (name.startsWith(jdk)) {
+                return false;
+            }
+        }
+        return home != null && home.equals(root(loader, name));
+    }
+
+    /** The jar or directory a class's bytecode comes from, or null when the loader has none. */
+    private static String root(ClassLoader loader, String name) {
+        String resource = name + ".class";
+        URL url = loader.getResource(resource);
+        if (url == null) {
+            return null;
+        }
+        String s = url.toString();
+        return s.endsWith(resource) ? s.substring(0, s.length() - resource.length()) : s;
+    }
+
+    private static String internalName(Class<?> c) {
+        return c.getName().replace('.', '/');
+    }
+
+    /** The classes a class's code names: its supertypes, member types, and what its methods use. */
+    private static Set<String> references(byte[] bytes) {
+        Set<String> out = new TreeSet<>();
+        new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public void visit(int version, int access, String name, String signature, String superName,
+                    String[] interfaces) {
+                add(superName);
+                if (interfaces != null) {
+                    for (String i : interfaces) {
+                        add(i);
+                    }
+                }
+            }
+
+            @Override
+            public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                type(Type.getType(descriptor));
+                return null;
+            }
+
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature,
+                    String[] exceptions) {
+                type(Type.getMethodType(descriptor));
+                return new MethodVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visitTypeInsn(int opcode, String type) {
+                        add(type);
+                    }
+
+                    @Override
+                    public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
+                        add(owner);
+                        type(Type.getType(descriptor));
+                    }
+
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String name, String descriptor,
+                            boolean isInterface) {
+                        add(owner);
+                        type(Type.getMethodType(descriptor));
+                    }
+
+                    @Override
+                    public void visitInvokeDynamicInsn(String name, String descriptor, Handle bsm, Object... args) {
+                        type(Type.getMethodType(descriptor));
+                        constant(bsm);
+                        for (Object a : args) {
+                            constant(a);
+                        }
+                    }
+
+                    @Override
+                    public void visitLdcInsn(Object value) {
+                        constant(value);
+                    }
+
+                    @Override
+                    public void visitMultiANewArrayInsn(String descriptor, int dims) {
+                        type(Type.getType(descriptor));
+                    }
+
+                    @Override
+                    public void visitTryCatchBlock(Label start, Label end, Label handler, String type) {
+                        add(type);
+                    }
+                };
+            }
+
+            private void constant(Object value) {
+                if (value instanceof Type t) {
+                    type(t);
+                } else if (value instanceof Handle h) {
+                    add(h.getOwner());
+                    type(h.getDesc().startsWith("(") ? Type.getMethodType(h.getDesc()) : Type.getType(h.getDesc()));
+                }
+            }
+
+            private void type(Type t) {
+                switch (t.getSort()) {
+                    case Type.ARRAY -> type(t.getElementType());
+                    case Type.OBJECT -> add(t.getInternalName());
+                    case Type.METHOD -> {
+                        type(t.getReturnType());
+                        for (Type a : t.getArgumentTypes()) {
+                            type(a);
+                        }
+                    }
+                    default -> {}
+                }
+            }
+
+            private void add(String name) {
+                if (name != null) {
+                    out.add(name.startsWith("[") ? Type.getType(name).getElementType().getInternalName() : name);
+                }
+            }
+        }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        return out;
+    }
+
+    private static byte[] bytes(ClassLoader loader, String name) {
+        try (InputStream in = loader.getResourceAsStream(name + ".class")) {
             return in == null ? new byte[0] : in.readAllBytes();
         } catch (IOException e) {
             return new byte[0];
@@ -247,6 +428,8 @@ public final class Compiler {
                 td.put("retryDelaySeconds", 1);
                 td.put("timeoutSeconds", 0);
                 td.put("responseTimeoutSeconds", 120);
+                // a run whose build no host runs any more: its glue task times out instead of waiting forever
+                td.put("pollTimeoutSeconds", GLUE_POLL_TIMEOUT_SECONDS);
                 td.put("timeoutPolicy", "RETRY");
                 td.put("ownerEmail", "native@conductor.local");
                 e.put("taskDefinition", td);

@@ -76,8 +76,11 @@ answers with the output or the error.
   at <line>`, a run-time check of the compiler too.
 - **Effects** (logging, a static field set) run only inside glue re-runs, zero or more times: the same
   weak guarantee a native replay gives. The compiler lists them at start.
-- **Deploys**: the glue task type is `<name>.v<version>.glue.<hash>`, the hash of the code. A run waits
-  for a host with its code, as a task waits for its worker; a new build serves only new runs.
+- **Deploys**: the glue task type is `<name>.v<version>.glue.<hash>`, the hash of the code: the
+  workflow class, its superclasses, and every class they reach in the same jar or directory (helpers,
+  records, nested classes, task classes). A run waits for a host with its code, as a task waits for its
+  worker; a new build serves only new runs. A glue task no host polls for 5 minutes times out, and is
+  retried as a dead host's would be; then the run fails instead of waiting forever.
 
 ## Hosting
 
