@@ -734,10 +734,7 @@ public final class Replayer {
             }
         }
 
-        /**
-         * Unwinds the lane. Code that catches the error and calls again (a retry on any Throwable)
-         * would get it again at once, forever, never blocking: after a few, the lane parks instead.
-         */
+        /** Unwinds the lane, or parks it for good once its code keeps catching the teardown. */
         void abort() {
             if (++aborts > ABORTS_BEFORE_PARKING) {
                 Engine.CURRENT.remove();

@@ -53,7 +53,6 @@ class LaneTeardownTest {
                 try {
                     return TASKS.step("x");
                 } catch (Throwable t) {
-                    // retried
                 }
             }
         }
