@@ -28,11 +28,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -84,6 +86,11 @@ public final class Replayer {
     }
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Replayer.class);
+    /**
+     * Calls a torn-down lane may make before it parks for good. A finally block that calls while it
+     * unwinds gets the teardown again; only code that catches it and calls again reaches this.
+     */
+    private static final int ABORTS_BEFORE_PARKING = 100;
 
     private enum Mode {
         REPLAY,
@@ -265,9 +272,17 @@ public final class Replayer {
         for (Lane lane : lanes.values()) {
             if (lane.thread != null) {
                 try {
-                    lane.thread.join(2000);
+                    if (!lane.gone.await(2, TimeUnit.SECONDS)) {
+                        LOGGER.warn("Lane {} of workflow {} did not end within 2 seconds of being torn down",
+                                lane.id, exec.workflowId);
+                    }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                }
+                if (lane.stuck) {
+                    LOGGER.warn("Lane {} of workflow {} caught the error that tears it down and called Conductor"
+                            + " again: code must not catch Throwable or Error around a Conductor call. The lane"
+                            + " is parked and holds its memory until the worker stops.", lane.id, exec.workflowId);
                 }
             }
         }
@@ -495,8 +510,8 @@ public final class Replayer {
         to.sem.release();
         if (fromWaits) {
             from.sem.acquireUninterruptibly();
-            if (aborting && from instanceof Lane) {
-                throw new LaneAbort();
+            if (aborting && from instanceof Lane lane) {
+                lane.abort();
             }
         }
     }
@@ -715,14 +730,36 @@ public final class Replayer {
         @Override
         public void assertRunning() {
             if (aborting) {
-                throw new LaneAbort();
+                abort();
             }
+        }
+
+        /**
+         * Unwinds the lane. Code that catches the error and calls again (a retry on any Throwable)
+         * would get it again at once, forever, never blocking: after a few, the lane parks instead.
+         */
+        void abort() {
+            if (++aborts > ABORTS_BEFORE_PARKING) {
+                Engine.CURRENT.remove();
+                stuck = true;
+                gone.countDown();
+                while (true) {
+                    LockSupport.park(this);
+                    Thread.interrupted(); // an interrupt must not make park return at once, again and again
+                }
+            }
+            throw new LaneAbort();
         }
 
         final String id;
         final boolean main;
         final Supplier<?> body;
         Thread thread;
+        /** Counted down when the thread ends, or parks because its code catches the teardown. */
+        final CountDownLatch gone = new CountDownLatch(1);
+        /** Times the teardown was thrown into the lane's code, and whether the lane parked for good. */
+        int aborts;
+        volatile boolean stuck;
         State state = State.NEW;
         /** The continuation the lane is at: the one it waits for while paused. */
         int counter;
@@ -768,7 +805,13 @@ public final class Replayer {
         void start() {
             // A throwaway replay runs code that may never yield, on a thread that can be abandoned
             // without pinning a carrier of the virtual-thread pool.
-            thread = Thread.ofVirtual().name("conductor-lane-" + id).start(this::run);
+            thread = Thread.ofVirtual().name("conductor-lane-" + id).start(() -> {
+                try {
+                    run();
+                } finally {
+                    gone.countDown();
+                }
+            });
         }
 
         /** The Java loops around the code that started this lane, which its stack cannot show. */
@@ -903,10 +946,16 @@ public final class Replayer {
             state = State.RUNNING;
             try {
                 result = body.get();
+                if (aborting) {
+                    return; // the code caught the teardown and returned: nothing waits for it
+                }
                 ended();
             } catch (LaneAbort abort) {
                 return;
             } catch (Throwable t) {
+                if (aborting) {
+                    return;
+                }
                 error = t;
             }
             try {
