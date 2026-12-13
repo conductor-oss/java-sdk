@@ -14,6 +14,7 @@ Build durable workflow workers and AI agents with Conductor. This repository doc
 
 - [Workflows](workflows.md) and [workflow lifecycle](workflow-lifecycle.md)
 - [Compiled workflows](compiled-workflows.md) (**Beta**): a workflow method the server runs on its own, and what you can write in one
+- [The compiled workflow language](compiled-workflows-spec.md) (**Beta**): the specification the compiler reads, entry by entry
 - [Workers](workers.md), [workflow testing](workflow-testing.md), [files](file-client.md), and [schemas](schema-client.md)
 - [Schedules and events](schedules-events.md)
 - [AI agents](agents/README.md), [tools](agents/concepts/tools.md), and [agent framework bridges](agents/README.md#framework-bridges)

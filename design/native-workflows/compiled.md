@@ -27,21 +27,72 @@ server?). A closed language has no such questions.
 The rule for users is one sentence: a compiled workflow calls tasks, decides between them, and
 passes values along; everything else belongs in a task.
 
+## The specification drives the compiler
+
+The language is written down in one file, `language.json` (in `conductor-client`, beside the
+compiler), and [docs/compiled-workflows-spec.md](../../docs/compiled-workflows-spec.md) is generated
+from it. Each rule says what is written in Java, what it becomes on the server, the conditions it is
+admitted under and how it fails, and lists what it admits as the class file has it:
+
+| An entry of the specification | What it admits |
+|---|---|
+| `insn IADD` | a JVM instruction |
+| `ldc long` | a kind of constant an instruction loads |
+| `call java.lang.String#startsWith(String)` | a JDK method, on run-time values or on constants only |
+| `step org.conductoross.conductor.sdk.Conductor#child(Functions.Fn1, Object)` | an SDK method that is, or builds, a step |
+| `make java.lang.IllegalStateException#<init>(String)` | a constructor |
+| `bootstrap java.lang.invoke.StringConcatFactory#makeConcatWithConstants` | a dynamic call site |
+| `type java.util.List` | the declared type of a value from outside |
+| `form call.task` | a construct the compiler recognises by its shape: a task call, a record accessor |
+
+`Language` loads the file when the SDK starts and fails if it is not well formed: a rule with a field
+the compiler does not read, an instruction that is not one, a form the compiler does not implement.
+The compiler has no list of its own. Every place it accepts something asks `Language` for the entry
+that admits it (`Evaluator.admit`): the instruction loop for each instruction it reads, `Pure` for a
+JDK call, `Inbound` for a type, and so on. No entry, no acceptance: the construct is refused where it
+is, as `which is not in the compiled workflow language`. A compile records the entries it was
+admitted by (`Compiled.admittedBy`), and the definition's `metadata.compiled.language` holds the
+specification's version, which is also part of the definition's hash.
+
+Three tests hold the specification, the compiler and the checks together, with no judgement in them:
+
+- **An entry is what admits.** For every workflow of the suites and every entry it was admitted by,
+  the same compiler given the specification without that entry refuses the workflow
+  (`LanguageTest`, `SpecCoverageTest`). So the compiler has no way to accept that the file does not
+  control.
+- **Nothing is listed that is not checked.** Every entry is used by a workflow that
+  `CompiledFidelityTest` runs as native Java and as compiled, on a server, and compares
+  (`SpecCoverageTest`). A JDK call admitted on run-time values must be used on run-time values. An
+  entry with no such workflow fails the build: it gets a pair in `harness/.../compiled/Conformance`,
+  or it leaves the language.
+- **The page is the file.** `docs/compiled-workflows-spec.md` must equal what `Language` renders
+  (`LanguageTest`; `./gradlew :conductor-client:compiledLanguageDoc` writes it).
+
+The entries are what the compiler reads. A rule's conditions (`the index is a constant`, `the keys
+are String constants`) are prose in the same file: the compiler enforces each in its code, a listed
+method used outside them is refused with the conditions the file gives, and `LanguageTest` holds a
+workflow outside each kind of condition that must be refused.
+
+To add to the language: add the entry to `language.json`, teach the compiler its server form if it
+is a new form, add a native and compiled pair to `Conformance` with inputs that reach its edges, and
+regenerate the page. The build fails until all four are there.
+
 ## How a method is read
 
 1. **Every path, from the bytecode** (`Evaluator` over `Flow`: post-dominators, loops, try blocks),
    not by running the method: a stand-in value cannot tell when `x > 30` reads it.
 2. **Only constants are computed at start**: literals, `static final` values javac inlines, enum
-   constants, calls of a fixed list of JDK methods on constants whose answer is the same on every JVM
-   (not `Set.of` order, an identity hash, `Math.sin`, the text of a double), and the SDK's own
-   builders, which carry run-time values as markers and end in the command they would send.
+   constants, the JDK methods the specification lists, called on constants (each gives the same
+   answer on every JVM; a result that depends on the order a `Set` or `Map` iterates in is refused),
+   and the SDK builders the specification lists, which carry run-time values as markers and end in
+   the command they would send.
 3. **Every decision is a server step.**
 
 ## What a method becomes
 
 | Code | Definition |
 |---|---|
-| a call (task stub, `task(..)`, `llm`, `http`, `child`, `sleep`, `event`, `startWorkflow`, `mcp`, `index`, `search`) | its task, not optional: a task that fails fails the workflow, as uncaught code does |
+| a call (task stub, `task(..)`, `http`, `llm`, `child`, `startWorkflow`, `sleep`) | its task, not optional: a task that fails fails the workflow, as uncaught code does |
 | the workflow's input; each typed result of a call | a check (`check_input`, `check_<ref>`): a SWITCH whose script answers `ok` or the reason; see "Values from outside" |
 | a value passed on | `${ref.output...}`, `${workflow.input...}`; `a + x + b` as `"a ${x} b"` where the server writes `x` as Java does; otherwise JavaScript |
 | `new Record(...)`, `List.of`, `Map.of` | an object or list of values. A record with a component that may be null goes through a `JSON_JQ_TRANSFORM` that drops null keys, as the SDK's encoder does |
@@ -158,9 +209,13 @@ value in another form that the type still admits (`4` for a `double`) is used as
 - Not compiled (refused, with the line): `for` and `while` loops over run-time data and loops that
   call tasks; `repeatUntil`, `doWhile`; a `fanOut` whose body is not one worker task (an `http`
   call, a `child`, several steps); `try`/`catch`/`finally`; signals, updates, queries, `@Variable`,
-  `awaitCondition`; `once`, `now`, `random`; human and external waits whose result is an `Optional`;
-  helper methods; lambdas other than the cases of `switchOn`, the branches of `async` and the body
-  of `fanOut`.
+  `awaitCondition`; `once`, `now`, `random`, `sleepUntil`; the steps `human`, `mcp`, `agent`,
+  `event`, `index` and `search`; a workflow method that returns nothing; helper methods; lambdas
+  other than the cases of `switchOn`, the branches of `async` and the body of `fanOut`.
+- The specification lists only what a server test compares with native Java, so it is short: a
+  handful of `String`, `List`, `Map` and `Objects` methods, `int` and `double` arithmetic, five
+  exception classes. A method that is not listed (`String.trim`, `Math.max`) is refused even on
+  constants.
 - The compiler constructs the workflow object and JDK or SDK exceptions at start, and reads
   javac's `$SwitchMap$` tables reflectively. A constructor with side effects runs them at start.
 - Of the 54 example workflows, 25 compile today (`CompileReportTest` prints the list and every
@@ -172,6 +227,9 @@ and a `fanOut` body of several steps (a sub-workflow per item).
 
 ## Verification
 
+- `LanguageTest` (conductor-client) and `SpecCoverageTest` (harness): the three checks of "The
+  specification drives the compiler" above, and that code the specification does not list is
+  refused at its line.
 - `CompilerTest` (conductor-client): the definitions written, the checks, the failing branches, one
   refusal per construct outside the language, and that no compiled definition has a task other than
   the server's own and the code's workers.
@@ -182,6 +240,10 @@ and a `fanOut` body of several steps (a sub-workflow per item).
   over lists of several items, one item and none, a null list, a failing item and a failing branch,
   and branches that hold a fork, a loop, a dynamic fork and a timer of their own; and, for values
   from outside, each kind of value a type does not admit, with the reason the run must fail with.
+  Its `spec...` tests run the pairs of `Conformance`, which with the fixtures above use every entry
+  of the specification: each `int` and `double` operator with overflow, infinities and NaN, every
+  type and box, each `String` method, each exception class, a child and a started workflow, and
+  `http` and `llm` against the stub.
 - `CompileReportTest` (native-examples): every example compiles or says why not, and none crashes
   the compiler.
 - `compiled.fuzz.CompiledFuzzTest` (harness, `./gradlew :harness:compiledFuzz -PfuzzSeed=N`): random

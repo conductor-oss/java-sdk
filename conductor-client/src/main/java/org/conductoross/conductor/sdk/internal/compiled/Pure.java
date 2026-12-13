@@ -29,54 +29,41 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.MethodInsnNode;
 
 /**
- * Calls into the JDK the compiler understands. On constants it runs those that are pure and give
- * the same answer on every host (no locale, clock or randomness); on run-time values it writes the
- * few whose meaning the server shares exactly. Anything else is null: Java's to compute.
+ * Calls into the JDK: the methods the specification lists ({@link Language}), and no other. On
+ * constants the compiler runs the method; on run-time values it writes the method's meaning for
+ * the server. A call the specification does not list, or lists in another form, is null: refused
+ * where it is made.
  */
 final class Pure {
 
     private Pure() {}
 
-    /** Classes whose methods are pure on constants, except those named below. */
-    private static final Set<String> PURE_OWNERS = Set.of(
-            "java/lang/String", "java/lang/Integer", "java/lang/Long", "java/lang/Short", "java/lang/Byte",
-            "java/lang/Double", "java/lang/Float", "java/lang/Boolean", "java/lang/Character", "java/lang/Math",
-            "java/util/Objects", "java/util/List", "java/util/Set", "java/util/Map", "java/time/Duration",
-            "java/lang/Enum", "java/lang/Number", "java/lang/CharSequence", "java/util/Collections");
-
-    /** Methods of those that are not: they read the locale, the clock, randomness, or change state. */
-    private static final Set<String> IMPURE = Set.of(
-            "format", "formatted", "toUpperCase()", "toLowerCase()", "random", "getBytes()", "intern",
-            "shuffle", "sort", "add", "put", "remove", "clear", "set", "addAll", "putAll", "replaceAll");
-
     static Value call(Evaluator ev, Evaluator.State s, MethodInsnNode mi, Class<?> owner, Value recv, Value[] args, Type ret,
             String site) {
+        // the specification lists the JDK's methods a workflow may call: any other is not Pure's to read
+        Language.Entry rule = ev.language.call(mi.owner, mi.name, mi.desc);
+        boolean enumEquals = rule == null && owner != null && owner.isEnum() && mi.name.equals("equals")
+                && mi.desc.equals("(Ljava/lang/Object;)Z");
+        if (enumEquals) {
+            rule = ev.language.form("call.enum.equals");
+        }
+        if (rule == null) {
+            return null;
+        }
         boolean allConcrete = (recv == null || recv instanceof Concrete) && java.util.Arrays.stream(args).allMatch(a -> a instanceof Concrete);
-        if (allConcrete && pureOnConstants(mi) && sameOnEveryHost(mi, recv, args)) {
-            return runReal(ev, mi, owner, recv, args, ret, site);
+        Value result = null;
+        if (allConcrete && !enumEquals && sameOnEveryHost(mi, recv, args)) {
+            result = runReal(ev, mi, owner, recv, args, ret, site);
+        } else if (rule.rule().on() != Language.On.CONSTANTS) {
+            result = symbolic(ev, s, mi, owner, recv, args, ret, site);
+            if (result != null) {
+                ev.translated.add(rule.key());
+            }
         }
-        return symbolic(ev, s, mi, owner, recv, args, ret, site);
-    }
-
-    /**
-     * Methods whose result the Java platform does not fix for every release and host: the last
-     * digit of a transcendental function, the text of a double (it changed in Java 19).
-     */
-    private static final Set<String> NOT_FIXED = Set.of("sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "expm1", "log",
-            "log10", "log1p", "pow", "cbrt", "sinh", "cosh", "tanh", "hypot");
-
-    private static boolean pureOnConstants(MethodInsnNode mi) {
-        if (!PURE_OWNERS.contains(mi.owner)) {
-            return false;
+        if (result != null) {
+            ev.used.add(rule.key());
         }
-        String noArgs = mi.name + (mi.desc.startsWith("()") ? "()" : "");
-        if (mi.owner.equals("java/lang/Math") && NOT_FIXED.contains(mi.name)) {
-            return false;
-        }
-        // the text of a double or a float: String.valueOf(D), Double.toString
-        boolean floatText = mi.desc.endsWith(")Ljava/lang/String;") && (mi.desc.startsWith("(D") || mi.desc.startsWith("(F")
-                || mi.desc.startsWith("()") && (mi.owner.equals("java/lang/Double") || mi.owner.equals("java/lang/Float")));
-        return !floatText && !IMPURE.contains(mi.name) && !IMPURE.contains(noArgs);
+        return result;
     }
 
     /** Methods whose answer does not depend on the order a set or map iterates in. */
@@ -249,10 +236,6 @@ final class Pure {
                 case "hashCode()I" -> {
                     return ev.js(new JsNode.Call("hash", List.of(ev.jsOf(recv))), int.class, recv);
                 }
-                case "toString()Ljava/lang/String;" -> {
-                    nn(ev, s, recv);
-                    return recv;
-                }
                 default -> {
                     // String.valueOf(x), below; any other method of String is not in the language
                 }
@@ -260,11 +243,13 @@ final class Pure {
         }
         if (owner0.equals("java/lang/String") && mi.name.equals("valueOf") && args.length == 1 && args[0] instanceof Sym sym) {
             Sym typed = argTyped(ev, sym, Type.getArgumentTypes(mi.desc)[0]);
-            return ev.templateSafe(typed) ? new Sym(text(typed), String.class, false) : null;
-        }
-        if (mi.name.equals("toString") && args.length == 1 && args[0] instanceof Sym sym && boxOwner(owner0)) {
-            Sym typed = argTyped(ev, sym, Type.getArgumentTypes(mi.desc)[0]);
-            return ev.templateSafe(typed) ? new Sym(text(typed), String.class, false) : null;
+            Class<?> raw = Evaluator.rawOf(typed.type());
+            // javac writes this call for an object in a + of text: a list or a map is not written by
+            // JavaScript as Java writes it ([a, b], {k=v})
+            if (!ev.templateSafe(typed) || List.class.isAssignableFrom(raw) || Map.class.isAssignableFrom(raw)) {
+                throw Evaluator.notText(raw, site);
+            }
+            return new Sym(text(typed), String.class, false);
         }
         // boxing and unboxing
         if (boxOwner(owner0) && mi.name.equals("valueOf") && args.length == 1 && args[0] instanceof Sym sym

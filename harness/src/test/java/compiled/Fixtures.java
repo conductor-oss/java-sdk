@@ -73,6 +73,29 @@ public final class Fixtures {
             return text == null ? -1 : text.length();
         }
 
+        @WorkerTask("cf_total")
+        public long total(@InputParam("count") long count) {
+            return count * 2;
+        }
+
+        /** A JSON value as text, an object's keys in order: the order they arrive in is not part of the value. */
+        @WorkerTask("cf_sorted")
+        public String sorted(@InputParam("value") Object value) {
+            return String.valueOf(sort(value));
+        }
+
+        private static Object sort(Object value) {
+            if (value instanceof Map<?, ?> map) {
+                Map<String, Object> byKey = new java.util.TreeMap<>();
+                map.forEach((k, v) -> byKey.put(String.valueOf(k), sort(v)));
+                return byKey;
+            }
+            if (value instanceof List<?> list) {
+                return list.stream().map(Tasks::sort).toList();
+            }
+            return value;
+        }
+
         /** Whatever JSON it is given: a worker of another team, whose output the code decodes. */
         @WorkerTask("cf_raw")
         @SuppressWarnings("unchecked")

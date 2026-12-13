@@ -54,15 +54,24 @@ class CompiledFidelityTest {
     private static LiveServer.Hosted hosted;
     private static Conductor conductor;
 
+    /**
+     * The workflows this suite runs as native and as compiled, and compares. {@code SpecCoverageTest}
+     * counts the entries of the language's specification they use: each entry is used by one of these.
+     */
+    static final Class<?>[] WORKFLOWS = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Nulls.class,
+        Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
+        Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
+        Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Doubles.class, Fixtures.EachItem.class,
+        Fixtures.Branches.class, Fixtures.FanOut.class, Fixtures.BranchFails.class, Fixtures.FanOutFails.class, Fixtures.Nested.class,
+        Conformance.Ints.class, Conformance.DoubleMath.class, Conformance.Longs.class, Conformance.Types.class,
+        Conformance.TextForms.class, Conformance.Texts.class, Conformance.Checks.class, Conformance.Constants.class, Conformance.Throws.class, Conformance.Leaf.class,
+        Conformance.Steps.class, Conformance.Http.class, Conformance.Llm.class};
+
     @BeforeAll
     static void host() {
         hosted = LiveServer.get().conductor();
         conductor = hosted.conductor();
-        Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Nulls.class,
-            Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
-            Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
-            Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Doubles.class, Fixtures.EachItem.class,
-            Fixtures.Branches.class, Fixtures.FanOut.class, Fixtures.BranchFails.class, Fixtures.FanOutFails.class, Fixtures.Nested.class};
+        Class<?>[] workflows = WORKFLOWS;
         // a few threads per code: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -506,6 +515,142 @@ class CompiledFidelityTest {
             int times = (Integer) in[1];
             report.same(() -> conductor.start(Fixtures.Values::nativeRun, text, times),
                     () -> conductor.start(Fixtures.Values::compiledRun, text, times));
+        }
+        report.check();
+    }
+
+    // ------------------------------------------------------------------ the specification's conformance pairs
+
+    @Test
+    void specInts() {
+        Pairs report = new Pairs();
+        for (int[] in : new int[][] {{5, 3}, {3, 5}, {4, 4}, {-7, 2}, {0, 0}, {1000, 31}, {Integer.MAX_VALUE, 1}, {Integer.MIN_VALUE, -1}}) {
+            report.same(() -> conductor.start(Conformance.Ints::nativeRun, in[0], in[1]),
+                    () -> conductor.start(Conformance.Ints::compiledRun, in[0], in[1]));
+        }
+        report.check();
+    }
+
+    @Test
+    void specDoubles() {
+        Pairs report = new Pairs();
+        Object[][] inputs = {{7.5, 2.5, 3}, {9.0, 3.0, 100}, {1.0, 0.0, 0}, {0.0, 0.0, 1}, {-3.0, 1.5, -2}, {1e300, 1e300, 2}};
+        for (Object[] in : inputs) {
+            double x = (Double) in[0];
+            double y = (Double) in[1];
+            int n = (Integer) in[2];
+            report.same(() -> conductor.start(Conformance.DoubleMath::nativeRun, x, y, n),
+                    () -> conductor.start(Conformance.DoubleMath::compiledRun, x, y, n));
+        }
+        report.check();
+    }
+
+    @Test
+    void specConstants() {
+        Pairs report = new Pairs();
+        report.same(() -> conductor.start(Conformance.Longs::nativeRun, "t"), () -> conductor.start(Conformance.Longs::compiledRun, "t"));
+        report.same(() -> conductor.start(Conformance.Constants::nativeRun, "c"),
+                () -> conductor.start(Conformance.Constants::compiledRun, "c"));
+        report.check();
+    }
+
+    @Test
+    void specTypes() {
+        Pairs report = new Pairs();
+        List<Conformance.Wide> inputs = new ArrayList<>();
+        inputs.add(new Conformance.Wide(41L, 42L, 0.75, 7, true, 'x', Map.of("kind", "k1"), "extra"));
+        inputs.add(new Conformance.Wide(-1L, 9_007_199_254_740_991L, 0.25, -3, false, 'y', Map.of("kind", "k2", "other", "o"), Map.of("a", 1)));
+        inputs.add(new Conformance.Wide(1L, 2L, 0.5, 1, true, 'c', Map.of("other", "o"), "no kind"));
+        inputs.add(new Conformance.Wide(1L, 2L, 0.5, 1, null, 'c', Map.of("kind", "k"), "no flag"));
+        inputs.add(new Conformance.Wide(1L, 2L, 0.5, 1, true, 'c', Map.of("kind", "k"), null));
+        // longs past what a JavaScript number holds exactly
+        inputs.add(new Conformance.Wide(9_007_199_254_740_993L, Long.MAX_VALUE, 0.5, 1, true, 'c', Map.of("kind", "k"), "big"));
+        inputs.add(new Conformance.Wide(Long.MIN_VALUE, -9_007_199_254_740_993L, 0.5, 1, false, 'c', Map.of("kind", "k"), "small"));
+        for (Conformance.Wide in : inputs) {
+            report.same(() -> conductor.start(Conformance.Types::nativeRun, in), () -> conductor.start(Conformance.Types::compiledRun, in));
+            report.same(() -> conductor.start(Conformance.Types::nativeCount, in), () -> conductor.start(Conformance.Types::compiledCount, in));
+            report.same(() -> conductor.start(Conformance.Types::nativeRatio, in), () -> conductor.start(Conformance.Types::compiledRatio, in));
+        }
+        report.check();
+    }
+
+    @Test
+    void specTextForms() {
+        Pairs report = new Pairs();
+        List<Conformance.Mixed> inputs = new ArrayList<>();
+        inputs.add(new Conformance.Mixed("first", 41L, 42L, 7, 'x', true, Region.EU, List.of("a", "b"), List.of(1, 2), Map.of("kind", "k1")));
+        // longs past what a JavaScript number holds exactly
+        inputs.add(new Conformance.Mixed("$", 9_007_199_254_740_993L, Long.MAX_VALUE, Integer.MAX_VALUE, '$', false, Region.US, List.of(),
+                List.of(), Map.of()));
+        inputs.add(new Conformance.Mixed("${count}", Long.MIN_VALUE, -9_007_199_254_740_993L, -1, ' ', true, Region.APAC, List.of("a, b", "", "${x}"),
+                List.of(-3), Map.of("a", "x", "b", "y", "c", "z")));
+        inputs.add(new Conformance.Mixed(null, 0L, null, 0, '0', false, null, null, null, null));
+        for (Conformance.Mixed in : inputs) {
+            report.same(() -> conductor.start(Conformance.TextForms::nativeLong, in), () -> conductor.start(Conformance.TextForms::compiledLong, in));
+            report.same(() -> conductor.start(Conformance.TextForms::nativeBeside, in),
+                    () -> conductor.start(Conformance.TextForms::compiledBeside, in));
+            report.same(() -> conductor.start(Conformance.TextForms::nativeLongBesideText, in),
+                    () -> conductor.start(Conformance.TextForms::compiledLongBesideText, in));
+            report.same(() -> conductor.start(Conformance.TextForms::nativeNested, in),
+                    () -> conductor.start(Conformance.TextForms::compiledNested, in));
+        }
+        report.check();
+    }
+
+    @Test
+    void specTexts() {
+        Pairs report = new Pairs();
+        List<Conformance.TextIn> inputs = List.of(
+                new Conformance.TextIn("hello world", "hello", true, 'x', Region.EU, List.of("a", "b")),
+                new Conformance.TextIn("hello world", "world", false, 'y', Region.US, List.of()),
+                new Conformance.TextIn("hello world", "lo w", true, 'z', Region.APAC, List.of("only")),
+                new Conformance.TextIn("abc", "zzz", false, '9', Region.EU, List.of()),
+                new Conformance.TextIn("", "", true, ' ', Region.US, List.of("")));
+        for (Conformance.TextIn in : inputs) {
+            report.same(() -> conductor.start(Conformance.Texts::nativeRun, in), () -> conductor.start(Conformance.Texts::compiledRun, in));
+        }
+        report.check();
+    }
+
+    @Test
+    void specChecks() {
+        Pairs report = new Pairs();
+        List<Conformance.Loose> inputs = new ArrayList<>();
+        inputs.add(new Conformance.Loose("anna", Region.EU, "anna"));
+        inputs.add(new Conformance.Loose("bo", Region.US, "other"));
+        inputs.add(new Conformance.Loose(null, Region.APAC, null));
+        inputs.add(new Conformance.Loose("no region", null, "x"));
+        inputs.add(new Conformance.Loose("not text", Region.EU, 7));
+        for (Conformance.Loose in : inputs) {
+            report.same(() -> conductor.start(Conformance.Checks::nativeRun, in), () -> conductor.start(Conformance.Checks::compiledRun, in));
+        }
+        report.check();
+    }
+
+    @Test
+    void specThrows() {
+        Pairs report = new Pairs();
+        for (String kind : List.of("runtime", "unsupported", "failed", "state", "none")) {
+            report.same(() -> conductor.start(Conformance.Throws::nativeRun, kind), () -> conductor.start(Conformance.Throws::compiledRun, kind));
+        }
+        report.check();
+    }
+
+    @Test
+    void specSteps() {
+        Pairs report = new Pairs();
+        report.same(() -> conductor.start(Conformance.Steps::nativeRun, "s"), () -> conductor.start(Conformance.Steps::compiledRun, "s"));
+        report.check();
+    }
+
+    /** HTTP and LLM steps, against the stub the server tests start. */
+    @Test
+    void specHttpAndLlm() {
+        Pairs report = new Pairs();
+        String api = LiveServer.get().aiUrl();
+        report.same(() -> conductor.start(Conformance.Http::nativeRun, api, "1042"), () -> conductor.start(Conformance.Http::compiledRun, api, "1042"));
+        for (String message : List.of("I was charged twice for my order, refund please", "The app crashes at login, URGENT")) {
+            report.same(() -> conductor.start(Conformance.Llm::nativeRun, message), () -> conductor.start(Conformance.Llm::compiledRun, message));
         }
         report.check();
     }

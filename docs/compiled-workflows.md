@@ -16,6 +16,11 @@ with the same inputs, the same result, the same failure. A method that breaks th
 when the host starts, with the line and the reason. It is never run differently from what it says.
 There are [three differences](#differences-from-a-native-run), all listed below.
 
+**The specification.** What a compiled workflow may contain is written down, entry by entry, in
+[The compiled workflow language](compiled-workflows-spec.md). The compiler reads that specification
+and accepts only what it lists: code it does not list is refused, not guessed at. This page is the
+guide; the specification is exact.
+
 **Audience and prerequisites.** Java developers who write native workflows (a `@Workflow` method
 hosted with `Conductor.of(client).workflows(...)`); see the
 [native workflow examples](../native-examples/README.md). You need Java 21+, a Conductor server, and
@@ -24,8 +29,8 @@ hosted with `Conductor.of(client).workflows(...)`); see the
 
 **OSS and Orkes.** A compiled definition uses only standard system tasks (`SWITCH` and `INLINE` with
 `graaljs`, `FORK_JOIN`, `FORK_JOIN_DYNAMIC`, `JOIN`, `DO_WHILE`, `SUB_WORKFLOW`, `DYNAMIC`, `HTTP`,
-`WAIT`, `SET_VARIABLE`, `JSON_JQ_TRANSFORM`, `TERMINATE`) and your own workers. This repository tests it
-against Conductor OSS.
+`START_WORKFLOW`, `WAIT`, `SET_VARIABLE`, `JSON_JQ_TRANSFORM`, `TERMINATE`, and `LLM_CHAT_COMPLETE` for
+`llm`) and your own workers. This repository tests it against Conductor OSS.
 
 ## Try it
 
@@ -321,22 +326,28 @@ public String terminate(Order order) {
 
 ## What you can write
 
-- **Steps**: a task method (`tasks.charge(order)`), `task("name")`, `llm`, `http`, `mcp`, `child`,
-  `startWorkflow`, `sleep`, `event`, `index`, `search`, `switchOn`, `async` with `join`, `fanOut`,
-  `forEach`. A lambda or a method reference is allowed only as a case of `switchOn`, a branch of
-  `async`, the body of `fanOut` and the task of `forEach`.
-- **Decisions**: `if`/`else`, `switch` on an `int`, a `String` or an enum, `?:`, `&&`, `||`, `!`.
+This is the summary. [The compiled workflow language](compiled-workflows-spec.md) lists every
+method, step and type by name, with the conditions each is admitted under.
+
+- **Steps**: a task method (`tasks.charge(order)`), `task("name")`, `http`, `llm`, `child`,
+  `startWorkflow`, `sleep`, `switchOn`, `async` with `join`, `fanOut`, `forEach`, `workflowId()`. A
+  lambda or a method reference is allowed only as a case of `switchOn`, a branch of `async`, the body
+  of `fanOut`, the task of `forEach`, and the workflow that `child` or `startWorkflow` names.
+- **Decisions**: `if`/`else`, `switch` on an `int`, a `char`, a `String` or an enum, `?:`, `&&`, `||`,
+  `!`.
 - **Comparisons**: `==`, `!=`, `<`, `<=`, `>`, `>=` on `int`, `double` and `boolean`; `==` on enum
   constants and with `null`; `equals` on strings and enums; `Objects.equals`.
-- **Text**: `+` with strings, `int`s, `boolean`s, `char`s and enums; `String.valueOf` of these;
-  `isEmpty`, `length`, `startsWith`, `endsWith`, `contains`.
+- **Text**: `+` with strings, `int`s, `long`s, `boolean`s, `char`s and enums; `String.valueOf` of
+  these; `isEmpty`, `length`, `startsWith`, `endsWith`, `contains`.
 - **Numbers**: `int` arithmetic, with Java's results (it wraps at 32 bits, `/` and `%` by zero
   fail). `double` arithmetic inside a comparison (`price * 1.2 > limit`).
 - **Values**: `new MyRecord(...)`, `List.of(...)`, `Map.of("key", value, ...)`; record accessors
   (`order.id()`); `list.get(0)` with the index written in the code, `list.size()`, `list.isEmpty()`;
   `map.get("key")` with the key written in the code; an enum's `name()` and `ordinal()`.
-- **Ends**: `return`, and `throw new IllegalStateException("...")` or another JDK or SDK exception
-  with a message. `Objects.requireNonNull(value, "message")`.
+- **Ends**: `return` with a value, and `throw new IllegalStateException("...")`. The exceptions are
+  `IllegalStateException`, `IllegalArgumentException`, `RuntimeException`,
+  `UnsupportedOperationException` and the SDK's `WorkflowFailedException`, each with a message.
+  `Objects.requireNonNull(value, "message")`.
 - **Local variables**, assigned as often as you like. A loop whose turns are known when the host
   starts (`for (int i = 0; i < 3; i++)` with no task call in it) is unrolled.
 
@@ -352,7 +363,7 @@ The host does not start. Each refusal names the workflow, the line, and what to 
 
 ```text
 workflow ship_order cannot be compiled:
-  Orders.ship:41: calls String.trim, which is not one of the calls a compiled workflow can make (a compiled workflow calls tasks, the SDK's steps, record accessors and a short list of String, List and Map methods: move it into a task, or keep this workflow native)
+  Orders.ship:41: calls String.trim, which is not in the compiled workflow language (docs/compiled-workflows-spec.md lists what a compiled workflow may contain: move it into a task, or keep this workflow native)
 ```
 
 | Refused | Do this instead |
@@ -363,10 +374,14 @@ workflow ship_order cannot be compiled:
 | A step between `async` and `join`, a branch that `join` does not wait for, a branch read before `join` or passed on as a value | Start the branches, `join` them all, then read each with `resultNow()` |
 | A `fanOut` body that does more than call one task of your workers with the item, or that reads a part of the item | Pass the item whole and do the rest in the task |
 | A loop over run-time data that computes without a task, `try`/`catch`/`finally` | Not supported yet. Keep the workflow native |
-| Signals, updates, queries, `@Variable`, `repeatUntil`, `doWhile`, `once`, `now()`, `random()`, human and external waits with an `Optional` result | Not supported yet. Keep the workflow native |
+| Signals, updates, queries, `@Variable`, `repeatUntil`, `doWhile`, `once`, `now()`, `random()`, `sleepUntil`, a workflow method that returns nothing | Not in the language yet. Keep the workflow native |
+| The steps `human`, `mcp`, `agent`, `event`, `index` and `search`; `put` and `delete` of `http` | Not in the language yet. Call them from a task, or keep the workflow native |
 | Reading the environment: a static field that is not a constant javac inlines, a field of the workflow object other than its task classes, the clock, random numbers, system properties | Pass the value in as input, or get it from a task |
 | `long` or `float` arithmetic, casts between number types, a computed `double` that is passed on or put into text, a `double` in text, `==` on strings or boxed numbers, `instanceof` | Use `int`, use `equals`, or do it in a task |
+| A list, a map or a record written into text (`"items " + list`) | Build the text in a task |
+| A list or a map chosen by `?:`; a list or a map built from a value `?:` chose in the same expression | Assign the list in the arms of an `if`/`else`; give the chosen value a variable of its own first |
 | A record with logic or Jackson annotations, an enum with its own `toString`, a class that is not a record, your own exception classes | Use a plain record or enum; throw a JDK exception |
+| Anything else [the specification](compiled-workflows-spec.md) does not list | Move it into a task, or keep the workflow native |
 
 [Invoice matching](../native-examples/src/main/java/examples/deterministic/InvoiceMatching.java) shows
 the usual fix: its regular expression and `Integer.parseInt` live in a task (`read_invoice`), and the
@@ -445,6 +460,9 @@ Turn compiling off without changing the code with `conductor.workflow.<name>.com
 
 ## Limits of the Beta
 
+- The language is what [its specification](compiled-workflows-spec.md) lists, and it is small on
+  purpose: each entry is there because a test runs it as native Java and as compiled, on a server,
+  and compares the two. More is added the same way.
 - `for` and `while` loops over run-time data, `try`/`catch`, `repeatUntil`, `doWhile`, signal, update
   and query handlers, `@Variable` and helper methods are not compiled yet.
 - The body of `fanOut` is a task of your workers. An `http` call, a `child` or several steps per item
@@ -464,5 +482,6 @@ secrets in workflow input or task results; provider credentials belong on the Co
 ## Next steps
 
 - [Native workflow examples](../native-examples/README.md): the compiled examples and their tests.
+- [The compiled workflow language](compiled-workflows-spec.md): the specification the compiler reads.
 - [How a method is compiled](../design/native-workflows/compiled.md): the definition each construct becomes.
 - [Workflow testing](workflow-testing.md) and [reliability](reliability.md).

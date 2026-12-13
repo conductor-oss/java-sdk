@@ -23,6 +23,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.conductoross.conductor.sdk.internal.CodeReader;
 import org.conductoross.conductor.sdk.internal.Json;
@@ -49,24 +50,39 @@ public final class Compiler {
         public final WorkflowSpec spec;
         public final Map<String, Object> definition;
         public final String hash;
+        /** The entries of the language's specification ({@link Language}) the workflow's code was admitted by. */
+        public final Set<String> admittedBy;
+        /** Of those, the JDK calls the compiler wrote for the server: made on run-time values, not computed on constants. */
+        public final Set<String> translated;
 
-        Compiled(WorkflowSpec spec, Map<String, Object> definition, String hash) {
+        Compiled(WorkflowSpec spec, Map<String, Object> definition, String hash, Set<String> admittedBy, Set<String> translated) {
             this.spec = spec;
             this.definition = definition;
             this.hash = hash;
+            this.admittedBy = admittedBy;
+            this.translated = translated;
         }
     }
 
-    /** Compiles, or throws {@link CompileRefusal} with every place that has no graph form yet. */
+    /**
+     * Compiles, or throws {@link CompileRefusal} with every place whose code is not in the compiled
+     * workflow language: what its specification ({@link Language}) does not admit.
+     */
     public static Compiled compile(WorkflowSpec spec) {
+        return compile(spec, Language.get());
+    }
+
+    /** Compiles against a given specification: the compiler accepts what it admits, and nothing else. */
+    public static Compiled compile(WorkflowSpec spec, Language language) {
         List<Refusal> refusals = preflight(spec);
         if (!refusals.isEmpty()) {
             throw new CompileRefusal(spec.name, refusals);
         }
         String hash = hash(spec);
-        Evaluator ev = new Evaluator(spec, spec.newInstance());
+        Evaluator ev = new Evaluator(spec, spec.newInstance(), language);
         List<Map<String, Object>> tasks;
         try {
+            ev.admit(ev.language.form("program.method"), spec.type.getSimpleName() + "." + spec.method.getName(), "a compiled workflow");
             tasks = ev.compile();
         } catch (Refused r) {
             throw new CompileRefusal(spec.name, List.of(r.refusal));
@@ -109,6 +125,7 @@ public final class Compiler {
         meta.put("method", spec.method.getName());
         meta.put("source", className + "#" + spec.method.getName());
         meta.put("hash", hash);
+        meta.put("language", language.version());
         // the native engine numbers a ref by the calls of the run (base, base_2, ...), the graph by
         // all of its arms: a failure is told with the run's own numbering
         meta.put("refs", ev.nativeBases);
@@ -116,7 +133,8 @@ public final class Compiler {
         def.put("inputParameters", inputParameters(spec));
         def.put("tasks", tasks);
         def.put("outputParameters", ev.outputParameters == null ? new LinkedHashMap<>() : ev.outputParameters);
-        return new Compiled(spec, def, hash);
+        return new Compiled(spec, def, hash, java.util.Collections.unmodifiableSet(ev.used),
+                java.util.Collections.unmodifiableSet(ev.translated));
     }
 
     /** What has no graph form yet, read from the code before compiling. */
@@ -186,6 +204,7 @@ public final class Compiler {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             md.update(VERSION.getBytes(StandardCharsets.UTF_8));
+            md.update(Language.get().version().getBytes(StandardCharsets.UTF_8));
             for (Class<?> c = spec.type; c != null && c != Object.class; c = c.getSuperclass()) {
                 md.update(bytes(c));
             }

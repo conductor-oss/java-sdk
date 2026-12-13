@@ -123,9 +123,64 @@ final class Evaluator {
         return frame == null ? null : frame.site(framePc);
     }
 
-    Evaluator(WorkflowSpec spec, Object instance) {
+    Evaluator(WorkflowSpec spec, Object instance, Language language) {
         this.spec = spec;
         this.instance = instance;
+        this.language = language;
+    }
+
+    // ------------------------------------------------------------------ the specification
+
+    /** The specification of the language: what this compiler may accept. */
+    final Language language;
+
+    /** The entries of the specification this workflow's code was admitted by. */
+    final Set<String> used = new java.util.TreeSet<>();
+
+    /** Of those, the JDK calls written for the server: made on run-time values, not computed here on constants. */
+    final Set<String> translated = new java.util.TreeSet<>();
+
+    static final String NOT_IN_LANGUAGE = "docs/compiled-workflows-spec.md lists what a compiled workflow may contain: "
+            + "move it into a task, or keep this workflow native";
+
+    /**
+     * Records the entry of the specification that admits what the compiler is about to accept, or
+     * refuses it: what no rule admits is not in the language. Every accepting path goes through here.
+     */
+    Language.Entry admit(Language.Entry entry, String site, String what) {
+        if (entry == null) {
+            throw new Refused(site, what + ", which is not in the compiled workflow language", NOT_IN_LANGUAGE);
+        }
+        used.add(entry.key());
+        return entry;
+    }
+
+    /**
+     * The refusal of an instruction no rule admits. Where the compiler knows why such code has no
+     * place in a workflow (an array, a field that is set), that is the reason given.
+     */
+    private Refused notAdmitted(Frame f, State s, int pc, AbstractInsnNode insn) {
+        int op = insn.getOpcode();
+        String site = f.site(pc);
+        boolean stepped = !isDecision(insn) && op != Opcodes.GOTO && op != Opcodes.ATHROW && op != Opcodes.JSR && op != Opcodes.RET
+                && !(op >= Opcodes.IRETURN && op <= Opcodes.RETURN);
+        if (stepped) {
+            try {
+                stepIn(f, s.copy(), pc, insn, false);
+            } catch (Refused r) {
+                return r;
+            } catch (NeedsJava nj) {
+                return outside(nj, site);
+            } catch (RuntimeException e) {
+                // no reason of its own: the one below
+            }
+        }
+        String name = Language.name(op);
+        String what = name.equals("INSTANCEOF") ? "tests a value's class (instanceof)"
+                : name.equals("RETURN") ? "returns nothing (a void method)"
+                : name.startsWith("F") || name.endsWith("2F") ? "computes with a float (the JVM instruction " + name + ")"
+                : "uses the JVM instruction " + name;
+        return new Refused(site, what + ", which is not in the compiled workflow language", NOT_IN_LANGUAGE);
     }
 
     // ------------------------------------------------------------------ results
@@ -341,6 +396,11 @@ final class Evaluator {
                 throw refuse(f, pc, "a try block (try, catch, finally, try-with-resources), which has no form on the server yet",
                         "let a task that fails fail the workflow, or keep this workflow native");
             }
+            Language.Entry admitted = language.instruction(op);
+            if (admitted == null) {
+                throw notAdmitted(f, s, pc, insn);
+            }
+            used.add(admitted.key());
             if (isDecision(insn)) {
                 Cond c = condition(f, s.copy(), insn);
                 if (c.taken >= 0) {
@@ -806,6 +866,11 @@ final class Evaluator {
                 pc++;
                 continue;
             }
+            if (language.instruction(op) == null) {
+                // not in the language: the path ends before it, and the arm that runs it refuses it
+                return new Leaf(pc, s, new int[] {leaves[0]++});
+            }
+            used.add(language.instruction(op).key());
             if (isDecision(insn)) {
                 Cond c = condition(f, s, insn);
                 if (c.taken >= 0) {
@@ -1311,17 +1376,6 @@ final class Evaluator {
         return new JsNode.At(siteNow(), check);
     }
 
-    /** A value that cannot change after the host starts: read once, when compiling. */
-    private static boolean unchanging(Object v, int depth) {
-        if (v == null || v instanceof String || v instanceof Boolean || v instanceof Character || v instanceof Enum<?>
-                || v instanceof Class<?> || v instanceof java.math.BigInteger
-                || v instanceof java.math.BigDecimal || v instanceof Number && v.getClass().getName().startsWith("java.lang.")) {
-            return true;
-        }
-        String name = v.getClass().getName();
-        return name.startsWith("java.time.") || name.startsWith(SDK_PACKAGE);
-    }
-
     private void guardNotNull(State s, Value v) {
         if (v instanceof Sym sym && sym.nullable() && taintOf(v) == null) {
             s.guards.add(here(new JsNode.Call("nn", List.of(jsOf(v)))));
@@ -1607,7 +1661,7 @@ final class Evaluator {
     }
 
     /** Text the server would not write as Java does: a double (4 for 4.0), an object, a list of text. */
-    private static Refused notText(Class<?> type, String site) {
+    static Refused notText(Class<?> type, String site) {
         return new Refused(site, "writes a " + type.getSimpleName() + " into text, which the server does not write as Java does",
                 "write only text, int, boolean, char or enum values into text, or build the text in a task");
     }
@@ -2268,6 +2322,7 @@ final class Evaluator {
                 if (c instanceof Handle || c instanceof org.objectweb.asm.ConstantDynamic) {
                     throw new Refused(site, "a dynamic constant", null);
                 }
+                admit(language.constant(c), site, c instanceof Float ? "uses a float" : "loads a constant of a kind the server has no form for");
                 s.push(new Concrete(c));
             }
             case TypeInsnNode t -> typeInsn(f, s, t, site);
@@ -2685,6 +2740,7 @@ final class Evaluator {
                 if (!t.desc.equals("java/util/concurrent/Future") || !(length instanceof Concrete n)) {
                     throw array(site);
                 }
+                admit(language.form("step.fork"), site, "passes branches to join");
                 s.push(new Concrete(new Future<?>[intOf(n.value())]));
             }
             case Opcodes.CHECKCAST -> {
@@ -2693,6 +2749,7 @@ final class Evaluator {
                 if (v instanceof Sym sym && taintOf(v) == null && to != null && !to.isAssignableFrom(rawOf(sym.type()))) {
                     // a cast Java checks: a value of another class throws ClassCastException
                     if (to == String.class || to == Boolean.class) {
+                        admit(language.form("cast.checked"), site, "casts a value to " + to.getSimpleName());
                         s.guards.add(here(new JsNode.Call("ck", List.of(jsOf(v), new JsNode.Const(to == String.class ? "string" : "boolean")))));
                         s.push(new Sym(sym.expr(), to, sym.nullable()));
                     } else {
@@ -2701,6 +2758,7 @@ final class Evaluator {
                                         + ".class)); a cast to String or Boolean compiles");
                     }
                 } else {
+                    admit(language.form("cast.known"), site, "casts a value");
                     s.push(v);
                 }
             }
@@ -2722,20 +2780,20 @@ final class Evaluator {
         switch (fi.getOpcode()) {
             case Opcodes.GETSTATIC -> {
                 // A constant javac inlined is no read at all. What is left is read only where every
-                // host has the same value: an enum's constant, the table javac makes for a switch on
-                // an enum, a JDK or SDK constant. Any other static is the compiling host's own value.
+                // host has the same value: an enum's constant, and the table javac makes for a
+                // switch on an enum. Any other static is the compiling host's own value.
                 java.lang.reflect.Field field = field(fi);
                 if (field != null && Modifier.isFinal(field.getModifiers())) {
                     boolean table = field.getDeclaringClass().isSynthetic() && fi.name.startsWith("$SwitchMap$");
-                    boolean platform = fi.owner.startsWith("java/") || fi.owner.replace('/', '.').startsWith(SDK_PACKAGE);
-                    if (field.isEnumConstant() || table || platform) {
+                    Language.Entry rule = field.isEnumConstant() ? language.form("field.enum")
+                            : table ? language.form("field.switch-table") : null;
+                    if (rule != null) {
                         try {
                             field.setAccessible(true);
                             Object v = field.get(null);
-                            if (field.isEnumConstant() || table || unchanging(v, 0)) {
-                                s.push(new Concrete(v instanceof Boolean b ? (b ? 1 : 0) : v instanceof Character c ? (int) c : v));
-                                return;
-                            }
+                            used.add(rule.key());
+                            s.push(new Concrete(v));
+                            return;
                         } catch (ReflectiveOperationException | RuntimeException e) {
                             // refused below
                         }
@@ -2758,6 +2816,7 @@ final class Evaluator {
                         field.setAccessible(true);
                         Object v = field.get(instance);
                         if (v != null && TaskStubs.isStubClass(v.getClass().getName())) {
+                            admit(language.form("field.stub"), site, "reads a task stub from field " + fi.name);
                             s.push(new Concrete(v));
                             return;
                         }
@@ -2810,11 +2869,27 @@ final class Evaluator {
         }
     }
 
+    /** Lambdas being compiled that were called from inside a loop. */
+    private int loopCalls;
+
+    /**
+     * A step is written once where the code calls it, not once per turn of a Java loop: {@code
+     * forEach} and {@code fanOut} are the loops over steps. Read from the instructions, so it holds
+     * however the loop is laid out in the source.
+     */
+    private void notInALoop(Frame f, int pc, String site) {
+        if (f.flow.inLoop(pc) || loopCalls > 0) {
+            throw new Refused(site, "a loop that calls a task or the server is not compiled yet",
+                    "use forEach or fanOut, or keep this workflow native");
+        }
+    }
+
     private Value dispatch(Frame f, State s, int pc, MethodInsnNode mi, Value recv, Value[] args, Type[] argTypes, Type ret,
             String site, boolean testing) {
         // a branch async started: read after join, as the value its code ended with
         if (recv instanceof Concrete c && c.value() instanceof Branch<?> branch) {
-            if ((mi.name.equals("resultNow") || mi.name.equals("get")) && args.length == 0) {
+            if (mi.name.equals("resultNow") && args.length == 0) {
+                admit(language.form("call.branch"), site, "reads a branch");
                 return markers.valueOf(branch.read(site));
             }
             throw new Refused(site, "calls Future." + mi.name + " on a branch", "join the branch, then read it with resultNow()");
@@ -2824,16 +2899,25 @@ final class Evaluator {
             if (testing) {
                 throw new NeedsJava("calls a lambda in a condition", site);
             }
+            admit(language.form("call.lambda"), site, "calls a lambda");
             Object[] real = new Object[args.length];
             for (int i = 0; i < args.length; i++) {
                 real[i] = markers.objectOf(args[i]);
             }
-            return fromJava(callClosure(c, real), ret);
+            boolean looped = f.flow.inLoop(pc);
+            loopCalls += looped ? 1 : 0;
+            try {
+                return fromJava(callClosure(c, real), ret);
+            } finally {
+                loopCalls -= looped ? 1 : 0;
+            }
         }
         // a task, through its stub
         if (recv instanceof Concrete c && c.value() != null && TaskStubs.isStubClass(c.value().getClass().getName())) {
             Method m = workerMethod(c.value().getClass(), mi);
             if (m != null) {
+                admit(language.form("call.task"), site, "calls a task");
+                notInALoop(f, pc, site);
                 // the method is never run: its arguments are only encoded, so any value can be a marker
                 Object[] real = new Object[args.length];
                 for (int i = 0; i < args.length; i++) {
@@ -2866,6 +2950,8 @@ final class Evaluator {
             if (testing) {
                 throw new NeedsJava("calls the SDK in a condition", site);
             }
+            admit(language.step(mi.owner, mi.name, mi.desc), site, "calls " + simple(mi.owner) + "." + mi.name);
+            notInALoop(f, pc, site);
             return sdk(f, s, pc, mi, recv, args, ret, site);
         }
         // a value the server cannot read, used: refused for what it is, not for the call
@@ -2879,6 +2965,7 @@ final class Evaluator {
         if (owner != null && owner.isRecord() && recv instanceof Sym sym && args.length == 0) {
             Value read = recordRead(owner, mi, sym, s, site);
             if (read != null) {
+                admit(language.form("call.record"), site, "reads a record's component");
                 return read;
             }
             if (!plainRecord(owner)) {
@@ -2888,24 +2975,16 @@ final class Evaluator {
             }
         }
         // a constant of a plain enum: its name and its position are the code's own, the same on every host
-        if (owner != null && owner.isEnum() && recv instanceof Concrete c && c.value() instanceof Enum<?> constant && args.length == 0
+        boolean enumText = args.length == 0 && (mi.name.equals("ordinal") || mi.name.equals("name") || mi.name.equals("toString"));
+        if (owner != null && owner.isEnum() && recv instanceof Concrete c && c.value() instanceof Enum<?> constant && enumText
                 && plainEnum(owner)) {
-            if (mi.name.equals("ordinal")) {
-                return new Concrete(constant.ordinal());
-            }
-            if (mi.name.equals("name") || mi.name.equals("toString")) {
-                return new Concrete(constant.name());
-            }
+            admit(language.form("call.enum.constant"), site, "calls " + mi.name + " on an enum constant");
+            return new Concrete(mi.name.equals("ordinal") ? (Object) constant.ordinal() : constant.name());
         }
-        if (owner != null && owner.isEnum() && recv instanceof Sym sym && taintOf(recv) == null) {
-            if (mi.name.equals("ordinal") && plainEnum(owner)) {
-                guardNotNull(s, recv);
-                return js(ordinal(owner, sym), int.class, recv);
-            }
-            if ((mi.name.equals("name") || mi.name.equals("toString")) && args.length == 0 && plainEnum(owner)) {
-                guardNotNull(s, recv);
-                return new Sym(sym.expr(), String.class, false);
-            }
+        if (owner != null && owner.isEnum() && recv instanceof Sym sym && taintOf(recv) == null && enumText && plainEnum(owner)) {
+            admit(language.form("call.enum.value"), site, "calls " + mi.name + " on an enum");
+            guardNotNull(s, recv);
+            return mi.name.equals("ordinal") ? js(ordinal(owner, sym), int.class, recv) : new Sym(sym.expr(), String.class, false);
         }
         // a lambda or method reference that calls a task, run by Java code: the compiler does not
         // follow it there
@@ -2935,26 +3014,18 @@ final class Evaluator {
             throw new Refused(site, "calls " + call + ", a method of the workflow's own class, which is not compiled yet",
                     "write its code where it is called, or make it a task");
         }
-        // a method the language has, in a form it does not: say which form it has
-        String form = FORMS.get(call);
-        if (form != null) {
-            throw new Refused(site, "calls " + call + " in a form a compiled workflow does not have", form + ": " + SUGGEST_TASK);
+        // a method the language has, in a form it does not: the conditions its rule admits it under
+        Language.Entry listed = language.call(mi.owner, mi.name, mi.desc);
+        if (listed == null && owner != null && owner.isEnum() && mi.name.equals("equals")) {
+            listed = language.form("call.enum.equals");
         }
-        throw new Refused(site, "calls " + call + ", which is not one of the calls a compiled workflow can make",
-                "a compiled workflow calls tasks, the SDK's steps, record accessors and a short list of String, List and Map"
-                        + " methods: " + SUGGEST_TASK);
+        if (listed != null) {
+            String conditions = language.conditions(listed, mi.name);
+            throw new Refused(site, "calls " + call + " in a form a compiled workflow does not have",
+                    (conditions.isEmpty() ? "" : "it is admitted when " + conditions + ": ") + SUGGEST_TASK);
+        }
+        throw new Refused(site, "calls " + call + ", which is not in the compiled workflow language", NOT_IN_LANGUAGE);
     }
-
-    /** The form each of these methods has in a compiled workflow, told where another form is refused. */
-    private static final Map<String, String> FORMS = Map.of(
-            "List.get", "a list is read at an index written in the code, 0 or more",
-            "Map.get", "a map is read at a text key written in the code",
-            "List.of", "a list is made of values that are not null",
-            "Map.of", "a map is made with text keys written in the code, each once, and values that are not null",
-            "String.valueOf", "only text, an int, a boolean, a char or an enum constant is written as text",
-            "Objects.equals", "only text, numbers, booleans and enum constants are compared",
-            "String.equals", "text is compared with text",
-            "Objects.requireNonNull", "the message, if any, is text written in the code");
 
     /** A record's component read through its accessor: a path, when the record holds what it was given. */
     private Value recordRead(Class<?> owner, MethodInsnNode mi, Sym recv, State s, String site) {
@@ -2997,8 +3068,10 @@ final class Evaluator {
                 throw new Refused(site, "makes a new " + type.getSimpleName() + ", an exception class of your own, whose constructor the"
                         + " compiler does not run", "throw a JDK exception (IllegalStateException) or the SDK's WorkflowFailedException");
             }
+            admit(language.make(u.internalName(), mi.desc), site, "makes a new " + type.getSimpleName() + " this way");
             made = newReal(type, mi, args, site);
         } else if (type.isRecord() && plainRecord(type) && isCanonical(type, mi.desc)) {
+            admit(language.form("new.record"), site, "makes a new record");
             if (Arrays.stream(args).allMatch(a -> a instanceof Concrete)) {
                 made = newReal(type, mi, args, site);
             } else {
@@ -3211,6 +3284,12 @@ final class Evaluator {
             args[i] = s.pop();
         }
         String bsm = indy.bsm.getOwner();
+        Language.Entry callSite = language.bootstrap(bsm, indy.bsm.getName());
+        if (callSite == null) {
+            throw outside(site, "uses " + simple(bsm) + "." + indy.bsm.getName() + " (a pattern switch, a record's own toString or equals,"
+                    + " or another dynamic call)");
+        }
+        used.add(callSite.key());
         if (bsm.equals("java/lang/invoke/StringConcatFactory") && indy.bsm.getName().equals("makeConcatWithConstants")) {
             s.push(concat((String) indy.bsmArgs[0], Arrays.copyOfRange(indy.bsmArgs, 1, indy.bsmArgs.length), args, argTypes, site));
             return;
@@ -3387,14 +3466,22 @@ final class Evaluator {
         }
         // made in JavaScript, as Java concatenates: also "" + x alone, which as a template that is
         // one ${...} would be the value itself, raw (a null stays null, a number a number)
+        return new Sym(new Expr.Js(textJs(parts)), String.class, false);
+    }
+
+    /** Text as JavaScript makes it: its parts, each as text, joined. */
+    private static JsNode textJs(List<Object> parts) {
         JsNode node = null;
         for (Object part : parts) {
             JsNode p = part instanceof String str ? new JsNode.Const(str)
                     : part instanceof Expr.Js js ? js.node()
+                    // text built earlier with a part JavaScript computes: the server cannot fill that
+                    // template in by itself, so it is made of its own parts here
+                    : part instanceof Expr.Tmpl inner && !Expr.placeable(inner) ? textJs(inner.parts())
                     : new JsNode.Call("str", List.of(new JsNode.Bind((Expr) part)));
             node = node == null ? p : new JsNode.Op("+", node, p);
         }
-        return new Sym(new Expr.Js(node), String.class, false);
+        return node == null ? new JsNode.Const("") : node;
     }
 
     /** Whether a value written into text is itself text, which may hold $${. */

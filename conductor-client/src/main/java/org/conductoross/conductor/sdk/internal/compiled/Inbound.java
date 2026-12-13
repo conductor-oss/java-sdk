@@ -16,7 +16,6 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -88,17 +87,15 @@ final class Inbound {
     private Object schema(Type type) {
         Class<?> raw = Evaluator.rawOf(type);
         if (!(type instanceof Class<?>) && !(type instanceof ParameterizedType) || raw == Object.class) {
-            return "any"; // a type variable or a wildcard: whatever arrives
-        }
-        if (raw == String.class || raw.isPrimitive() && raw != void.class || raw == Integer.class || raw == Long.class
-                || raw == Double.class || raw == Boolean.class || raw == Character.class || raw == Short.class || raw == Byte.class
-                || raw == Float.class) {
-            return raw.getSimpleName();
+            // a type variable or a wildcard: whatever arrives
+            ev.admit(ev.language.type(Object.class), site, "reads a value of any type from outside the workflow");
+            return "any";
         }
         if (raw.isEnum()) {
             if (!Evaluator.plainEnum(raw)) {
                 throw notPlain(raw, "an enum with its own toString or a Jackson annotation");
             }
+            ev.admit(ev.language.form("type.enum"), site, "reads an enum from outside the workflow");
             List<Object> names = new ArrayList<>();
             for (Object constant : raw.getEnumConstants()) {
                 names.add(String.valueOf(Json.plain(constant)));
@@ -109,6 +106,7 @@ final class Inbound {
             if (!ev.plainRecord(raw)) {
                 throw notPlain(raw, "a record with its own constructor, accessors or getters, or a Jackson annotation");
             }
+            ev.admit(ev.language.form("type.record"), site, "reads a record from outside the workflow");
             String key = raw.getName();
             if (!records.containsKey(key)) {
                 Map<String, Object> fields = new LinkedHashMap<>();
@@ -119,7 +117,13 @@ final class Inbound {
             }
             return Map.of("r", key);
         }
-        if (raw == List.class || raw == Collection.class || raw == Iterable.class) {
+        // every other type is one the specification names, or it is not a value type
+        Language.Entry rule = ev.language.type(raw);
+        if (rule == null) {
+            throw notPlain(raw, null);
+        }
+        ev.used.add(rule.key());
+        if (raw == List.class) {
             return Map.of("l", argument(type, 0));
         }
         if (raw == Map.class) {
@@ -130,7 +134,7 @@ final class Inbound {
             }
             return Map.of("m", argument(type, 1));
         }
-        throw notPlain(raw, null);
+        return raw.getSimpleName(); // text, a number, a boolean, a char: checked by its name
     }
 
     private Object argument(Type type, int index) {

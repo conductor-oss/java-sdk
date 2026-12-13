@@ -451,6 +451,16 @@ class CompilerTest {
             return tasks.shout("d=" + d);
         }
 
+        @Workflow(name = "ct_out_list_text")
+        public String writesAListIntoText(Batch in) {
+            return tasks.shout("names " + in.names());
+        }
+
+        @Workflow(name = "ct_out_map_text")
+        public String writesAMapIntoText(@InputParam("labels") Map<String, String> labels) {
+            return tasks.shout("labels " + labels);
+        }
+
         @Workflow(name = "ct_out_double_on")
         public String passesOnAComputedDouble(@InputParam("d") double d) {
             return tasks.take(d * 2);
@@ -874,11 +884,14 @@ class CompilerTest {
         assertRefused(Outside.class, "testsAClass", "instanceof");
         assertRefused(Outside.class, "computesWithALong", "computes with a long");
         assertRefused(Outside.class, "writesADoubleIntoText", "writes a double into text");
+        // JavaScript writes a list as a,b where Java writes [a, b]
+        assertRefused(Outside.class, "writesAListIntoText", "writes a List into text");
+        assertRefused(Outside.class, "writesAMapIntoText", "writes a Map into text");
         assertRefused(Outside.class, "passesOnAComputedDouble", "a double the workflow computed");
         assertRefused(Outside.class, "passesOnAComputedDoubleThroughAVariable", "a double the workflow computed");
-        // a method the language has, in a form it does not: the refusal says which form it has
+        // a method the language has, in a form it does not: the refusal gives the conditions the specification admits it under
         assertRefused(Outside.class, "readsAListAtAnIndexKnownLater", "calls List.get in a form a compiled workflow does not have",
-                "an index written in the code");
+                "it is admitted when the index is a constant, 0 or more");
         assertRefused(Outside.class, "comparesTextByIdentity", "compares two objects with ==", "use equals");
         assertRefused(Outside.class, "throwsItsOwnException", "makes a new Unhappy, an exception class of your own");
         assertRefused(Outside.class, "readsARecordAnInterfaceAnnotates", "Tagged", "Jackson annotation");
@@ -946,9 +959,9 @@ class CompilerTest {
     }
 
     @Test
-    void aHumanWaitAConditionCanEndIsRefused() {
+    void aStepTheSpecificationDoesNotListIsRefused() {
         CompileRefusal r = assertThrows(CompileRefusal.class, () -> compile(HumanUnless.class));
-        assertTrue(r.getMessage().contains("awaitUnless is not compiled yet"), r.getMessage());
+        assertTrue(r.getMessage().contains("calls Conductor.human, which is not in the compiled workflow language"), r.getMessage());
     }
 
     @Test
