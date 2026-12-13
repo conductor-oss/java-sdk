@@ -167,8 +167,10 @@ public final class WorkflowHandle<R> {
             Map<String, String> nativeRefs = new HashMap<>();
             java.util.Set<String> used = new java.util.HashSet<>();
             for (com.netflix.conductor.common.metadata.tasks.Task t : full.getTasks()) {
-                String ref = t.getReferenceTaskName();
-                if (bases.get(ref) instanceof String base && !nativeRefs.containsKey(ref)) {
+                // a task in a loop is <ref>__<pass>, one of a dynamic fork <ref>_item_<n>: the code names neither
+                String ref = t.getReferenceTaskName().replaceFirst("__\\d+$", "");
+                String named = !bases.containsKey(ref) && ref.matches(".*_item_\\d+") ? ref.replaceFirst("\\d+$", "") : ref;
+                if (bases.get(named) instanceof String base && !nativeRefs.containsKey(ref)) {
                     String nativeRef = base;
                     for (int n = 2; used.contains(nativeRef); n++) {
                         nativeRef = base + "_" + n;

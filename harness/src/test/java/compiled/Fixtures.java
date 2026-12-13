@@ -15,6 +15,7 @@ package compiled;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Future;
 
 import org.conductoross.conductor.sdk.Functions;
 import org.conductoross.conductor.sdk.Workflow;
@@ -24,6 +25,10 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import tools.jackson.databind.ObjectMapper;
 
+import static org.conductoross.conductor.sdk.Conductor.async;
+import static org.conductoross.conductor.sdk.Conductor.fanOut;
+import static org.conductoross.conductor.sdk.Conductor.forEach;
+import static org.conductoross.conductor.sdk.Conductor.join;
 import static org.conductoross.conductor.sdk.Conductor.sleep;
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
 import static org.conductoross.conductor.sdk.Conductor.task;
@@ -114,7 +119,35 @@ public final class Fixtures {
         public String fail(@InputParam("why") String why) {
             throw new IllegalStateException(why);
         }
+
+        @WorkerTask("cf_price")
+        public Priced price(@InputParam("line") Line line) {
+            return new Priced(line.sku(), line.quantity() * line.price(), line.quantity() > 10);
+        }
+
+        /** The priced lines as text, read as the records they are (the order of a JSON object's keys is not part of it). */
+        @WorkerTask("cf_summary")
+        public String summary(@InputParam("priced") List<Priced> priced) {
+            StringBuilder out = new StringBuilder();
+            for (Priced p : priced) {
+                out.append(p.sku()).append('=').append(p.total()).append(p.bulk() ? "* " : " ");
+            }
+            return out.toString().trim();
+        }
+
+        /** Fails on the text "bad", and says what it was given otherwise. */
+        @WorkerTask(value = "cf_strict", retryCount = 0)
+        public String strict(@InputParam("text") String text) {
+            if ("bad".equals(text)) {
+                throw new IllegalStateException("cannot take " + text);
+            }
+            return "took " + text;
+        }
     }
+
+    public record Line(String sku, int quantity, double price) {}
+
+    public record Priced(String sku, double total, boolean bulk) {}
 
     public enum Region { EU, US, APAC }
 
@@ -736,6 +769,182 @@ public final class Fixtures {
             boolean empty = text.isEmpty();
             String before = tasks.echo("before");
             return tasks.echo(before + " " + ratio + " " + empty);
+        }
+    }
+
+    // ------------------------------------------------------------------ a loop, a fork, a dynamic fork
+
+    /** forEach: one task per item, one after another (a DO_WHILE over the list). */
+    public static class EachItem {
+        private final Tasks tasks;
+
+        public EachItem(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_for_each_native")
+        public String nativeRun(@InputParam("words") List<String> words, @InputParam("lines") List<Line> lines) {
+            List<String> taken = forEach("take_each", words, tasks::strict);
+            List<Priced> priced = forEach(lines, tasks::price);
+            return tasks.show(taken) + " " + taken.size() + " " + tasks.summary(priced);
+        }
+
+        @Workflow(name = "cf_for_each", compiled = true)
+        public String compiledRun(@InputParam("words") List<String> words, @InputParam("lines") List<Line> lines) {
+            List<String> taken = forEach("take_each", words, tasks::strict);
+            List<Priced> priced = forEach(lines, tasks::price);
+            return tasks.show(taken) + " " + taken.size() + " " + tasks.summary(priced);
+        }
+    }
+
+    /** async and join: branches that run at once (a FORK_JOIN), one of them deciding, one calling nothing. */
+    public static class Branches {
+        private final Tasks tasks;
+
+        public Branches(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fork_native")
+        public String nativeRun(@InputParam("name") String name, @InputParam("loud") boolean loud) {
+            Future<String> greeting = async(() -> tasks.greet(name));
+            Future<Integer> length = async(() -> {
+                String text = loud ? tasks.shout(name) : tasks.echo(name);
+                return tasks.count(text);
+            });
+            Future<String> fixed = async(() -> "no task");
+            join(greeting, length, fixed);
+            return tasks.echo(greeting.resultNow() + " / " + length.resultNow() + " / " + fixed.resultNow());
+        }
+
+        @Workflow(name = "cf_fork", compiled = true)
+        public String compiledRun(@InputParam("name") String name, @InputParam("loud") boolean loud) {
+            Future<String> greeting = async(() -> tasks.greet(name));
+            Future<Integer> length = async(() -> {
+                String text = loud ? tasks.shout(name) : tasks.echo(name);
+                return tasks.count(text);
+            });
+            Future<String> fixed = async(() -> "no task");
+            join(greeting, length, fixed);
+            return tasks.echo(greeting.resultNow() + " / " + length.resultNow() + " / " + fixed.resultNow());
+        }
+    }
+
+    /** fanOut: one task per item, all at once (a FORK_JOIN_DYNAMIC), by a lambda and by a method reference. */
+    public static class FanOut {
+        private final Tasks tasks;
+
+        public FanOut(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fan_out_native")
+        public String nativeRun(@InputParam("ids") List<String> ids, @InputParam("carrier") String carrier,
+                @InputParam("lines") List<Line> lines) {
+            List<String> booked = fanOut("book_each", ids, id -> tasks.book(carrier, id));
+            List<Priced> priced = fanOut(lines, tasks::price);
+            return tasks.show(booked) + " " + booked.size() + " " + tasks.summary(priced);
+        }
+
+        @Workflow(name = "cf_fan_out", compiled = true)
+        public String compiledRun(@InputParam("ids") List<String> ids, @InputParam("carrier") String carrier,
+                @InputParam("lines") List<Line> lines) {
+            List<String> booked = fanOut("book_each", ids, id -> tasks.book(carrier, id));
+            List<Priced> priced = fanOut(lines, tasks::price);
+            return tasks.show(booked) + " " + booked.size() + " " + tasks.summary(priced);
+        }
+    }
+
+    /** A branch whose task fails, and a branch that reads a value that is null. */
+    public static class BranchFails {
+        private final Tasks tasks;
+
+        public BranchFails(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fork_fails_native")
+        public String nativeRun(@InputParam("word") String word, @InputParam("customer") Customer customer) {
+            Future<String> greeting = async(() -> tasks.greet(word));
+            Future<String> strict = async(() -> tasks.strict(word));
+            Future<String> tier = async(() -> tasks.echo(customer.tier()));
+            join(greeting, strict, tier);
+            return greeting.resultNow() + " / " + strict.resultNow() + " / " + tier.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_fails", compiled = true)
+        public String compiledRun(@InputParam("word") String word, @InputParam("customer") Customer customer) {
+            Future<String> greeting = async(() -> tasks.greet(word));
+            Future<String> strict = async(() -> tasks.strict(word));
+            Future<String> tier = async(() -> tasks.echo(customer.tier()));
+            join(greeting, strict, tier);
+            return greeting.resultNow() + " / " + strict.resultNow() + " / " + tier.resultNow();
+        }
+    }
+
+    /** A dynamic fork one of whose tasks fails. */
+    public static class FanOutFails {
+        private final Tasks tasks;
+
+        public FanOutFails(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fan_out_fails_native")
+        public String nativeRun(@InputParam("words") List<String> words) {
+            return tasks.show(fanOut("take_all", words, tasks::strict));
+        }
+
+        @Workflow(name = "cf_fan_out_fails", compiled = true)
+        public String compiledRun(@InputParam("words") List<String> words) {
+            return tasks.show(fanOut("take_all", words, tasks::strict));
+        }
+    }
+
+    /** Branches that hold a fork of their own, a loop, a dynamic fork and a timer. */
+    public static class Nested {
+        private final Tasks tasks;
+
+        public Nested(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_nested_native")
+        public String nativeRun(@InputParam("name") String name, @InputParam("words") List<String> words) {
+            Future<String> both = async(() -> {
+                Future<String> greeting = async(() -> tasks.greet(name));
+                Future<String> loud = async(() -> tasks.shout(name));
+                join(greeting, loud);
+                return tasks.echo(greeting.resultNow() + " " + loud.resultNow());
+            });
+            Future<List<String>> inTurn = async(() -> forEach(words, tasks::strict));
+            Future<List<String>> atOnce = async(() -> fanOut(words, word -> tasks.book(name, word)));
+            Future<String> later = async(() -> {
+                sleep(Duration.ofSeconds(1));
+                return tasks.echo("later");
+            });
+            join(both, inTurn, atOnce, later);
+            return tasks.show(inTurn.resultNow()) + " " + tasks.show(atOnce.resultNow()) + " " + both.resultNow() + " "
+                    + later.resultNow();
+        }
+
+        @Workflow(name = "cf_nested", compiled = true)
+        public String compiledRun(@InputParam("name") String name, @InputParam("words") List<String> words) {
+            Future<String> both = async(() -> {
+                Future<String> greeting = async(() -> tasks.greet(name));
+                Future<String> loud = async(() -> tasks.shout(name));
+                join(greeting, loud);
+                return tasks.echo(greeting.resultNow() + " " + loud.resultNow());
+            });
+            Future<List<String>> inTurn = async(() -> forEach(words, tasks::strict));
+            Future<List<String>> atOnce = async(() -> fanOut(words, word -> tasks.book(name, word)));
+            Future<String> later = async(() -> {
+                sleep(Duration.ofSeconds(1));
+                return tasks.echo("later");
+            });
+            join(both, inTurn, atOnce, later);
+            return tasks.show(inTurn.resultNow()) + " " + tasks.show(atOnce.resultNow()) + " " + both.resultNow() + " "
+                    + later.resultNow();
         }
     }
 }

@@ -14,7 +14,7 @@ Everything else belongs in a task.
 **The promise.** A compiled workflow ends as the same code ends as a native workflow: the same tasks
 with the same inputs, the same result, the same failure. A method that breaks the rule is refused
 when the host starts, with the line and the reason. It is never run differently from what it says.
-There are [two differences](#two-differences-from-a-native-run), both listed below.
+There are [three differences](#differences-from-a-native-run), all listed below.
 
 **Audience and prerequisites.** Java developers who write native workflows (a `@Workflow` method
 hosted with `Conductor.of(client).workflows(...)`); see the
@@ -23,8 +23,9 @@ hosted with `Conductor.of(client).workflows(...)`); see the
 [Maven Central](https://search.maven.org/search?q=g:org.conductoross).
 
 **OSS and Orkes.** A compiled definition uses only standard system tasks (`SWITCH` and `INLINE` with
-`graaljs`, `SET_VARIABLE`, `JSON_JQ_TRANSFORM`, `TERMINATE`) and your own workers. This repository
-tests it against Conductor OSS.
+`graaljs`, `FORK_JOIN`, `FORK_JOIN_DYNAMIC`, `JOIN`, `DO_WHILE`, `SUB_WORKFLOW`, `DYNAMIC`, `HTTP`,
+`WAIT`, `SET_VARIABLE`, `JSON_JQ_TRANSFORM`, `TERMINATE`) and your own workers. This repository tests it
+against Conductor OSS.
 
 ## Try it
 
@@ -77,11 +78,253 @@ Cleanup: the example registers the definition `loan_decision` (version 1) and th
 of its workers on the server. Remove the workflow definition with
 `curl -X DELETE http://localhost:8080/api/metadata/workflow/loan_decision/1` if you do not want to keep it.
 
+## Examples: one per Conductor task
+
+[Primitives](../native-examples/src/main/java/examples/deterministic/Primitives.java) has one small
+compiled workflow for each Conductor task, with its workers, a `main` and a
+[test](../native-examples/src/test/java/examples/deterministic/PrimitivesTest.java). Every snippet
+in this section is one of its methods.
+
+| The Java you write | The Conductor task it becomes |
+|---|---|
+| [`tasks.chargeCard(..)`](#a-task-call-simple) | `SIMPLE`, run by your worker |
+| [`task("ship_by_" + mode)`](#a-task-named-at-run-time-dynamic) | `DYNAMIC` |
+| [`http("ref").get(url).as(Type.class)`](#a-web-api-call-http) | `HTTP` |
+| [`if` / `else`, `switchOn(value).when(..)`](#a-decision-switch) | `SWITCH` |
+| [`async(..)` and `join(..)`](#branches-at-once-fork_join) | `FORK_JOIN` and `JOIN` |
+| [`fanOut(items, item -> a task)`](#a-task-per-item-at-once-fork_join_dynamic) | `FORK_JOIN_DYNAMIC` and `JOIN` |
+| [`forEach(items, tasks::aTask)`](#a-task-per-item-in-turn-do_while) | `DO_WHILE` |
+| [`child(..)`, `startWorkflow(..)`](#another-workflow-sub_workflow) | `SUB_WORKFLOW`, `START_WORKFLOW` |
+| [`sleep(duration)`](#a-timer-wait) | `WAIT` |
+| [`return` in a branch, `throw`](#ending-early-terminate) | `TERMINATE` |
+| text and arithmetic, such as `"paid: " + payment` | `INLINE` |
+
+Run them all, with a server on `localhost:8080`. The stub is the web API the HTTP example calls:
+
+```shell
+python3 native-examples/stubs/ai_stub.py 8765 &
+CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:primitives
+```
+
+Expected result: one line per workflow.
+
+```text
+SIMPLE             to ana: paid, thank you: PAY-ana-4250
+DYNAMIC            o-1 leaves by truck
+HTTP               ana's order 1042 ships as S-1 with dhl
+SWITCH (if)        road:o-1
+SWITCH (switchOn)  road:o-1
+FORK_JOIN          Paid[payment=PAY-ana-4250, fraudScore=21]
+FORK_JOIN_DYNAMIC  [mug reserved for o-1, tea reserved for o-1, pot reserved for o-1]
+DO_WHILE           [packed mug, packed tea, packed pot]
+SUB_WORKFLOW       o-1 paid as PAY-ana-4250, fraud score 21
+WAIT               to ana: how was your order?
+TERMINATE          PAY-ana-4250
+TERMINATE (throw)  FAILED: IllegalArgumentException: order o-2 has no items
+```
+
+Cleanup: stop the stub with `kill %1`. The example registers eleven definitions named `primitive_...`
+(version 1) and the task definitions of its workers.
+
+The snippets use this input and these workers:
+
+```java
+public record Order(String id, String customer, String country, List<String> skus, int totalCents, boolean express) {}
+
+public static class Tasks {
+    @WorkerTask("charge_card")
+    public String chargeCard(String customer, int cents) { ... }
+    // send_email, fraud_score, book_courier, review_order, reserve_stock, pack_item, ship_by_air, ship_by_road
+}
+```
+
+### A task call (`SIMPLE`)
+
+A call to a task method is a task your worker runs. Its result is a value the next step reads.
+
+```java
+@Workflow(name = "primitive_worker_task", compiled = true)
+public String workerTask(Order order) {
+    String payment = tasks.chargeCard(order.customer(), order.totalCents());
+    return tasks.sendEmail(order.customer(), "paid, thank you: " + payment);
+}
+```
+
+### A task named at run time (`DYNAMIC`)
+
+`task(name)` calls a task by its name. The name can be a value known only when the workflow runs:
+the definition has one task, and the server reads which worker to give it to when it gets there.
+
+```java
+@Workflow(name = "primitive_dynamic_task", compiled = true)
+public String dynamicTask(Order order) {
+    String mode = order.express() ? "air" : "road";
+    return task("ship_by_" + mode).input("orderId", order.id()).as(String.class);
+}
+```
+
+### A web API call (`HTTP`)
+
+The server makes the call and checks the answer against the record you name. No worker is involved.
+
+```java
+@Workflow(name = "primitive_http", compiled = true)
+public String httpTask(String apiUrl, String orderId) {
+    RemoteOrder order = http("get_order").get(apiUrl + "/orders/" + orderId)
+            .retries(2, Duration.ofSeconds(1))
+            .as(RemoteOrder.class);
+    Shipment shipment = http("create_shipment").post(apiUrl + "/shipments")
+            .body(Map.of("orderId", order.id(), "status", order.status()))
+            .as(Shipment.class);
+    return order.customer() + "'s order " + order.id() + " ships as " + shipment.shipmentId() + " with " + shipment.carrier();
+}
+```
+
+### A decision (`SWITCH`)
+
+An `if` is a decision the server makes. Each side holds the tasks written in it, and a variable set
+on each side (`carrier`) is read from the side that ran.
+
+```java
+@Workflow(name = "primitive_if_else", compiled = true)
+public String ifElse(Order order) {
+    String carrier;
+    if (order.express()) {
+        carrier = "air";
+    } else if (order.country().equals("PT")) {
+        carrier = "road";
+    } else {
+        carrier = "sea";
+    }
+    if (order.totalCents() > 50_000) {
+        String review = tasks.reviewOrder(order.id());
+        return "held for " + review;
+    }
+    return tasks.bookCourier(carrier, order.id());
+}
+```
+
+`switchOn` is one `SWITCH` with a case per value, under the name you give it:
+
+```java
+@Workflow(name = "primitive_switch", compiled = true)
+public String switchCases(Order order) {
+    return switchOn("by_country", order.country())
+            .when("PT", () -> tasks.bookCourier("road", order.id()))
+            .when("US", () -> tasks.bookCourier("air", order.id()))
+            .otherwise(() -> tasks.bookCourier("sea", order.id()))
+            .get();
+}
+```
+
+### Branches at once (`FORK_JOIN`)
+
+Each `async` is a branch, the branches run at the same time, and `join` waits for all of them.
+
+```java
+@Workflow(name = "primitive_fork_join", compiled = true)
+public Paid forkJoin(Order order) {
+    Future<String> payment = async(() -> tasks.chargeCard(order.customer(), order.totalCents()));
+    Future<Integer> fraud = async(() -> tasks.fraudScore(order.customer()));
+    join(payment, fraud);
+    return new Paid(payment.resultNow(), fraud.resultNow());
+}
+```
+
+Start the branches one after another, then `join` them all, with nothing in between. Read a branch
+with `resultNow()` after the `join`. A branch can hold several steps, a decision, or a fork of its
+own.
+
+### A task per item, at once (`FORK_JOIN_DYNAMIC`)
+
+`fanOut` runs one task per item of a list, all at the same time, however long the list is when the
+workflow runs. The results come back in the order of the items. An empty list gives an empty list.
+
+```java
+@Workflow(name = "primitive_dynamic_fork", compiled = true)
+public List<String> dynamicFork(Order order) {
+    return fanOut("reserve_each", order.skus(), sku -> tasks.reserveStock(order.id(), sku));
+}
+```
+
+The body is one call to a task of your workers. It passes the item as it is, with any other values
+it needs (`order.id()` here), and returns the task's result. Anything more belongs in the task.
+
+### A task per item, in turn (`DO_WHILE`)
+
+`forEach` runs one task per item, one after another, in the order of the list.
+
+```java
+@Workflow(name = "primitive_loop", compiled = true)
+public List<String> loop(Order order) {
+    return forEach("pack_each", order.skus(), tasks::packItem);
+}
+```
+
+`forEach` takes a method reference to a task whose only parameter is the item. A Java `for` or
+`while` loop that calls a task is not compiled: write it as `forEach` (in turn) or `fanOut` (at
+once).
+
+### Another workflow (`SUB_WORKFLOW`)
+
+`child` runs another workflow and waits for its result. `startWorkflow` starts one and does not
+wait. The other workflow can be compiled or native.
+
+```java
+@Workflow(name = "primitive_sub_workflow", compiled = true)
+public String subWorkflow(Order order) {
+    Paid paid = child(Primitives::forkJoin, order);
+    startWorkflow(Primitives::waitStep, order);
+    return order.id() + " paid as " + paid.payment() + ", fraud score " + paid.fraudScore();
+}
+```
+
+### A timer (`WAIT`)
+
+The server holds the execution for the duration. Nothing runs on your hosts meanwhile.
+
+```java
+@Workflow(name = "primitive_wait", compiled = true)
+public String waitStep(Order order) {
+    tasks.sendEmail(order.customer(), "your order is on its way");
+    sleep(Duration.ofSeconds(2)); // days, in a real workflow
+    return tasks.sendEmail(order.customer(), "how was your order?");
+}
+```
+
+### Ending early (`TERMINATE`)
+
+A `return` inside a branch completes the workflow there. A `throw` fails it, with the exception and
+its message as the reason.
+
+```java
+@Workflow(name = "primitive_terminate", compiled = true)
+public String terminate(Order order) {
+    if (order.skus().isEmpty()) {
+        throw new IllegalArgumentException("order " + order.id() + " has no items");
+    }
+    if (order.totalCents() == 0) {
+        return "nothing to charge";
+    }
+    return tasks.chargeCard(order.customer(), order.totalCents());
+}
+```
+
+### Larger examples
+
+| Example | What it shows |
+|---|---|
+| [Loan decision](../native-examples/src/main/java/examples/deterministic/LoanDecision.java) | decisions on a task's result, arithmetic, a division by zero that fails as Java does |
+| [Ticket triage](../native-examples/src/main/java/examples/deterministic/TicketTriage.java) | a model routes a ticket, and a Java `switch` on its answer picks the team |
+| [Invoice matching](../native-examples/src/main/java/examples/deterministic/InvoiceMatching.java) | code the server cannot run (a regex, `Integer.parseInt`) moved into a task |
+| [Customer onboarding](../native-examples/src/main/java/examples/deterministic/CustomerOnboarding.java) | a compiled parent with a compiled child, a native child, and a workflow it starts and leaves |
+
 ## What you can write
 
 - **Steps**: a task method (`tasks.charge(order)`), `task("name")`, `llm`, `http`, `mcp`, `child`,
-  `startWorkflow`, `sleep`, `event`, `index`, `search`, `switchOn`. A lambda or a method reference is
-  allowed only as a case of `switchOn`.
+  `startWorkflow`, `sleep`, `event`, `index`, `search`, `switchOn`, `async` with `join`, `fanOut`,
+  `forEach`. A lambda or a method reference is allowed only as a case of `switchOn`, a branch of
+  `async`, the body of `fanOut` and the task of `forEach`.
 - **Decisions**: `if`/`else`, `switch` on an `int`, a `String` or an enum, `?:`, `&&`, `||`, `!`.
 - **Comparisons**: `==`, `!=`, `<`, `<=`, `>`, `>=` on `int`, `double` and `boolean`; `==` on enum
   constants and with `null`; `equals` on strings and enums; `Objects.equals`.
@@ -114,10 +357,13 @@ workflow ship_order cannot be compiled:
 
 | Refused | Do this instead |
 |---|---|
-| Changing a value: `new ArrayList<>()`, `list.add`, `map.put`, setting a field, arrays, varargs, `StringBuilder` | Build it in one expression (`List.of`, `Map.of`, a record), or in a task |
+| Changing a value: `new ArrayList<>()`, `list.add`, `map.put`, setting a field, arrays, varargs other than `join(a, b)`, `StringBuilder` | Build it in one expression (`List.of`, `Map.of`, a record), or in a task |
 | Calling other code: your own helper methods, `String.format`, `trim`, `toUpperCase`, regex, parsing, streams, `Math`, `Optional`, logging | Move it into a task |
-| A loop over run-time data, a loop that calls a task, `try`/`catch`/`finally` | Not supported yet. Keep the workflow native |
-| Signals, updates, queries, `@Variable`, `async`, `fanOut`, `forEach`, `repeatUntil`, `once`, `now()`, `random()`, human and external waits with an `Optional` result | Not supported yet. Keep the workflow native |
+| A `for` or `while` loop that calls a task | Use `forEach` (one after another) or `fanOut` (at once) |
+| A step between `async` and `join`, a branch that `join` does not wait for, a branch read before `join` or passed on as a value | Start the branches, `join` them all, then read each with `resultNow()` |
+| A `fanOut` body that does more than call one task of your workers with the item, or that reads a part of the item | Pass the item whole and do the rest in the task |
+| A loop over run-time data that computes without a task, `try`/`catch`/`finally` | Not supported yet. Keep the workflow native |
+| Signals, updates, queries, `@Variable`, `repeatUntil`, `doWhile`, `once`, `now()`, `random()`, human and external waits with an `Optional` result | Not supported yet. Keep the workflow native |
 | Reading the environment: a static field that is not a constant javac inlines, a field of the workflow object other than its task classes, the clock, random numbers, system properties | Pass the value in as input, or get it from a task |
 | `long` or `float` arithmetic, casts between number types, a computed `double` that is passed on or put into text, a `double` in text, `==` on strings or boxed numbers, `instanceof` | Use `int`, use `equals`, or do it in a task |
 | A record with logic or Jackson annotations, an enum with its own `toString`, a class that is not a record, your own exception classes | Use a plain record or enum; throw a JDK exception |
@@ -126,7 +372,7 @@ workflow ship_order cannot be compiled:
 the usual fix: its regular expression and `Integer.parseInt` live in a task (`read_invoice`), and the
 workflow is what is left.
 
-## Two differences from a native run
+## Differences from a native run
 
 **1. A value from outside must be what its Java type says.** The workflow's input and each task's
 result are checked on the server where they arrive. A native run decodes them with Jackson, which
@@ -172,6 +418,18 @@ IndexOutOfBoundsException: index 2, size 1 (Orders.ship:47)
 A native run has the JVM's own text there (`Cannot invoke "String.isEmpty()" because ...`). An
 exception you throw yourself keeps its message exactly: `IllegalStateException: no name for a3`.
 
+**3. A task that fails inside a loop or a fork ends the workflow at once.** In a `forEach`, an
+`async` branch or a `fanOut`, a task that fails after its retries fails the workflow there: the items
+after it do not run, and the other branches are cancelled. A native run goes through the rest of the
+list, or waits for every branch, and then fails. Both runs fail with the same reason:
+
+```text
+task pack_each_task FAILED: no stock for tea
+```
+
+When more than one branch fails, a native run reports the first one given to `join`, and a compiled
+run reports the one that failed first.
+
 ## Common failure modes
 
 | What you see | Cause | Fix |
@@ -187,8 +445,10 @@ Turn compiling off without changing the code with `conductor.workflow.<name>.com
 
 ## Limits of the Beta
 
-- Loops over run-time data, `try`/`catch`, `async`/`fanOut`, signal, update and query handlers,
-  `@Variable` and helper methods are not compiled yet.
+- `for` and `while` loops over run-time data, `try`/`catch`, `repeatUntil`, `doWhile`, signal, update
+  and query handlers, `@Variable` and helper methods are not compiled yet.
+- The body of `fanOut` is a task of your workers. An `http` call, a `child` or several steps per item
+  are not compiled yet: put them in a task, or keep the workflow native.
 - The workflow object is constructed when the host starts, to compile its method: keep its
   constructor free of side effects.
 - A JSON object's key order is not kept for a record with a component that may be null (the value is
@@ -203,6 +463,6 @@ secrets in workflow input or task results; provider credentials belong on the Co
 
 ## Next steps
 
-- [Native workflow examples](../native-examples/README.md): the four compiled examples and their tests.
+- [Native workflow examples](../native-examples/README.md): the compiled examples and their tests.
 - [How a method is compiled](../design/native-workflows/compiled.md): the definition each construct becomes.
 - [Workflow testing](workflow-testing.md) and [reliability](reliability.md).

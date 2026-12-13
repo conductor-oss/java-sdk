@@ -46,6 +46,9 @@ passes values along; everything else belongs in a task.
 | a value passed on | `${ref.output...}`, `${workflow.input...}`; `a + x + b` as `"a ${x} b"` where the server writes `x` as Java does; otherwise JavaScript |
 | `new Record(...)`, `List.of`, `Map.of` | an object or list of values. A record with a component that may be null goes through a `JSON_JQ_TRANSFORM` that drops null keys, as the SDK's encoder does |
 | `if`, `switch`, `?:`, `&&`, `\|\|`, `switchOn` | a SWITCH (graaljs), one case per arm; arms that call nothing fold into the value |
+| `async(..)`, then `join(..)` | a FORK_JOIN with a lane per branch, and a JOIN on the last step of each lane; see "Loops and forks" |
+| `fanOut(items, item -> a task)` | a `JSON_JQ_TRANSFORM` that makes a task and its input per item, a FORK_JOIN_DYNAMIC, a JOIN, and a `JSON_JQ_TRANSFORM` that puts the results in item order |
+| `forEach(items, tasks::aTask)` | a DO_WHILE over the list with the task as its body, and a `JSON_JQ_TRANSFORM` that puts the results in item order |
 | a value that differs where arms meet | a workflow variable holding *where* it is: `${${workflow.variables.phi_1}}` |
 | `int` arithmetic, comparisons, `equals`, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `equals` false across classes) |
 | `return` | the output (`outputParameters`), or `TERMINATE(COMPLETED)` from inside an arm |
@@ -55,6 +58,37 @@ passes values along; everything else belongs in a task.
 
 JavaScript never contains a value: every literal and path is a binding (`$.b0`), so no user text is
 ever code. A small prelude (`J`) gives Java's behaviour where JavaScript's differs.
+
+## Loops and forks
+
+The three have the shapes a native run hands the server for the same code, so an execution reads
+the same in the UI. What differs is that the list may be known only when the workflow runs, and
+that no code is there to read the results: the definition does both.
+
+- **`forEach`** is a DO_WHILE whose input `_items` is the list and whose body is the one task, given
+  `${<loop>.output.loopItem}`. The server keeps each pass's output under its number, and a
+  `JSON_JQ_TRANSFORM` after the loop reads them in order into a list. An empty list makes no pass.
+- **`async` and `join`**: each `async` body is read into a lane of its own. `join` writes the
+  FORK_JOIN with the lanes started since the last one, and a JOIN on the last step of each. A lane
+  that calls nothing gets a `SET_VARIABLE`, as the server does not run an empty lane. A branch's
+  value is what its body ended with, read after the JOIN. Code between `async` and `join` would run
+  beside the branches in a native run, and a fork has no lane for it: it is refused.
+- **`fanOut`** is a FORK_JOIN_DYNAMIC. The body is read once, with a placeholder for the item: it
+  must be one call to a task of the code's workers, given the item whole. A `JSON_JQ_TRANSFORM`
+  before the fork makes, for each item, a task named `<ref>_item_<n>` and its input; one after the
+  JOIN reads the outputs by those names, in item order. The body may not owe a check (a value that
+  may be null, a division): it does not run for an empty list, so no place before the fork is right
+  for the check.
+
+In all three the items are handed on by jq as they are (`3.0` stays `3.0`), and the gathered list is
+checked against `List<R>` of the task's result type, as a single call's result is.
+
+A task of a compiled workflow is not optional, so one that fails in a loop or a lane fails the
+workflow there. A native run makes the same server tasks optional, lets the loop or the fork end,
+and then raises the failure in the code. The reason is the same; the tasks that ran after the
+failure are not. This is the third difference the user page lists. `WorkflowHandle` words the
+reason as the code names the task: a pass `<ref>__<n>` as `<ref>`, and an item's task
+`<ref>_item_<n>` as the native run numbers its calls.
 
 ## Failing where Java throws
 
@@ -121,17 +155,20 @@ value in another form that the type still admits (`4` for a `double`) is used as
 
 ## Not done yet
 
-- Not compiled (refused, with the line): loops over run-time data and loops that call tasks;
-  `forEach`, `repeatUntil`, `doWhile`; `async`, `join`, `fanOut`; `try`/`catch`/`finally`; signals,
-  updates, queries, `@Variable`, `awaitCondition`; `once`, `now`, `random`; human and external waits
-  whose result is an `Optional`; helper methods; lambdas other than the cases of `switchOn`.
+- Not compiled (refused, with the line): `for` and `while` loops over run-time data and loops that
+  call tasks; `repeatUntil`, `doWhile`; a `fanOut` whose body is not one worker task (an `http`
+  call, a `child`, several steps); `try`/`catch`/`finally`; signals, updates, queries, `@Variable`,
+  `awaitCondition`; `once`, `now`, `random`; human and external waits whose result is an `Optional`;
+  helper methods; lambdas other than the cases of `switchOn`, the branches of `async` and the body
+  of `fanOut`.
 - The compiler constructs the workflow object and JDK or SDK exceptions at start, and reads
   javac's `$SwitchMap$` tables reflectively. A constructor with side effects runs them at start.
-- Of the 43 example workflows, 12 compile today (`CompileReportTest` prints the list and every
+- Of the 54 example workflows, 25 compile today (`CompileReportTest` prints the list and every
   refusal).
 
-Next, in order of what the examples need: loops (DO_WHILE, with loop state held as paths like the
-variables above), try/catch (an optional task and a SWITCH on its status), `async`/`fanOut` (FORK).
+Next, in order of what the examples need: Java loops and `repeatUntil` (DO_WHILE, with loop state
+held as paths like the variables above), try/catch (an optional task and a SWITCH on its status),
+and a `fanOut` body of several steps (a sub-workflow per item).
 
 ## Verification
 
@@ -141,8 +178,10 @@ variables above), try/catch (an optional task and a SWITCH on its status), `asyn
 - `CompiledFidelityTest` (harness, a real server): each fixture runs native and compiled with the
   same inputs and must end alike: decisions of every shape, early returns, nulls, int overflow and
   division by zero, an index out of bounds, chars, doubles passed on (`3.0`, `-0.0`, `1e21`), a
-  computed task name, `${...}` and unicode in text, a failing task; and, for values from outside,
-  each kind of value a type does not admit, with the reason the run must fail with.
+  computed task name, `${...}` and unicode in text, a failing task; a loop, a fork and a dynamic fork
+  over lists of several items, one item and none, a null list, a failing item and a failing branch,
+  and branches that hold a fork, a loop, a dynamic fork and a timer of their own; and, for values
+  from outside, each kind of value a type does not admit, with the reason the run must fail with.
 - `CompileReportTest` (native-examples): every example compiles or says why not, and none crashes
   the compiler.
 - `compiled.fuzz.CompiledFuzzTest` (harness, `./gradlew :harness:compiledFuzz -PfuzzSeed=N`): random
@@ -155,5 +194,6 @@ variables above), try/catch (an optional task and a SWITCH on its status), `asyn
   lambdas, static state); each matches native, or is refused at start.
 
 `compiled.Outcomes` (harness) is the comparison all three server suites share: the same outcome, but
-for the two specified differences (the compiler's reason where the JVM throws; a value its type does
-not admit).
+for the two specified differences in how a run ends (the compiler's reason where the JVM throws; a
+value its type does not admit). The third, a failure in a loop or a fork ending the run at once,
+does not change the outcome: `CompiledFidelityTest.aFailedItemEndsACompiledLoopThere` holds it.

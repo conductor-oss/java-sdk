@@ -189,6 +189,9 @@ final class Pure {
             m.setAccessible(true);
             return ev.fromJava(m.invoke(target, real), ret);
         } catch (InvocationTargetException e) {
+            if (Refused.within(e) != null) {
+                throw Refused.within(e); // a refusal of its own, raised by a value the call read
+            }
             throw new Refused(site, "calls " + mi.name + " on constants, which always throws " + e.getCause().getClass().getSimpleName(),
                     "fix its arguments");
         } catch (ReflectiveOperationException | RuntimeException e) {

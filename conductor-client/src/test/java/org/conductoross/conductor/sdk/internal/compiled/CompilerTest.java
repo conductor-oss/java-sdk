@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,6 +32,10 @@ import org.junit.jupiter.api.Test;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
+import static org.conductoross.conductor.sdk.Conductor.async;
+import static org.conductoross.conductor.sdk.Conductor.fanOut;
+import static org.conductoross.conductor.sdk.Conductor.forEach;
+import static org.conductoross.conductor.sdk.Conductor.join;
 import static org.conductoross.conductor.sdk.Conductor.sleep;
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -645,8 +650,9 @@ class CompilerTest {
             for (String n : names) {
                 tasks.greet(n);
             }
-            var lane = Conductor.async(() -> tasks.shout("x"));
-            return helper() + System.currentTimeMillis();
+            String polled = Conductor.repeatUntil(() -> tasks.shout("x"), String::isEmpty,
+                    org.conductoross.conductor.sdk.Backoff.every(Duration.ofSeconds(1)));
+            return polled + helper() + System.currentTimeMillis();
         }
 
         private String helper() {
@@ -706,7 +712,8 @@ class CompilerTest {
     /** No task of a compiled definition runs the workflow's Java: the server's own tasks, and the workers' by their names. */
     private static void assertNoHostTask(Compiler.Compiled c) {
         Set<String> workerTasks = Set.of("ct_greet", "ct_shout", "ct_take", "ct_billing", "ct_shipping", "ct_mark", "ct_code", "ct_book");
-        Set<String> serverTasks = Set.of("SWITCH", "SET_VARIABLE", "TERMINATE", "INLINE", "JSON_JQ_TRANSFORM", "WAIT");
+        Set<String> serverTasks = Set.of("SWITCH", "SET_VARIABLE", "TERMINATE", "INLINE", "JSON_JQ_TRANSFORM", "WAIT", "DO_WHILE",
+                "FORK_JOIN", "JOIN", "FORK_JOIN_DYNAMIC");
         for (Map<String, Object> e : everyTask(c)) {
             String type = String.valueOf(e.get("type"));
             assertTrue(serverTasks.contains(type) || "SIMPLE".equals(type) && workerTasks.contains(String.valueOf(e.get("name"))),
@@ -931,7 +938,7 @@ class CompilerTest {
         String all = r.getMessage();
         assertTrue(all.contains("signal, update and query handlers"), all);
         assertTrue(all.contains("a loop that calls a task"), all);
-        assertTrue(all.contains("async is not compiled yet"), all);
+        assertTrue(all.contains("repeatUntil is not compiled yet"), all);
         assertTrue(all.contains("a helper method that calls a task"), all);
         assertTrue(all.contains("System.currentTimeMillis"), all);
         assertTrue(r.refusals().stream().allMatch(x -> x.site() != null && x.site().startsWith("CompilerTest$NotYet.")),
@@ -1014,5 +1021,309 @@ class CompilerTest {
                 assertNoHostTask(Compiler.compile(spec));
             }
         }
+    }
+
+    // ------------------------------------------------------------------ a loop, a fork, a dynamic fork
+
+    public record Batch(List<String> names, String carrier, boolean loud) {}
+
+    public static class Loops {
+        private final Tasks tasks;
+
+        public Loops(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_for_each")
+        public String each(Batch in) {
+            List<String> greetings = forEach("greet_each", in.names(), tasks::greet);
+            return tasks.take(greetings);
+        }
+
+        @Workflow(name = "ct_for_each_lambda")
+        public String lambda(Batch in) {
+            List<String> greetings = forEach(in.names(), name -> tasks.greet(name));
+            return tasks.take(greetings);
+        }
+    }
+
+    public static class Forks {
+        private final Tasks tasks;
+
+        public Forks(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_fork")
+        public String fork(Batch in) {
+            Future<String> greeting = async(() -> tasks.greet(in.carrier()));
+            Future<String> other = async(() -> in.loud() ? tasks.shout(in.carrier()) : tasks.billing());
+            Future<String> fixed = async(() -> "fixed");
+            join(greeting, other, fixed);
+            return tasks.take(greeting.resultNow() + other.resultNow() + fixed.resultNow());
+        }
+
+        @Workflow(name = "ct_fork_in_a_branch")
+        public String inABranch(Batch in) {
+            String label;
+            if (in.loud()) {
+                Future<String> a = async(tasks::billing);
+                Future<String> b = async(() -> {
+                    Future<String> inner = async(tasks::shipping);
+                    Future<String> inner2 = async(() -> tasks.greet(in.carrier()));
+                    join(inner, inner2);
+                    return tasks.shout(inner.resultNow() + inner2.resultNow());
+                });
+                join(a, b);
+                label = a.resultNow() + b.resultNow();
+            } else {
+                label = tasks.billing();
+            }
+            return tasks.take(label);
+        }
+
+        @Workflow(name = "ct_fork_never_joined")
+        public String neverJoined(Batch in) {
+            Future<String> greeting = async(() -> tasks.greet(in.carrier()));
+            return tasks.billing();
+        }
+
+        @Workflow(name = "ct_fork_step_between")
+        public String stepBetween(Batch in) {
+            Future<String> a = async(tasks::billing);
+            String between = tasks.shipping();
+            Future<String> b = async(tasks::shipping);
+            join(a, b);
+            return a.resultNow() + between + b.resultNow();
+        }
+
+        @Workflow(name = "ct_fork_step_before_join")
+        public String stepBeforeJoin(Batch in) {
+            Future<String> a = async(tasks::billing);
+            String between = tasks.shipping();
+            join(a);
+            return a.resultNow() + between;
+        }
+
+        @Workflow(name = "ct_fork_join_one")
+        public String joinsOne(Batch in) {
+            Future<String> a = async(tasks::billing);
+            Future<String> b = async(tasks::shipping);
+            join(a);
+            return a.resultNow();
+        }
+
+        @Workflow(name = "ct_fork_read_early")
+        public String readsEarly(Batch in) {
+            Future<String> a = async(tasks::billing);
+            String early = a.resultNow();
+            join(a);
+            return early;
+        }
+
+        @Workflow(name = "ct_fork_passed_on")
+        public String passedOn(Batch in) {
+            Future<String> a = async(tasks::billing);
+            join(a);
+            return tasks.take(a);
+        }
+
+        @Workflow(name = "ct_fork_in_text")
+        public String inText(Batch in) {
+            Future<String> a = async(tasks::billing);
+            join(a);
+            return tasks.take("branch " + a);
+        }
+
+        @Workflow(name = "ct_fork_in_a_list")
+        public String inAList(Batch in) {
+            Future<String> a = async(tasks::billing);
+            join(a);
+            return tasks.take(List.of(a));
+        }
+
+        @Workflow(name = "ct_fork_join_after_if")
+        public String joinAfterIf(Batch in) {
+            Future<String> a;
+            if (in.loud()) {
+                a = async(tasks::billing);
+            } else {
+                a = async(tasks::shipping);
+            }
+            join(a);
+            return a.resultNow();
+        }
+    }
+
+    public static class FanOuts {
+        private final Tasks tasks;
+
+        public FanOuts(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_fan_out")
+        public String fan(Batch in) {
+            List<String> booked = fanOut("book_each", in.names(), name -> tasks.book(in.carrier(), name));
+            List<String> greeted = fanOut(in.names(), tasks::greet);
+            return tasks.take(booked) + tasks.take(greeted);
+        }
+
+        @Workflow(name = "ct_fan_out_two_calls")
+        public String twoCalls(Batch in) {
+            return tasks.take(fanOut(in.names(), name -> tasks.shout(tasks.greet(name))));
+        }
+
+        @Workflow(name = "ct_fan_out_builds")
+        public String buildsFromTheItem(Batch in) {
+            return tasks.take(fanOut(in.names(), name -> tasks.greet("Dr. " + name)));
+        }
+
+        @Workflow(name = "ct_fan_out_changes_result")
+        public String changesTheResult(Batch in) {
+            return tasks.take(fanOut(in.names(), name -> tasks.greet(name) + "!"));
+        }
+
+        @Workflow(name = "ct_fan_out_no_call")
+        public String noCall(Batch in) {
+            return tasks.take(fanOut(in.names(), name -> name));
+        }
+
+        @Workflow(name = "ct_fan_out_part")
+        public String partOfTheItem(@InputParam("orders") List<Order> orders) {
+            return tasks.take(fanOut(orders, order -> tasks.greet(order.id())));
+        }
+
+        @Workflow(name = "ct_fan_out_http")
+        public String notATask(Batch in) {
+            return tasks.take(fanOut(in.names(), name -> Conductor.http("fetch").get("http://api").as(String.class)));
+        }
+
+        @Workflow(name = "ct_fan_out_may_fail")
+        public String mayFail(@InputParam("in") Batch in, @InputParam("order") Order order) {
+            return tasks.take(fanOut(in.names(), name -> tasks.book(order.id(), name)));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void forEachIsALoopOverTheListAndItsResultsInOrder() {
+        Compiler.Compiled c = compile(Loops.class, "each");
+        List<Map<String, Object>> tasks = tasks(c);
+        Map<String, Object> loop = task(tasks, "greet_each");
+        assertEquals("DO_WHILE", loop.get("type"));
+        assertEquals(Map.of("_items", "${workflow.input.names}"), loop.get("inputParameters"));
+        List<Map<String, Object>> body = (List<Map<String, Object>>) loop.get("loopOver");
+        assertEquals(1, body.size());
+        assertEquals("ct_greet", body.get(0).get("name"));
+        assertEquals("greet_each_task", body.get(0).get("taskReferenceName"));
+        assertEquals(Map.of("name", "${greet_each.output.loopItem}"), body.get(0).get("inputParameters"));
+        assertFalse(body.get(0).containsKey("optional"), "a failed item fails the workflow");
+        // the results, gathered in item order, then checked as a list of the task's result type
+        Map<String, Object> results = task(tasks, "greet_each_results");
+        assertEquals("JSON_JQ_TRANSFORM", results.get("type"));
+        int at = tasks.indexOf(loop);
+        assertEquals(results, tasks.get(at + 1));
+        assertEquals("check_greet_each_results", tasks.get(at + 2).get("taskReferenceName"));
+        assertEquals("${greet_each_results.output.result}", ((Map<String, Object>) task(tasks, "ct_take").get("inputParameters")).get("v"));
+        // a list that is null fails the workflow before the loop, as Java fails on it
+        assertTrue(String.valueOf(tasks.get(at - 1)).contains("J.nn($.b0, 'workflow.input.names')"), String.valueOf(tasks.get(at - 1)));
+        assertNoHostTask(c);
+    }
+
+    @Test
+    void forEachNamesItsTaskWithAMethodReference() {
+        assertRefused(Loops.class, "lambda", "forEach does not name its task with a method reference", "forEach(items, tasks::theTask)");
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void asyncAndJoinAreAForkWithALanePerBranch() {
+        Compiler.Compiled c = compile(Forks.class, "fork");
+        List<Map<String, Object>> tasks = tasks(c);
+        Map<String, Object> fork = task(tasks, "fork");
+        assertEquals("FORK_JOIN", fork.get("type"));
+        List<List<Map<String, Object>>> lanes = (List<List<Map<String, Object>>>) fork.get("forkTasks");
+        assertEquals(3, lanes.size());
+        assertEquals("ct_greet", lanes.get(0).get(0).get("name"));
+        assertEquals("SWITCH", lanes.get(1).get(0).get("type"), "the second branch decides which task it calls");
+        // a branch that calls nothing still has a step: the server does not run an empty lane
+        assertEquals(1, lanes.get(2).size());
+        assertEquals("SET_VARIABLE", lanes.get(2).get(0).get("type"));
+        Map<String, Object> join = tasks.get(tasks.indexOf(fork) + 1);
+        assertEquals("JOIN", join.get("type"));
+        List<String> on = (List<String>) join.get("joinOn");
+        assertEquals(3, on.size());
+        for (int i = 0; i < 3; i++) {
+            assertEquals(lanes.get(i).get(lanes.get(i).size() - 1).get("taskReferenceName"), on.get(i));
+        }
+        assertNoHostTask(c);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void aForkCanBeInsideADecisionAndInsideABranch() {
+        Compiler.Compiled c = compile(Forks.class, "inABranch");
+        List<Map<String, Object>> forks = everyTask(c).stream().filter(e -> "FORK_JOIN".equals(e.get("type"))).toList();
+        assertEquals(2, forks.size(), String.valueOf(c.definition));
+        assertFalse(tasks(c).stream().anyMatch(e -> "FORK_JOIN".equals(e.get("type"))), "both forks are inside the decision");
+        Map<String, Object> outer = forks.stream().filter(e -> "ct_billing".equals(((List<List<Map<String, Object>>>) e.get("forkTasks"))
+                .get(0).get(0).get("name"))).findFirst().orElseThrow();
+        List<Map<String, Object>> second = ((List<List<Map<String, Object>>>) outer.get("forkTasks")).get(1);
+        assertEquals(List.of("FORK_JOIN", "JOIN"), List.of(second.get(0).get("type"), second.get(1).get("type")),
+                "the second branch forks too");
+        assertNoHostTask(c);
+    }
+
+    @Test
+    void aForkThatHasNoFormOnTheServerIsRefused() {
+        assertRefused(Forks.class, "neverJoined", "starts a branch with async that join never waits for");
+        assertRefused(Forks.class, "stepBetween", "does something else between async and join");
+        assertRefused(Forks.class, "stepBeforeJoin", "does something else between async and join");
+        assertRefused(Forks.class, "joinsOne", "join does not name exactly the branches async started before it");
+        assertRefused(Forks.class, "readsEarly", "reads a branch before join has waited for it");
+        for (String method : List.of("passedOn", "inText", "inAList")) {
+            assertRefused(Forks.class, method, "passes on a branch started with async", "resultNow()");
+        }
+        assertRefused(Forks.class, "joinAfterIf");
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void fanOutIsADynamicForkWithATaskPerItem() {
+        Compiler.Compiled c = compile(FanOuts.class, "fan");
+        List<Map<String, Object>> tasks = tasks(c);
+        List<String> refs = all(tasks, "taskReferenceName");
+        int at = refs.indexOf("book_each");
+        assertEquals(List.of("book_each_items", "book_each", "book_each_join", "book_each_results"), refs.subList(at - 1, at + 3));
+        assertEquals(List.of("JSON_JQ_TRANSFORM", "FORK_JOIN_DYNAMIC", "JOIN", "JSON_JQ_TRANSFORM"), all(tasks, "type").subList(at - 1, at + 3));
+        // the step before the fork makes each item's task and its input: the item whole, the
+        // carrier from the workflow's input
+        Map<String, Object> make = (Map<String, Object>) task(tasks, "book_each_items").get("inputParameters");
+        assertEquals("${workflow.input.names}", make.get("items"));
+        assertEquals("ct_book", ((Map<String, Object>) make.get("task")).get("name"));
+        assertTrue(make.containsValue("${workflow.input.carrier}"), make.toString());
+        assertTrue(String.valueOf(make.get("queryExpression")).contains("\"orderId\": .value"), make.toString());
+        Map<String, Object> fork = task(tasks, "book_each");
+        assertEquals("dynamicTasks", fork.get("dynamicForkTasksParam"));
+        assertEquals("dynamicTasksInput", fork.get("dynamicForkTasksInputParamName"));
+        // no other step takes a name the fork gives its tasks
+        assertTrue(refs.stream().noneMatch(r -> r.startsWith("book_each_item_")), refs.toString());
+        // by a method reference too
+        assertEquals("ct_greet", ((Map<String, Object>) ((Map<String, Object>) task(tasks, "fanout_items").get("inputParameters")).get("task"))
+                .get("name"));
+        assertNoHostTask(c);
+    }
+
+    @Test
+    void theBodyOfFanOutIsOneTaskCallGivenTheItem() {
+        assertRefused(FanOuts.class, "twoCalls", "the body of fanOut");
+        assertRefused(FanOuts.class, "buildsFromTheItem", "the body of fanOut builds a value from the item");
+        assertRefused(FanOuts.class, "changesTheResult", "the body of fanOut does more than call one task and return its result");
+        assertRefused(FanOuts.class, "noCall", "the body of fanOut does more than call one task and return its result");
+        assertRefused(FanOuts.class, "partOfTheItem", "the body of fanOut builds a value from the item", "pass the item whole");
+        assertRefused(FanOuts.class, "notATask", "the body of fanOut calls something other than a task of your workers");
+        // the body does not run for an empty list, so what it computes cannot be checked before the fork
+        assertRefused(FanOuts.class, "mayFail", "the body of fanOut reads a value that may be null", "before fanOut");
     }
 }

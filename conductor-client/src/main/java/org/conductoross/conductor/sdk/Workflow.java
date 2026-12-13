@@ -40,10 +40,11 @@ public @interface Workflow {
 
     /**
      * <b>Beta.</b> Compiles the method into a regular workflow definition the server runs on its own,
-     * with no code host: its calls become tasks and its decisions SWITCHes. A compiled method is
+     * with no code host: its calls become tasks, its decisions SWITCHes, {@code async} with {@code
+     * join} a fork, {@code fanOut} a dynamic fork and {@code forEach} a loop. A compiled method is
      * written in a small part of Java (calls to tasks, decisions, text and whole-number arithmetic,
      * records, {@code List.of} and {@code Map.of}); code outside it, and what is not compiled yet
-     * (loops that call tasks, try blocks, async, handlers...), is refused when the host starts, with
+     * (Java loops that call tasks, try blocks, handlers...), is refused when the host starts, with
      * each line and what to write instead. See {@code docs/compiled-workflows.md}. Overridden by {@code conductor.workflow.<name>.compiled}, else
      * {@code conductor.workflow.all.compiled}. Compiling a name and version already registered as a
      * native workflow is refused: give the compiled workflow a new version.

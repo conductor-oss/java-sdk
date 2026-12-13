@@ -71,6 +71,10 @@ public final class Compiler {
         } catch (Refused r) {
             throw new CompileRefusal(spec.name, List.of(r.refusal));
         } catch (RuntimeException | StackOverflowError e) {
+            Refused inside = Refused.within(e);
+            if (inside != null) {
+                throw new CompileRefusal(spec.name, List.of(inside.refusal));
+            }
             // the compiler's own failure is a refusal too: the workflow is not hosted on a guess
             String self = spec.type.getSimpleName() + "." + spec.method.getName();
             CompileRefusal refusal = new CompileRefusal(spec.name, List.of(new Refusal(ev.siteNow() != null ? ev.siteNow() : self,
@@ -139,10 +143,11 @@ public final class Compiler {
             switch (step) {
                 case CodeReader.InLoops l -> out.add(new Refusal(site, "a loop that calls a task or the server is not compiled yet",
                         "keep this workflow native"));
-                case CodeReader.Loop l -> out.add(new Refusal(site, "forEach and repeatUntil are not compiled yet", "keep this workflow native"));
-                case CodeReader.Fork f -> out.add(new Refusal(site, "async is not compiled yet", "keep this workflow native"));
-                case CodeReader.FanOut f -> out.add(new Refusal(site, "fanOut is not compiled yet", "keep this workflow native"));
-                case CodeReader.Wait w -> out.add(new Refusal(site, "join on async lanes is not compiled yet", "keep this workflow native"));
+                case CodeReader.Loop l -> {
+                    if (!l.perItem()) {
+                        out.add(new Refusal(site, "repeatUntil is not compiled yet", "keep this workflow native"));
+                    }
+                }
                 case CodeReader.Call c -> {
                     String where = site == null ? "" : site.substring(site.indexOf('.') + 1, site.lastIndexOf(':'));
                     if (site != null && !where.equals(method) && !where.startsWith("lambda$")) {

@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Future;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 
@@ -83,8 +84,9 @@ import org.objectweb.asm.tree.VarInsnNode;
  * are {@link Value}s: constants, which are computed now (only operations known to be pure, and the
  * SDK's own builders); values the server reads at run time ({@link Sym}); and values only Java can
  * compute ({@link Expr.Tainted}). A call becomes a task; a decision on run-time values becomes a
- * SWITCH; values that differ where paths meet are read through a workflow variable that names
- * where to read them.
+ * SWITCH; branches started with async become a fork, a fanOut a dynamic fork and a forEach a loop;
+ * values that differ where paths meet are read through a workflow variable that names where to
+ * read them.
  *
  * <p>The language is closed: the definition holds no task that runs the workflow's Java, so what
  * only Java could compute (a call outside the short list the server has a form for, state that
@@ -253,6 +255,11 @@ final class Evaluator {
             run(f, s, 0, Flow.EXIT);
         } finally {
             outs.pop();
+        }
+        for (Branch<?> branch : started) {
+            if (!branch.joined) {
+                throw new Refused(branch.site, "starts a branch with async that join never waits for", ASYNC_THEN_JOIN);
+            }
         }
         finishOutput(out);
         return out;
@@ -1348,6 +1355,14 @@ final class Evaluator {
         if (cmd.optional || cmd.timeoutIsEmpty || cmd.emptyIsEmpty) {
             throw refuse(f, pc, "a " + cmd.kind + " call whose result is Optional is not compiled yet", null);
         }
+        if (fanOutCalls != null) {
+            // the body of a fanOut: its call is not made here, it is what each item's branch runs
+            if (cmd.kind != Command.Kind.SIMPLE || !cmd.blocking() || Markers.PATTERN.matcher(cmd.name).find()) {
+                throw new Refused(fanOutSite, "the body of fanOut calls something other than a task of your workers", FAN_OUT_BODY);
+            }
+            fanOutCalls.add(cmd);
+            return new Sym(new Expr.Path(FAN_RESULT), cmd.resultType, true);
+        }
         boolean dynamic = Markers.PATTERN.matcher(cmd.name).find();
         String ref = graph.alloc(dynamic ? (cmd.explicitRef != null && !Markers.PATTERN.matcher(cmd.explicitRef).find()
                 ? cmd.explicitRef : "dynamic_task") : cmd.ref());
@@ -1424,6 +1439,8 @@ final class Evaluator {
     Object place(Value v, String site, boolean compare) {
         v = wire(v);
         return switch (v) {
+            case Concrete c when c.value() instanceof Future<?> || c.value() instanceof Future<?>[] ->
+                    throw new Refused(site, "passes on a branch started with async", "join it, then pass its result: branch.resultNow()");
             case Concrete c -> Entries.escape(Json.plain(c.value()));
             case Sym s -> {
                 Expr.Tainted t = Expr.taint(s.expr());
@@ -1708,6 +1725,377 @@ final class Evaluator {
             }
         }
         return markers.objectOf(merged);
+    }
+
+    // ------------------------------------------------------------------ forks and loops the server runs
+
+    private static final String ASYNC_THEN_JOIN = "start the branches one after another, then join them all:"
+            + " a = async(..); b = async(..); join(a, b)";
+    private static final String FAN_OUT_BODY = "make the body one task call that is given the item and returns the task's result:"
+            + " fanOut(items, item -> tasks.theTask(item))";
+    /** The item and the result as the body of a fanOut sees them: never written, found again in the call the body makes. */
+    private static final String FAN_ITEM = "\u0000item\u0000";
+    private static final String FAN_RESULT = "\u0000result\u0000";
+
+    /** The branches async started that join has not yet put into a fork; and every branch, to find one never joined. */
+    private final List<Branch<?>> waiting = new ArrayList<>();
+    private final List<Branch<?>> started = new ArrayList<>();
+    /** How many checks the branches' own code owed when the last one was compiled: they are made after the join. */
+    private int owed;
+    /** The calls the body of a fanOut makes, while it is read: not made, they are what each item's branch runs. */
+    private List<Command> fanOutCalls;
+    private String fanOutSite;
+
+    /**
+     * async: the body is one lane of a FORK_JOIN, compiled here and placed by {@link #join}. Its
+     * value is what the body ends with, read where the server keeps it once the join has waited.
+     */
+    <T> Future<T> async(Supplier<T> body) {
+        Frame f = frame;
+        State s = frameState;
+        int pc = framePc;
+        String site = f.site(pc);
+        if (waiting.isEmpty()) {
+            // what the code before the fork owes is checked before it
+            flushGuards(f, s, pc);
+        } else {
+            onlyBranches(s, site);
+        }
+        List<Map<String, Object>> steps = new ArrayList<>();
+        Object result;
+        // a branch may fork too: its own branches are started and joined inside it
+        List<Branch<?>> outer = new ArrayList<>(waiting);
+        int outerOwed = owed;
+        waiting.clear();
+        armDepth++;
+        try {
+            result = compileArm(steps, body);
+            if (!waiting.isEmpty()) {
+                throw new Refused(waiting.get(0).site, "starts a branch with async that join never waits for", ASYNC_THEN_JOIN);
+            }
+        } finally {
+            armDepth--;
+            waiting.clear();
+            waiting.addAll(outer);
+            owed = outerOwed;
+        }
+        if (result == ENDED) {
+            throw new Refused(site, "starts a branch that always ends the workflow", "end the workflow after join");
+        }
+        Branch<T> branch = new Branch<>(steps, result, out(), out().size(), site, this::siteNow);
+        waiting.add(branch);
+        started.add(branch);
+        owed = s.guards.size();
+        return branch;
+    }
+
+    /**
+     * Between async and join the code only starts other branches: a step there would run beside
+     * the branches, as a native run makes it, and a fork has no lane for it.
+     */
+    private void onlyBranches(State s, String site) {
+        Branch<?> first = waiting.get(0);
+        if (first.lane != out() || first.at != out().size() || s.guards.size() != owed) {
+            throw new Refused(site, "does something else between async and join, which would run beside the branches", ASYNC_THEN_JOIN);
+        }
+    }
+
+    /** join: the FORK_JOIN of the branches started, and the JOIN that waits for the last step of each. */
+    void join(List<? extends Future<?>> branches) {
+        Frame f = frame;
+        State s = frameState;
+        int pc = framePc;
+        String site = f.site(pc);
+        if (waiting.isEmpty() || branches.size() != waiting.size() || !new java.util.HashSet<Object>(branches).containsAll(waiting)) {
+            throw new Refused(site, "join does not name exactly the branches async started before it", ASYNC_THEN_JOIN);
+        }
+        onlyBranches(s, site);
+        String ref = graph.alloc("fork");
+        List<List<Map<String, Object>>> lanes = new ArrayList<>();
+        List<String> last = new ArrayList<>();
+        for (Branch<?> branch : waiting) {
+            if (branch.steps.isEmpty()) {
+                // a branch that calls nothing: the server needs a step in every lane
+                branch.steps.add(graph.setVariable(graph.alloc("branch"), new LinkedHashMap<>(), branch.site));
+            }
+            lanes.add(branch.steps);
+            last.add(String.valueOf(branch.steps.get(branch.steps.size() - 1).get("taskReferenceName")));
+            branch.joined = true;
+        }
+        out().add(graph.fork(ref, lanes, site));
+        out().add(graph.join(graph.alloc(ref + "_join"), last, site));
+        waiting.clear();
+        owed = 0;
+        // what the branches' code owes reads their tasks: checked now that they have run
+        flushGuards(f, s, pc);
+    }
+
+    /**
+     * forEach: one task per item, one after another, as a DO_WHILE over the list (the loop a native
+     * run hands the server, too); then the results in item order, each as its task returned it.
+     */
+    @SuppressWarnings("unchecked")
+    private Value forEach(Frame f, State s, int pc, Value[] args, String site) {
+        String name = args.length == 3 ? stepName(args[0], "forEach", site) : "for_each";
+        Value items = items(s, args[args.length - 2], "forEach", site);
+        Command task = taskOf(args[args.length - 1], new Object[] {null}, "forEach", site);
+        if (task.input.size() != 1) {
+            throw new Refused(site, "forEach over a task that does not take the item as its only parameter", "give the task one parameter");
+        }
+        String itemParameter = task.input.keySet().iterator().next();
+        task.input.clear();
+        String result = resultKey(task, "forEach", site);
+        Object list = place(items, site);
+        flushGuards(f, s, pc);
+        String loopRef = graph.alloc(name);
+        String taskRef = graph.alloc(loopRef + "_task");
+        Map<String, Object> each = graph.task(task, taskRef, site);
+        ((Map<String, Object>) each.get("inputParameters")).put(itemParameter, "${" + loopRef + ".output.loopItem}");
+        out().add(graph.loop(loopRef, list, List.of(each), site));
+        nativeBases.put(loopRef, name);
+        nativeBases.put(taskRef, name + "_task");
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put("loop", "${" + loopRef + ".output}");
+        return gathered(loopRef + "_results", ". as $in | [range(1; (($in.loop.iteration // 0) + 1)) as $i | $in.loop[($i | tostring)]["
+                + jqText(taskRef) + "]" + result + "]", read, task.resultType, site);
+    }
+
+    /**
+     * fanOut: one task per item, all at once, as a FORK_JOIN_DYNAMIC. A jq step before it makes
+     * each item's task and its input, handing the item on as it is; one after the JOIN puts the
+     * results in item order.
+     */
+    private Value fanOut(Frame f, State s, int pc, Value[] args, String site) {
+        String name = args.length == 3 ? stepName(args[0], "fanOut", site) : "fanout";
+        Value items = items(s, args[args.length - 2], "fanOut", site);
+        Value body = args[args.length - 1];
+        Object list = place(items, site);
+        flushGuards(f, s, pc);
+        Sym item = new Sym(new Expr.Path(FAN_ITEM), elementOf(items), false);
+        Command call;
+        if (body instanceof Concrete c && c.value() != null && taskRefs.containsKey(c.value())) {
+            call = taskOf(body, new Object[] {markers.of(item)}, "fanOut", site);
+        } else if (body instanceof Closure closure) {
+            List<Command> calls = new ArrayList<>();
+            List<Map<String, Object>> steps = new ArrayList<>();
+            Object ended;
+            fanOutCalls = calls;
+            fanOutSite = site;
+            outs.push(steps);
+            try {
+                ended = callClosure(closure, new Object[] {markers.of(item)});
+            } catch (EndedHere e) {
+                throw new Refused(site, "the body of fanOut ends the workflow", FAN_OUT_BODY);
+            } finally {
+                outs.pop();
+                fanOutCalls = null;
+            }
+            boolean itsResult = markers.valueOf(ended) instanceof Sym r && r.expr() instanceof Expr.Path p && p.path().equals(FAN_RESULT);
+            if (calls.size() != 1 || !steps.isEmpty() || !itsResult) {
+                throw new Refused(site, "the body of fanOut does more than call one task and return its result", FAN_OUT_BODY);
+            }
+            if (!s.guards.isEmpty()) {
+                // the body runs once per item, and not at all for an empty list: a check has no such place
+                throw new Refused(site, "the body of fanOut reads a value that may be null, or computes one that can fail",
+                        "read or compute it before fanOut, and pass the result to the task");
+            }
+            call = calls.get(0);
+        } else {
+            throw new Refused(site, "the body of fanOut is not a lambda or a method reference written here", FAN_OUT_BODY);
+        }
+        String result = resultKey(call, "fanOut", site);
+        String fanRef = graph.allocFork(name, "_item_");
+        String each = fanRef + "_item_";
+        Map<String, Object> task = graph.task(call, fanRef, site);
+        Object input = task.remove("inputParameters");
+        task.remove("taskReferenceName");
+        Map<String, Object> bound = new LinkedHashMap<>();
+        bound.put("items", list);
+        bound.put("task", task);
+        String itemInput = jqOf(input, bound, site);
+        String itemRef = "(" + jqText(each) + " + (.key | tostring))";
+        String tasksRef = graph.alloc(fanRef + "_items");
+        out().add(graph.jq(tasksRef, ". as $in | $in.items | to_entries | {tasks: map($in.task + {taskReferenceName: " + itemRef
+                + "}), inputs: (map({key: " + itemRef + ", value: " + itemInput + "}) | from_entries)}", bound, site));
+        out().add(graph.dynamicFork(fanRef, "${" + tasksRef + ".output.result.tasks}", "${" + tasksRef + ".output.result.inputs}", site));
+        String joinRef = graph.alloc(fanRef + "_join");
+        out().add(graph.join(joinRef, new ArrayList<>(), site));
+        nativeBases.put(each, call.ref());
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put("join", "${" + joinRef + ".output}");
+        read.put("tasks", "${" + tasksRef + ".output.result.tasks}");
+        return gathered(fanRef + "_results", ". as $in | [range(0; ($in.tasks | length)) as $i | $in.join[" + jqText(each)
+                + " + ($i | tostring)]" + result + "]", read, call.resultType, site);
+    }
+
+    /** The name of a step, which is text written in the code: it names the step in the definition. */
+    private static String stepName(Value name, String what, String site) {
+        if (name instanceof Concrete c && c.value() instanceof String text && !text.isBlank()) {
+            return text;
+        }
+        throw new Refused(site, "names a " + what + " with text known only when the workflow runs", "write the name in the code");
+    }
+
+    /** The list a forEach or a fanOut goes over. A null one fails as Java does when it copies it. */
+    private Value items(State s, Value items, String what, String site) {
+        Expr.Tainted taint = taintOf(items);
+        if (taint != null) {
+            throw new Refused(taint.site() != null ? taint.site() : site, taint.why(), SUGGEST_TASK);
+        }
+        if (!(items instanceof Sym) && !(items instanceof Concrete c && c.value() instanceof List<?>)) {
+            throw new Refused(site, what + " over something that is not a list", "pass a list");
+        }
+        guardNotNull(s, items);
+        return items;
+    }
+
+    /** The type of a list's items, where the code declares it. */
+    private static java.lang.reflect.Type elementOf(Value items) {
+        if (items instanceof Sym sym && sym.type() instanceof ParameterizedType pt && pt.getActualTypeArguments().length == 1) {
+            java.lang.reflect.Type item = pt.getActualTypeArguments()[0];
+            return item instanceof Class<?> || item instanceof ParameterizedType ? item : Object.class;
+        }
+        return Object.class;
+    }
+
+    /** The task a method reference names ({@code tasks::labelItem}), with these arguments: the method is not run. */
+    private Command taskOf(Value ref, Object[] args, String what, String site) {
+        Handle impl = ref instanceof Concrete c && c.value() != null ? taskRefs.get(c.value()) : null;
+        Method method = impl == null ? null : MethodRefs.method(spec.type.getClassLoader(), impl);
+        if (method == null || !method.isAnnotationPresent(com.netflix.conductor.sdk.workflow.task.WorkerTask.class)) {
+            throw new Refused(site, what + " does not name its task with a method reference to a task method",
+                    "write " + what + "(items, tasks::theTask), where the task takes the item as its only parameter");
+        }
+        try {
+            return TaskStubs.taskCommand(method, args);
+        } catch (RuntimeException e) {
+            throw new Refused(site, what + " cannot call " + method.getName() + " with one item (" + e.getMessage() + ")",
+                    "give the task the item as its only parameter");
+        }
+    }
+
+    /** Where a task's result is in its output, as jq reads it: the output itself for a record. */
+    private static String resultKey(Command call, String what, String site) {
+        Class<?> raw = rawOf(call.resultType);
+        if (call.httpBody) {
+            return "[\"response\"][\"body\"]";
+        }
+        if (call.outputKey != null) {
+            return "[" + jqText(call.outputKey) + "]";
+        }
+        if (raw == Object.class) {
+            throw new Refused(site, what + " over a task whose result is typed Object, whose place in the output only Java tells",
+                    "give the task's result a type");
+        }
+        return Json.isWrapped(call.resultType) || raw == void.class || raw == Void.class ? "[\"result\"]" : "";
+    }
+
+    /**
+     * A jq step that puts results into a list, and the check that each has the shape of the task's
+     * result type, as the check of a single call's result is.
+     */
+    private Value gathered(String base, String query, Map<String, Object> input, java.lang.reflect.Type element, String site) {
+        String ref = graph.alloc(base);
+        out().add(graph.jq(ref, query, input, site));
+        java.lang.reflect.Type type = listOf(element);
+        Expr.Path where = new Expr.Path(ref).field("output").field("result");
+        Inbound check = new Inbound(this, site);
+        check.add(where, type);
+        if (!check.isEmpty()) {
+            out().add(checked(graph.alloc("check_" + ref), check, site));
+        }
+        return new Sym(where, type, false);
+    }
+
+    /** {@code List<element>}: the type of a forEach's or a fanOut's results. */
+    private static java.lang.reflect.Type listOf(java.lang.reflect.Type element) {
+        Class<?> raw = rawOf(element);
+        if (raw == void.class || raw == Void.class) {
+            return new ListType(Object.class);
+        }
+        return new ListType(element instanceof Class<?> c && c.isPrimitive() ? MethodType.methodType(c).wrap().returnType() : element);
+    }
+
+    private record ListType(java.lang.reflect.Type item) implements ParameterizedType {
+        @Override
+        public java.lang.reflect.Type[] getActualTypeArguments() {
+            return new java.lang.reflect.Type[] {item};
+        }
+
+        @Override
+        public java.lang.reflect.Type getRawType() {
+            return List.class;
+        }
+
+        @Override
+        public java.lang.reflect.Type getOwnerType() {
+            return null;
+        }
+
+        @Override
+        public String getTypeName() {
+            return "java.util.List<" + item.getTypeName() + ">";
+        }
+    }
+
+    /**
+     * One item's task input as jq builds it: the item where the body passed it, whole, and every
+     * other value bound to the step as it is.
+     */
+    private String jqOf(Object node, Map<String, Object> bound, String site) {
+        if (!mentionsItem(node)) {
+            String key = "b" + bound.size();
+            bound.put(key, substitute(node, site));
+            return "$in." + key;
+        }
+        if (node instanceof Map<?, ?> map) {
+            List<String> fields = new ArrayList<>();
+            map.forEach((k, v) -> fields.add(jqText(String.valueOf(k)) + ": " + jqOf(v, bound, site)));
+            return "{" + String.join(", ", fields) + "}";
+        }
+        if (node instanceof List<?> list) {
+            List<String> each = new ArrayList<>();
+            list.forEach(v -> each.add(jqOf(v, bound, site)));
+            return "[" + String.join(", ", each) + "]";
+        }
+        if (node instanceof String text && Markers.PATTERN.matcher(text).matches() && markers.value(text) instanceof Sym sym
+                && sym.expr() instanceof Expr.Path p && p.path().equals(FAN_ITEM)) {
+            return ".value";
+        }
+        throw new Refused(site, "the body of fanOut builds a value from the item", "pass the item whole, and build the value in the task");
+    }
+
+    private boolean mentionsItem(Object node) {
+        if (node instanceof Map<?, ?> map) {
+            return map.values().stream().anyMatch(this::mentionsItem);
+        }
+        if (node instanceof List<?> list) {
+            return list.stream().anyMatch(this::mentionsItem);
+        }
+        if (node instanceof String text) {
+            Matcher m = Markers.PATTERN.matcher(text);
+            while (m.find()) {
+                if (String.valueOf(markers.value(m.group())).contains(FAN_ITEM)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Text as a jq string. */
+    private static String jqText(String text) {
+        StringBuilder out = new StringBuilder("\"");
+        for (char ch : text.toCharArray()) {
+            if (ch == '"' || ch == '\\') {
+                out.append('\\').append(ch);
+            } else if (ch < 0x20) {
+                out.append(String.format("\\u%04x", (int) ch));
+            } else {
+                out.append(ch);
+            }
+        }
+        return out.append('"').toString();
     }
 
     private static final Object ENDED = new Object();
@@ -2032,6 +2420,16 @@ final class Evaluator {
                 Value a = s.pop();
                 s.push(a instanceof Concrete c ? new Concrete((double) intOf(c.value())) : retype(a, double.class));
             }
+            case Opcodes.AASTORE -> {
+                Value v = s.pop();
+                Value i = s.pop();
+                Value arr = s.pop();
+                if (!(arr instanceof Concrete ca && ca.value() instanceof Future<?>[] branches && i instanceof Concrete ci
+                        && v instanceof Concrete cv && cv.value() instanceof Branch<?> branch)) {
+                    throw array(site);
+                }
+                branches[intOf(ci.value())] = branch;
+            }
             case Opcodes.ARRAYLENGTH -> {
                 Value a = s.pop();
                 if (!(a instanceof Concrete c && c.value() != null && c.value().getClass().isArray())) {
@@ -2281,7 +2679,14 @@ final class Evaluator {
     private void typeInsn(Frame f, State s, TypeInsnNode t, String site) {
         switch (t.getOpcode()) {
             case Opcodes.NEW -> s.push(new Uninit(t.desc, ++uninits));
-            case Opcodes.ANEWARRAY -> throw array(site);
+            case Opcodes.ANEWARRAY -> {
+                // join(a, b) passes its branches as an array: the one array a compiled workflow makes
+                Value length = s.pop();
+                if (!t.desc.equals("java/util/concurrent/Future") || !(length instanceof Concrete n)) {
+                    throw array(site);
+                }
+                s.push(new Concrete(new Future<?>[intOf(n.value())]));
+            }
             case Opcodes.CHECKCAST -> {
                 Value v = s.pop();
                 Class<?> to = loadOrNull(t.desc);
@@ -2407,6 +2812,13 @@ final class Evaluator {
 
     private Value dispatch(Frame f, State s, int pc, MethodInsnNode mi, Value recv, Value[] args, Type[] argTypes, Type ret,
             String site, boolean testing) {
+        // a branch async started: read after join, as the value its code ended with
+        if (recv instanceof Concrete c && c.value() instanceof Branch<?> branch) {
+            if ((mi.name.equals("resultNow") || mi.name.equals("get")) && args.length == 0) {
+                return markers.valueOf(branch.read(site));
+            }
+            throw new Refused(site, "calls Future." + mi.name + " on a branch", "join the branch, then read it with resultNow()");
+        }
         // a lambda the code made, called: its body is compiled here
         if (recv instanceof Closure c) {
             if (testing) {
@@ -2436,6 +2848,9 @@ final class Evaluator {
                 try {
                     call = TaskStubs.taskCommand(m, real);
                 } catch (IllegalArgumentException e) {
+                    if (Refused.within(e) != null) {
+                        throw Refused.within(e);
+                    }
                     throw new Refused(site, "passes a value a task's input cannot hold (" + e.getMessage() + ")",
                             "pass a plain value: a record, a list, a map, text or a number");
                 }
@@ -2656,6 +3071,12 @@ final class Evaluator {
     }
 
     private Value sdk(Frame f, State s, int pc, MethodInsnNode mi, Value recv, Value[] args, Type ret, String site) {
+        if (recv == null && mi.owner.equals(CONDUCTOR) && mi.name.equals("forEach")) {
+            return forEach(f, s, pc, args, site);
+        }
+        if (recv == null && mi.owner.equals(CONDUCTOR) && mi.name.equals("fanOut")) {
+            return fanOut(f, s, pc, args, site);
+        }
         Method m = MethodRefs.method(spec.type.getClassLoader(), new Handle(
                 mi.getOpcode() == Opcodes.INVOKESTATIC ? Opcodes.H_INVOKESTATIC : Opcodes.H_INVOKEVIRTUAL, mi.owner, mi.name, mi.desc,
                 mi.itf));
@@ -2805,6 +3226,7 @@ final class Evaluator {
                 Object real = realLambda(f, indy, args, site);
                 if (callsTasks(impl, 0)) {
                     durableRefs.put(real, impl.getName()); // the SDK may read it (child, startWorkflow); code may not run it
+                    taskRefs.put(real, impl);
                 }
                 s.push(new Concrete(real));
                 return;
@@ -2818,6 +3240,8 @@ final class Evaluator {
 
     /** Method references, made for real, to methods that call tasks: what each names. */
     private final Map<Object, String> durableRefs = new IdentityHashMap<>();
+    /** The same references, with the method each names: a forEach's or a fanOut's task is read from it. */
+    private final Map<Object, Handle> taskRefs = new IdentityHashMap<>();
 
     /**
      * Whether a method calls a task: it is a {@code @WorkerTask} method, a workflow, the SDK's, or

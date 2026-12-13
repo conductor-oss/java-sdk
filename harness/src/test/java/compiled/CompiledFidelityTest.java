@@ -61,7 +61,8 @@ class CompiledFidelityTest {
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
             Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
-            Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Doubles.class};
+            Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Doubles.class, Fixtures.EachItem.class,
+            Fixtures.Branches.class, Fixtures.FanOut.class, Fixtures.BranchFails.class, Fixtures.FanOutFails.class, Fixtures.Nested.class};
         // a few threads per code: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -305,6 +306,20 @@ class CompiledFidelityTest {
 
     private record WorkerInput(String name, Object input) {}
 
+    /** The inputs in an order of their own, each with its keys in order: the order of a JSON object's keys is not part of it. */
+    private static List<String> sorted(List<WorkerInput> inputs) {
+        return inputs.stream().map(i -> i.name() + " " + keysInOrder(i.input())).sorted().toList();
+    }
+
+    private static Object keysInOrder(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> out = new java.util.TreeMap<>();
+            map.forEach((k, v) -> out.put(String.valueOf(k), keysInOrder(v)));
+            return out;
+        }
+        return value instanceof List<?> list ? list.stream().map(CompiledFidelityTest::keysInOrder).toList() : value;
+    }
+
     @Test
     void aFailureComesWhereJavaComputesItBeforeAnyLaterTask() {
         Pairs report = new Pairs();
@@ -366,6 +381,104 @@ class CompiledFidelityTest {
             String type = String.valueOf(task.get("taskType"));
             assertTrue(List.of("SWITCH", "INLINE", "SET_VARIABLE", "JSON_JQ_TRANSFORM", "TERMINATE").contains(type)
                     || List.of("cf_count", "cf_echo").contains(type), "a task neither the server nor a worker of the fixtures runs: " + task);
+        }
+    }
+
+    /** forEach is a DO_WHILE over the list: the same results in the same order, for any list. */
+    @Test
+    void forEachItem() {
+        Pairs report = new Pairs();
+        List<Fixtures.Line> lines = List.of(new Fixtures.Line("a", 2, 1.5), new Fixtures.Line("b", 20, 0.1));
+        for (List<String> words : List.of(List.of("one", "two", "three"), List.of("only"), List.<String>of())) {
+            report.same(() -> conductor.start(Fixtures.EachItem::nativeRun, words, lines),
+                    () -> conductor.start(Fixtures.EachItem::compiledRun, words, lines));
+        }
+        report.same(() -> conductor.start(Fixtures.EachItem::nativeRun, List.of("x"), List.<Fixtures.Line>of()),
+                () -> conductor.start(Fixtures.EachItem::compiledRun, List.of("x"), List.<Fixtures.Line>of()));
+        // a list that is null, as Java fails on it; and an item whose task fails
+        report.same(() -> conductor.start(Fixtures.EachItem::nativeRun, null, lines),
+                () -> conductor.start(Fixtures.EachItem::compiledRun, null, lines));
+        report.same(() -> conductor.start(Fixtures.EachItem::nativeRun, List.of("ok", "bad", "after"), lines),
+                () -> conductor.start(Fixtures.EachItem::compiledRun, List.of("ok", "bad", "after"), lines));
+        report.check();
+        // and each worker was given the same inputs, in the same order
+        for (WorkflowHandle<?>[] pair : report.runs.subList(0, 4)) {
+            assertEquals(workerInputs(pair[0].workflowId()), workerInputs(pair[1].workflowId()),
+                    "native " + pair[0].workflowId() + ", compiled " + pair[1].workflowId());
+        }
+    }
+
+    /**
+     * A task that fails in a loop fails a compiled run there: the items after it do not run. A
+     * native run goes through the whole list first. Both fail for the same reason
+     * (docs/compiled-workflows.md, the third difference).
+     */
+    @Test
+    void aFailedItemEndsACompiledLoopThere() {
+        List<String> words = List.of("ok", "bad", "after");
+        WorkflowHandle<String> nativeRun = conductor.start(Fixtures.EachItem::nativeRun, words, List.<Fixtures.Line>of());
+        WorkflowHandle<String> compiledRun = conductor.start(Fixtures.EachItem::compiledRun, words, List.<Fixtures.Line>of());
+        assertEquals("failed FAILED: task take_each_task FAILED: cannot take bad", outcome(nativeRun));
+        assertEquals(outcome(nativeRun), outcome(compiledRun));
+        assertEquals(List.of(Map.of("text", "ok"), Map.of("text", "bad"), Map.of("text", "after")),
+                workerInputs(nativeRun.workflowId()).stream().map(WorkerInput::input).toList());
+        assertEquals(List.of(Map.of("text", "ok"), Map.of("text", "bad")),
+                workerInputs(compiledRun.workflowId()).stream().map(WorkerInput::input).toList());
+    }
+
+    /** async and join are a FORK_JOIN: each branch's value is read after the join. */
+    @Test
+    void branches() {
+        Pairs report = new Pairs();
+        for (boolean loud : new boolean[] {true, false}) {
+            report.same(() -> conductor.start(Fixtures.Branches::nativeRun, "Ada", loud),
+                    () -> conductor.start(Fixtures.Branches::compiledRun, "Ada", loud));
+        }
+        // every branch ends well; a branch's task fails; a branch reads a value that is null
+        Fixtures.Customer gold = new Fixtures.Customer("Ada", "gold");
+        report.same(() -> conductor.start(Fixtures.BranchFails::nativeRun, "fine", gold),
+                () -> conductor.start(Fixtures.BranchFails::compiledRun, "fine", gold));
+        report.same(() -> conductor.start(Fixtures.BranchFails::nativeRun, "bad", gold),
+                () -> conductor.start(Fixtures.BranchFails::compiledRun, "bad", gold));
+        report.same(() -> conductor.start(Fixtures.BranchFails::nativeRun, "fine", null),
+                () -> conductor.start(Fixtures.BranchFails::compiledRun, "fine", null));
+        report.check();
+    }
+
+    /** A branch can hold a fork of its own, a loop, a dynamic fork and a timer. */
+    @Test
+    void nestedBranches() {
+        Pairs report = new Pairs();
+        for (List<String> words : List.of(List.of("a", "b", "c"), List.<String>of(), List.of("a", "bad"))) {
+            report.same(() -> conductor.start(Fixtures.Nested::nativeRun, "Ada", words),
+                    () -> conductor.start(Fixtures.Nested::compiledRun, "Ada", words));
+        }
+        report.check();
+    }
+
+    /** fanOut is a FORK_JOIN_DYNAMIC: one task per item, the results in item order. */
+    @Test
+    void fanOutItems() {
+        Pairs report = new Pairs();
+        List<Fixtures.Line> lines = List.of(new Fixtures.Line("a", 2, 1.5), new Fixtures.Line("b", 20, 0.1));
+        for (List<String> ids : List.of(List.of("o-1", "o-2", "o-3", "o-4"), List.of("o-9"), List.<String>of())) {
+            report.same(() -> conductor.start(Fixtures.FanOut::nativeRun, ids, "ups", lines),
+                    () -> conductor.start(Fixtures.FanOut::compiledRun, ids, "ups", lines));
+        }
+        report.same(() -> conductor.start(Fixtures.FanOut::nativeRun, null, "ups", lines),
+                () -> conductor.start(Fixtures.FanOut::compiledRun, null, "ups", lines));
+        report.same(() -> conductor.start(Fixtures.FanOut::nativeRun, List.of("o-1"), null, lines),
+                () -> conductor.start(Fixtures.FanOut::compiledRun, List.of("o-1"), null, lines));
+        // one item's task fails
+        report.same(() -> conductor.start(Fixtures.FanOutFails::nativeRun, List.of("a", "b")),
+                () -> conductor.start(Fixtures.FanOutFails::compiledRun, List.of("a", "b")));
+        report.same(() -> conductor.start(Fixtures.FanOutFails::nativeRun, List.of("a", "bad", "c")),
+                () -> conductor.start(Fixtures.FanOutFails::compiledRun, List.of("a", "bad", "c")));
+        report.check();
+        // and the workers were given the same inputs: the tasks of a fork start in any order
+        for (WorkflowHandle<?>[] pair : report.runs.subList(0, 3)) {
+            assertEquals(sorted(workerInputs(pair[0].workflowId())), sorted(workerInputs(pair[1].workflowId())),
+                    "native " + pair[0].workflowId() + ", compiled " + pair[1].workflowId());
         }
     }
 

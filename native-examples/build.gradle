@@ -41,7 +41,7 @@ jar {
     'agentic.Guardrails', 'agentic.CodingAgent', 'agentic.SupportTicket', 'agentic.SupportDesk',
     // examples.deterministic: workflows compiled into a definition the server runs on its own
     'deterministic.LoanDecision', 'deterministic.TicketTriage', 'deterministic.InvoiceMatching',
-    'deterministic.CustomerOnboarding',
+    'deterministic.CustomerOnboarding', 'deterministic.Primitives',
 ].each { className ->
     def simple = className.substring(className.lastIndexOf('.') + 1)
     tasks.register(simple.substring(0, 1).toLowerCase() + simple.substring(1), JavaExec) {

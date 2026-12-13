@@ -56,6 +56,16 @@ public final class CompileRefusal extends RuntimeException {
             super(site + ": " + reason, null, false, false);
             this.refusal = new Refusal(site, reason, suggestion);
         }
+
+        /** The refusal a library wrapped in its own exception, or null. */
+        static Refused within(Throwable e) {
+            for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+                if (t instanceof Refused refused) {
+                    return refused;
+                }
+            }
+            return null;
+        }
     }
 
     /** Thrown while reading: a value the server cannot read is needed here; the method is refused for it. */

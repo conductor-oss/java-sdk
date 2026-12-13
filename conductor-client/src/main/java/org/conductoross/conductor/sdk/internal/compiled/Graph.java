@@ -33,6 +33,9 @@ final class Graph {
      */
     private final Set<String> used = new HashSet<>(Set.of("workflow", "env", "secrets", "throw", "return", "fail", "ok"));
 
+    /** Starts of names the server gives out itself: the tasks of a dynamic fork, one per item. */
+    private final Set<String> reserved = new HashSet<>();
+
     /**
      * A reference name from {@code base}: {@code base}, then {@code base_2}, {@code base_3}. Only
      * letters, digits and {@code _}: a dot would be read as a path inside {@code ${ref.output}}.
@@ -40,11 +43,26 @@ final class Graph {
     String alloc(String base) {
         String clean = base == null || base.isBlank() ? "step" : base.replaceAll("[^A-Za-z0-9_]", "_");
         String ref = clean;
-        for (int n = 2; used.contains(ref); n++) {
+        for (int n = 2; used.contains(ref) || reserved.stream().anyMatch(ref::startsWith); n++) {
             ref = clean + "_" + n;
         }
         used.add(ref);
         return ref;
+    }
+
+    /**
+     * A name for a dynamic fork, whose tasks the server names {@code <ref><suffix><n>} as the
+     * workflow runs: no other step has such a name, or is given one later.
+     */
+    String allocFork(String base, String suffix) {
+        while (true) {
+            String ref = alloc(base);
+            String prefix = ref + suffix;
+            if (used.stream().noneMatch(name -> name.startsWith(prefix))) {
+                reserved.add(prefix);
+                return ref;
+            }
+        }
     }
 
     /** Gives back a name allocated for a step that was not made. */
@@ -129,6 +147,51 @@ final class Graph {
         in.put("queryExpression", ".v | with_entries(select(.value != null))");
         in.put("v", record);
         e.put("inputParameters", in);
+        return e;
+    }
+
+    /** A jq step over {@code input}: its answer is {@code output.result}, each value handed on as it is. */
+    Map<String, Object> jq(String ref, String query, Map<String, Object> input, String site) {
+        Map<String, Object> e = system(ref, "JSON_JQ_TRANSFORM", site);
+        Map<String, Object> in = new LinkedHashMap<>(input);
+        in.put("queryExpression", query);
+        e.put("inputParameters", in);
+        return e;
+    }
+
+    /** A loop over a list: one pass of {@code body} per item, which a pass reads as {@code ${ref.output.loopItem}}. */
+    Map<String, Object> loop(String ref, Object items, List<Map<String, Object>> body, String site) {
+        Map<String, Object> e = system(ref, "DO_WHILE", site);
+        Map<String, Object> in = new LinkedHashMap<>();
+        in.put("_items", items);
+        e.put("inputParameters", in);
+        e.put("loopCondition", "true");
+        e.put("loopOver", body);
+        return e;
+    }
+
+    /** Branches that run at once. A JOIN on each branch's last step follows it. */
+    Map<String, Object> fork(String ref, List<List<Map<String, Object>>> branches, String site) {
+        Map<String, Object> e = system(ref, "FORK_JOIN", site);
+        e.put("forkTasks", branches);
+        return e;
+    }
+
+    Map<String, Object> join(String ref, List<String> on, String site) {
+        Map<String, Object> e = system(ref, "JOIN", site);
+        e.put("joinOn", on);
+        return e;
+    }
+
+    /** One branch per task of a list made as the workflow runs: the tasks, and each one's input by its reference. */
+    Map<String, Object> dynamicFork(String ref, Object tasks, Object inputs, String site) {
+        Map<String, Object> e = system(ref, "FORK_JOIN_DYNAMIC", site);
+        Map<String, Object> in = new LinkedHashMap<>();
+        in.put("dynamicTasks", tasks);
+        in.put("dynamicTasksInput", inputs);
+        e.put("inputParameters", in);
+        e.put("dynamicForkTasksParam", "dynamicTasks");
+        e.put("dynamicForkTasksInputParamName", "dynamicTasksInput");
         return e;
     }
 
