@@ -396,12 +396,16 @@ public final class Conductor implements AutoCloseable {
         CodeLoops.Named loop = CodeLoops.enter(name, body, condition);
         // no engine outside workflow code (a handler, say): a plain loop there, as nothing replays it
         Engine engine = Engine.CURRENT.get();
-        while (true) {
-            body.run();
-            if (!(engine == null ? condition.getAsBoolean() : engine.loopAgain(name, condition))) {
-                break;
+        try {
+            while (true) {
+                body.run();
+                if (!(engine == null ? condition.getAsBoolean() : engine.loopAgain(name, condition))) {
+                    break;
+                }
+                loop.nextPass();
             }
-            loop.nextPass();
+        } finally {
+            loop.leaveFrameless();
         }
         // not in a finally: when the body throws, the mark of where it threw is still in the loop
         loop.leave();

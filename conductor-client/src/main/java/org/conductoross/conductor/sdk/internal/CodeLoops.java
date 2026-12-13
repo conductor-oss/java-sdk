@@ -15,6 +15,7 @@ package org.conductoross.conductor.sdk.internal;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serializable;
+import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -27,6 +28,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
@@ -38,6 +40,8 @@ import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TableSwitchInsnNode;
+
+import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 /**
  * Which Java loops the calling code is inside. A {@code for} or {@code while} compiles to a backward
@@ -61,6 +65,7 @@ public final class CodeLoops {
     private static final ThreadLocal<Map<String, Deque<String>>> NAMED = ThreadLocal.withInitial(HashMap::new);
     /** The pass each running {@code doWhile} is in, by name, from 1. */
     private static final ThreadLocal<Map<String, Integer>> PASSES = ThreadLocal.withInitial(HashMap::new);
+    private static final ThreadLocal<Deque<String>> FRAMELESS = ThreadLocal.withInitial(ArrayDeque::new);
 
     private CodeLoops() {}
 
@@ -70,16 +75,27 @@ public final class CodeLoops {
         private final String name;
         /** The pass of an outer loop of the same name, restored when this one leaves. */
         private final Integer outer;
+        private final boolean frameless;
 
-        private Named(List<String> keys, String name) {
+        private Named(List<String> keys, String name, boolean frameless) {
             this.keys = keys;
             this.name = name;
+            this.frameless = frameless;
             this.outer = PASSES.get().put(name, 1);
+            if (frameless) {
+                FRAMELESS.get().addLast(name);
+            }
         }
 
         /** The body runs again: the calls it makes are in the next pass. */
         public void nextPass() {
             PASSES.get().merge(name, 1, Integer::sum);
+        }
+
+        public void leaveFrameless() {
+            if (frameless) {
+                FRAMELESS.get().removeLastOccurrence(name);
+            }
         }
 
         public void leave() {
@@ -104,9 +120,11 @@ public final class CodeLoops {
     /** Every call made from these lambdas, on this thread, is in the loop {@code name} until it leaves. */
     public static Named enter(String name, Serializable... code) {
         List<String> keys = new ArrayList<>();
+        boolean frameless = false;
         for (Serializable c : code) {
             try {
                 MethodRefs.Implementation impl = MethodRefs.implementation(c);
+                frameless |= isTask(c, impl);
                 String key = impl.owner().replace('/', '.') + "#" + impl.name() + impl.descriptor();
                 NAMED.get().computeIfAbsent(key, k -> new ArrayDeque<>()).addLast(name);
                 keys.add(key);
@@ -114,7 +132,17 @@ public final class CodeLoops {
                 // loops only draw the diagram; never fail a workflow over one
             }
         }
-        return new Named(keys, name);
+        return new Named(keys, name, frameless);
+    }
+
+    private static boolean isTask(Serializable c, MethodRefs.Implementation impl) {
+        Method m = MethodRefs.method(c.getClass().getClassLoader(),
+                new Handle(Opcodes.H_INVOKEVIRTUAL, impl.owner(), impl.name(), impl.descriptor(), false));
+        return m != null && m.isAnnotationPresent(WorkerTask.class);
+    }
+
+    public static List<String> frameless() {
+        return List.copyOf(FRAMELESS.get());
     }
 
     /** The pass a running {@code doWhile} of this name is in, or null when none is running. */
@@ -137,6 +165,11 @@ public final class CodeLoops {
             }
             path.addAll(0, around(frame.getDeclaringClass(), frame.getMethodName(), frame.getDescriptor(), frame.getLineNumber()));
         });
+        for (String name : FRAMELESS.get()) {
+            if (!path.contains(name)) {
+                path.add(name);
+            }
+        }
         return List.copyOf(path);
     }
 
