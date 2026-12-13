@@ -207,12 +207,7 @@ public final class Compiler {
         return out;
     }
 
-    /**
-     * The code's identity: the compiler's version, the method, and the bytecode of every class its glue can run. That
-     * is the workflow class with its superclasses, and each class they reach that is built with them: helpers,
-     * records, nested classes and task classes. A change to any of these gives a new glue type, so a run started on
-     * one build is never served by another.
-     */
+    /** The code's identity: the compiler's version, the method, and the bytecode of every class its glue can run. */
     static String hash(WorkflowSpec spec) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -428,7 +423,6 @@ public final class Compiler {
                 td.put("retryDelaySeconds", 1);
                 td.put("timeoutSeconds", 0);
                 td.put("responseTimeoutSeconds", 120);
-                // a run whose build no host runs any more: its glue task times out instead of waiting forever
                 td.put("pollTimeoutSeconds", GLUE_POLL_TIMEOUT_SECONDS);
                 td.put("timeoutPolicy", "RETRY");
                 td.put("ownerEmail", "native@conductor.local");
