@@ -916,23 +916,23 @@ public final class AdversarialFixtures {
 
     // ------------------------------------------------------------------ batch 3: code only Java runs (refused), effects, statics
 
-    /** A decision only Java makes, then a call made inside a lambda. */
-    public static class GlueThenLambda {
+    /** A regular expression decides, then a call is made inside a lambda: refused. */
+    public static class RegexThenLambda {
         private static final Pattern CODE = Pattern.compile("\\[(\\w+)\\]");
         private final Tasks tasks;
 
-        public GlueThenLambda(Tasks tasks) {
+        public RegexThenLambda(Tasks tasks) {
             this.tasks = tasks;
         }
 
-        @Workflow(name = "adv_glue_then_lambda_native")
+        @Workflow(name = "adv_regex_then_lambda_native")
         public String nativeRun(@InputParam("text") String text) {
             String kind = CODE.matcher(text).find() ? "code" : "plain";
             java.util.function.Supplier<String> say = () -> tasks.echo("kind " + kind);
             return say.get();
         }
 
-        @Workflow(name = "adv_glue_then_lambda", compiled = true)
+        @Workflow(name = "adv_regex_then_lambda", compiled = true)
         public String compiledRun(@InputParam("text") String text) {
             String kind = CODE.matcher(text).find() ? "code" : "plain";
             java.util.function.Supplier<String> say = () -> tasks.echo("kind " + kind);
@@ -940,16 +940,16 @@ public final class AdversarialFixtures {
         }
     }
 
-    /** Not hosted: refused, with an internal exception as the reason (see the report). */
-    public static class GlueThenSwitchOn {
+    /** A regular expression decides the value of a switchOn: refused. */
+    public static class RegexThenSwitchOn {
         private static final Pattern CODE = Pattern.compile("\\[(\\w+)\\]");
         private final Tasks tasks;
 
-        public GlueThenSwitchOn(Tasks tasks) {
+        public RegexThenSwitchOn(Tasks tasks) {
             this.tasks = tasks;
         }
 
-        @Workflow(name = "adv_glue_then_switchon", compiled = true)
+        @Workflow(name = "adv_regex_then_switchon", compiled = true)
         public String compiledRun(@InputParam("text") String text) {
             String kind = CODE.matcher(text).find() ? "code" : "plain";
             return switchOn("kind", kind)

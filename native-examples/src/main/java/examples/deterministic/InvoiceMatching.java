@@ -25,7 +25,7 @@ import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 /**
- * Invoice matching: a compiled workflow, with the Java the server cannot run moved into a task.
+ * Invoice matching: a compiled workflow, with the Java the server cannot run in a task.
  *
  * <p>An email says what to pay: a regular expression finds the invoice number and the amount, and
  * {@code Integer.parseInt} reads it. A compiled workflow has neither (the server runs it, and the
@@ -33,8 +33,8 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
  * whether it found one. The workflow itself is what is left, and all of it is in the compiled
  * language: calls to tasks, a decision on a boolean, a comparison of two ints, text built from values.
  *
- * <p>Had the regular expression stayed in the workflow method, the host would have refused to start,
- * naming the line and what to do instead. See {@code docs/compiled-workflows.md}.
+ * <p>A regular expression in the workflow method itself is refused when the host starts, with the
+ * line and what to do instead. See {@code docs/compiled-workflows.md}.
  */
 public class InvoiceMatching {
 

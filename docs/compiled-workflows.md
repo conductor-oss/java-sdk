@@ -189,11 +189,8 @@ Turn compiling off without changing the code with `conductor.workflow.<name>.com
 
 - Loops over run-time data, `try`/`catch`, `async`/`fanOut`, signal, update and query handlers,
   `@Variable` and helper methods are not compiled yet.
-- The workflow object is still constructed when the host starts, to compile its method: keep its
+- The workflow object is constructed when the host starts, to compile its method: keep its
   constructor free of side effects.
-- A definition compiled by an earlier SDK version could contain **glue** tasks, which ran workflow
-  Java on a host. This version neither writes nor hosts them. Let executions of such a definition
-  finish on hosts running the earlier version, or terminate them, before you upgrade the last host.
 - A JSON object's key order is not kept for a record with a component that may be null (the value is
   the same JSON object).
 

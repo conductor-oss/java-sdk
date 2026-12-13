@@ -11,16 +11,13 @@ says how it is compiled and why.
 
 ## A closed language
 
-Earlier versions compiled what the server could compute exactly and handed everything else to
-**glue** tasks, which ran the method on a host from the top. Glue made every Java construct legal,
-and every construct a question: does the host see the same list the server saw, the same static, the
-same number of calls on this path? Each answer was a patch, and the next construct asked again.
-
-The compiler now accepts a small language and refuses the rest:
+The compiler accepts a small language and refuses the rest. It has no fallback that runs the
+workflow's Java on a host: that would make every Java construct legal, and every construct a
+question (does the host see the same list, the same static, the same number of calls as the
+server?). A closed language has no such questions.
 
 - **Default refuse.** A construct compiles only if the compiler has a server form for it that is
-  exact. Anything else is a refusal at start, with the line and what to do instead. There is no
-  fallback that runs Java.
+  exact. Anything else is a refusal at start, with the line and what to do instead.
 - **No side effects.** Nothing in the language changes a value after it is made: no `list.add`, no
   field or array store, no call into other code. A value is a constant, a place on the server
   (`${ref.output...}`), or built once from those (`List.of`, `Map.of`, a record).
@@ -116,14 +113,11 @@ value in another form that the type still admits (`4` for a `double`) is used as
   registered one by one, and the host logs which the server refused and why.
 - Compiling a name and version already registered as a native workflow is refused: give the compiled
   workflow a new version.
-- The host polls its `@WorkerTask`s, and still the native code type, so native executions of an
-  earlier registration finish. It polls no task of the compiled workflow itself: there is none.
+- The host polls its `@WorkerTask`s, and the workflow's native code type too, so executions of a
+  version registered as a native workflow keep running. It polls no task of the compiled workflow
+  itself: there is none.
 - `Conductor.definitions(Class)` shows the compiled definition. `metadata.compiled` carries the
   compiler's version and the hash of the code.
-
-**Upgrading from a version with glue.** This version neither writes nor hosts glue tasks. An
-execution of an older compiled definition that waits on a glue task needs a host of the older
-version: let those executions finish there, or terminate them, before the last host is upgraded.
 
 ## Not done yet
 
@@ -131,7 +125,7 @@ version: let those executions finish there, or terminate them, before the last h
   `forEach`, `repeatUntil`, `doWhile`; `async`, `join`, `fanOut`; `try`/`catch`/`finally`; signals,
   updates, queries, `@Variable`, `awaitCondition`; `once`, `now`, `random`; human and external waits
   whose result is an `Optional`; helper methods; lambdas other than the cases of `switchOn`.
-- The compiler still constructs the workflow object and JDK or SDK exceptions at start, and reads
+- The compiler constructs the workflow object and JDK or SDK exceptions at start, and reads
   javac's `$SwitchMap$` tables reflectively. A constructor with side effects runs them at start.
 - Of the 43 example workflows, 12 compile today (`CompileReportTest` prints the list and every
   refusal).

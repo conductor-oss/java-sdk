@@ -74,7 +74,7 @@ class AdversarialTest {
         AdversarialFixtures.RecordAlias.class, AdversarialFixtures.RefWorkflow.class, AdversarialFixtures.MethodRefCall.class,
         AdversarialFixtures.OptionalMap.class, AdversarialFixtures.NestedNullCheck.class,
         AdversarialFixtures.NarrowingUnbox.class, AdversarialFixtures.EnumFailCase.class, AdversarialFixtures.Coverage.class,
-        AdversarialFixtures.GlueThenLambda.class, AdversarialFixtures.LambdaSiteCount.class, AdversarialFixtures.VoidValidator.class,
+        AdversarialFixtures.RegexThenLambda.class, AdversarialFixtures.LambdaSiteCount.class, AdversarialFixtures.VoidValidator.class,
         AdversarialFixtures.UnusedParse.class, AdversarialFixtures.LateThrow.class, AdversarialFixtures.StaticConfig.class,
         AdversarialFixtures.NullConcat.class, AdversarialFixtures.CustomExceptions.class, AdversarialFixtures.SealedSwitch.class,
     };
@@ -87,7 +87,7 @@ class AdversarialTest {
 
     /** Workflows only compiled, to check the compiler refuses or compiles them, and never crashes. */
     static final Class<?>[] COMPILE_ONLY = {AdversarialFixtures.LongFieldIncrement.class, AdversarialFixtures.OptionalConstant.class,
-        AdversarialFixtures.MultiArray.class, AdversarialFixtures.LongArrayIncrement.class, AdversarialFixtures.GlueThenSwitchOn.class,
+        AdversarialFixtures.MultiArray.class, AdversarialFixtures.LongArrayIncrement.class, AdversarialFixtures.RegexThenSwitchOn.class,
         AdversarialFixtures.TernaryLambda.class};
 
     private static LiveServer.Hosted nativeOnly;
@@ -641,11 +641,11 @@ class AdversarialTest {
     // ------------------------------------------------------------------ batch 3
 
     @Test
-    void glueThenLambda() {
-        Pairs p = new Pairs("GlueThenLambda");
+    void regexThenLambda() {
+        Pairs p = new Pairs("RegexThenLambda");
         for (String s : new String[] {"see [code]", "nothing"}) {
-            p.same(s, () -> conductor.start(AdversarialFixtures.GlueThenLambda::nativeRun, s),
-                    () -> conductor.start(AdversarialFixtures.GlueThenLambda::compiledRun, s));
+            p.same(s, () -> conductor.start(AdversarialFixtures.RegexThenLambda::nativeRun, s),
+                    () -> conductor.start(AdversarialFixtures.RegexThenLambda::compiledRun, s));
         }
         p.check();
     }

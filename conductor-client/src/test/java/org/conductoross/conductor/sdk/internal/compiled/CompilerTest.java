@@ -712,9 +712,6 @@ class CompilerTest {
             assertTrue(serverTasks.contains(type) || "SIMPLE".equals(type) && workerTasks.contains(String.valueOf(e.get("name"))),
                     "a task neither the server nor a worker of the code's tasks runs: " + e);
         }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> meta = (Map<String, Object>) ((Map<String, Object>) c.definition.get("metadata")).get("compiled");
-        assertFalse(meta.containsKey("glueTask"), meta.toString());
     }
 
     @Test
@@ -842,9 +839,8 @@ class CompilerTest {
     }
 
     /**
-     * A list or map the code builds and then changes was compiled with the contents it had when
-     * the compiler last saw it, wherever Java changed it out of the compiler's sight. It is not
-     * compiled at all now: the method is refused where the list or map is made.
+     * A list or map that can change after it is made has no form on the server: the method is
+     * refused where the list or map is made, however and wherever the code changes it.
      */
     @Test
     void aListOrMapThatCanChangeIsRefusedWhereItIsMade() {
