@@ -29,8 +29,7 @@ final class Graph {
 
     /**
      * Names a reference can't have: those the server reads as the start of a path ({@code
-     * ${workflow.input}}, {@code ${env.x}}), and the cases a glue step's SWITCH has besides its
-     * calls ({@code throw}, {@code return}).
+     * ${workflow.input}}, {@code ${env.x}}), and the names of cases ({@code ok}).
      */
     private final Set<String> used = new HashSet<>(Set.of("workflow", "env", "secrets", "throw", "return", "fail", "ok"));
 
@@ -72,21 +71,6 @@ final class Graph {
         e.put("inputParameters", bindings);
         e.put("decisionCases", cases);
         e.put("defaultCase", otherwise);
-        e.put("metadata", site(site));
-        return e;
-    }
-
-    /** A SWITCH on a value as it is, with no script: the case whose key is the value's text. */
-    Map<String, Object> byValue(String ref, String value, Map<String, List<Map<String, Object>>> cases, String site) {
-        Map<String, Object> e = new LinkedHashMap<>();
-        e.put("name", ref);
-        e.put("taskReferenceName", ref);
-        e.put("type", "SWITCH");
-        e.put("evaluatorType", "value-param");
-        e.put("expression", "v");
-        e.put("inputParameters", Map.of("v", value));
-        e.put("decisionCases", cases);
-        e.put("defaultCase", new java.util.ArrayList<>());
         e.put("metadata", site(site));
         return e;
     }
@@ -135,14 +119,16 @@ final class Graph {
         return e;
     }
 
-    /** A host task that runs the workflow's Java. */
-    Map<String, Object> glue(String ref, String glueType, Map<String, Object> input, String site) {
-        Map<String, Object> e = new LinkedHashMap<>();
-        e.put("name", glueType);
-        e.put("taskReferenceName", ref);
-        e.put("type", "SIMPLE");
-        e.put("inputParameters", input);
-        e.put("metadata", site(site));
+    /**
+     * A record as the SDK's encoder writes it: the keys whose values are null left out. A jq step,
+     * which hands every other value on exactly as it is (3.0 stays 3.0, a null inside a list stays).
+     */
+    Map<String, Object> withoutNulls(String ref, Object record, String site) {
+        Map<String, Object> e = system(ref, "JSON_JQ_TRANSFORM", site);
+        Map<String, Object> in = new LinkedHashMap<>();
+        in.put("queryExpression", ".v | with_entries(select(.value != null))");
+        in.put("v", record);
+        e.put("inputParameters", in);
         return e;
     }
 

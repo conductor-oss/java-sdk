@@ -61,7 +61,7 @@ class LoanDecisionTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void itCompilesToAGraphTheServerRunsWithNoGlueOfItsOwn() {
+    void itCompilesToAGraphTheServerRunsOnItsOwn() {
         Map<String, Object> def = Conductor.definitions(LoanDecision.class).get(0);
         assertTrue(((Map<String, Object>) def.get("metadata")).containsKey("compiled"), def.toString());
         List<String> types = new ArrayList<>();

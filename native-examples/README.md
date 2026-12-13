@@ -51,16 +51,18 @@ They come in three packages:
 
 ### Deterministic
 
-`@Workflow(compiled = true)` compiles the method into a definition the server runs with no replay,
-ending exactly as the native run of the same code would. [Compiled workflows](../design/native-workflows/compiled.md)
-explains what compiles, how a compiled run stays exact, and what is refused (each place with its
-line) when the host starts.
+`@Workflow(compiled = true)` (**Beta**) compiles the method into a definition the server runs on
+its own: no workflow code runs on a host while it executes, only the tasks. A compiled workflow is
+written in a small part of Java (calls to tasks, decisions, values passed along); anything else is
+refused when the host starts, with the line and what to do instead.
+[Compiled workflows](../docs/compiled-workflows.md) says what you can write;
+[the design note](../design/native-workflows/compiled.md) says how it is compiled.
 
 | Example | What it shows |
 |---|---|
-| [Loan decision](src/main/java/examples/deterministic/LoanDecision.java) | a **deterministic** workflow: `@Workflow(compiled = true)` compiles the method, when its host starts, into a regular definition the server runs on its own, with no replay. Its ifs on a task's result are SWITCHes, `monthly * 3 <= income` JavaScript with Java's meaning, `outcome` set in each arm read from the arm that ran, the early `return` a TERMINATE; `months = 0` fails with `ArithmeticException: / by zero`, as Java does |
-| [Ticket triage](src/main/java/examples/deterministic/TicketTriage.java) | a deterministic workflow around a model: the model routes the ticket (`as(Route.class)`), a Java `switch` on its team is a SWITCH with a case per team, an urgent ticket pages the on-call. The model's answer is decoded as Java decodes it, by a check task: one that does not fit `Route` fails the run as the native one fails |
-| [Invoice matching](src/main/java/examples/deterministic/InvoiceMatching.java) | a deterministic workflow with Java the server cannot run: a regex and `Integer.parseInt` read the email, so **glue** tasks run that Java on a host, up to the next task, and a SWITCH takes the arm they reach (pay, or flag); the rest of the graph is the server's |
+| [Loan decision](src/main/java/examples/deterministic/LoanDecision.java) | a **deterministic** workflow: `@Workflow(compiled = true)` compiles the method, when its host starts, into a regular definition the server runs on its own, with no replay. Its ifs on a task's result are SWITCHes, `monthly * 3 <= income` JavaScript with Java's meaning, `outcome` set in each arm read from the arm that ran, the early `return` a TERMINATE; `months = 0` fails where Java throws, with `ArithmeticException: / by zero` and the line |
+| [Ticket triage](src/main/java/examples/deterministic/TicketTriage.java) | a deterministic workflow around a model: the model routes the ticket (`as(Route.class)`), a Java `switch` on its team is a SWITCH with a case per team, an urgent ticket pages the on-call. The model's answer is checked against `Route` on the server where it arrives: one that does not fit fails the run there |
+| [Invoice matching](src/main/java/examples/deterministic/InvoiceMatching.java) | a deterministic workflow with Java the server cannot run: a regex and `Integer.parseInt` read the email, so that code is a task (`read_invoice`), and the workflow is what is left: calls, a decision on what the task found, a comparison of two amounts |
 | [Customer onboarding](src/main/java/examples/deterministic/CustomerOnboarding.java) | a deterministic workflow made of sub-workflows: `child` waits for a compiled child (`verify_identity`, whose early return ends it) and decides on its result; a **native** child (`provision_account`, a loop over services, not compiled yet) is called the same way; `startWorkflow` starts a compiled welcome series and does not wait. The native counterpart is [Sub workflows](src/main/java/examples/SubWorkflows.java) |
 
 Strict determinism goes with [Determinism in native workflows](../design/native-workflows/determinism.md),

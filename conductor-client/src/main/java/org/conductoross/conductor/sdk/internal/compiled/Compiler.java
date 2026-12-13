@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.sdk.internal.CodeReader;
-import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
@@ -34,43 +33,27 @@ import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
 
 /**
  * Compiles a {@code @Workflow} method into a regular workflow definition, which the server runs
- * with no code host: the method's calls are its tasks, its decisions SWITCHes, and what only Java
- * can compute runs in glue tasks on a host with this code. See {@code design/native-workflows/compiled.md}.
+ * with no code host: the method's calls are its tasks and its decisions SWITCHes. The language is
+ * closed: a method that needs anything only Java could compute is refused, with the line and what
+ * to do instead. See {@code docs/compiled-workflows.md} and {@code design/native-workflows/compiled.md}.
  */
 public final class Compiler {
 
     /** Changes when what the compiler writes changes: part of the code's hash. */
-    static final String VERSION = "2";
+    static final String VERSION = "3";
 
     private Compiler() {}
 
-    /** A compiled workflow: the definition, and what a host needs to run its glue tasks. */
+    /** A compiled workflow: its definition, which the server runs with no host of this code. */
     public static final class Compiled {
         public final WorkflowSpec spec;
         public final Map<String, Object> definition;
         public final String hash;
-        public final String glueType;
-        public final List<String> notes;
-        final Map<String, Evaluator.GluePoint> gluePoints;
-        final Map<String, List<String>> siteRefs;
-        final Map<String, org.conductoross.conductor.sdk.internal.Command> checks;
 
-        Compiled(WorkflowSpec spec, Map<String, Object> definition, String hash, String glueType, List<String> notes,
-                Map<String, Evaluator.GluePoint> gluePoints, Map<String, List<String>> siteRefs,
-                Map<String, org.conductoross.conductor.sdk.internal.Command> checks) {
+        Compiled(WorkflowSpec spec, Map<String, Object> definition, String hash) {
             this.spec = spec;
             this.definition = definition;
             this.hash = hash;
-            this.glueType = glueType;
-            this.notes = List.copyOf(notes);
-            this.gluePoints = gluePoints;
-            this.siteRefs = siteRefs;
-            this.checks = checks;
-        }
-
-        /** Whether the definition has glue tasks, so a host with this code must poll for them. */
-        public boolean hasGlue() {
-            return !gluePoints.isEmpty() || !checks.isEmpty();
         }
     }
 
@@ -81,15 +64,21 @@ public final class Compiler {
             throw new CompileRefusal(spec.name, refusals);
         }
         String hash = hash(spec);
-        String glueType = spec.name + ".v" + spec.version + ".glue." + hash.substring(0, 8);
-        Evaluator ev = new Evaluator(spec, spec.newInstance(), glueType);
+        Evaluator ev = new Evaluator(spec, spec.newInstance());
         List<Map<String, Object>> tasks;
         try {
             tasks = ev.compile();
         } catch (Refused r) {
             throw new CompileRefusal(spec.name, List.of(r.refusal));
+        } catch (RuntimeException | StackOverflowError e) {
+            // the compiler's own failure is a refusal too: the workflow is not hosted on a guess
+            String self = spec.type.getSimpleName() + "." + spec.method.getName();
+            CompileRefusal refusal = new CompileRefusal(spec.name, List.of(new Refusal(ev.siteNow() != null ? ev.siteNow() : self,
+                    "the compiler could not read this code (an internal error: " + e + ")",
+                    "keep this workflow native, and report it")));
+            refusal.initCause(e); // the trace, for the report
+            throw refusal;
         }
-        inlineGlueDefinitions(tasks, glueType);
         Map<String, Object> def = new LinkedHashMap<>();
         def.put("name", spec.name);
         def.put("version", spec.version);
@@ -116,7 +105,6 @@ public final class Compiler {
         meta.put("method", spec.method.getName());
         meta.put("source", className + "#" + spec.method.getName());
         meta.put("hash", hash);
-        meta.put("glueTask", glueType);
         // the native engine numbers a ref by the calls of the run (base, base_2, ...), the graph by
         // all of its arms: a failure is told with the run's own numbering
         meta.put("refs", ev.nativeBases);
@@ -124,7 +112,7 @@ public final class Compiler {
         def.put("inputParameters", inputParameters(spec));
         def.put("tasks", tasks);
         def.put("outputParameters", ev.outputParameters == null ? new LinkedHashMap<>() : ev.outputParameters);
-        return new Compiled(spec, def, hash, glueType, ev.notes, ev.gluePoints, ev.siteRefs, ev.checks);
+        return new Compiled(spec, def, hash);
     }
 
     /** What has no graph form yet, read from the code before compiling. */
@@ -236,21 +224,4 @@ public final class Compiler {
         return List.of(MethodRefs.parameterNames(m));
     }
 
-    /** Glue tasks carry their definition: retried when a host dies, never when the Java throws. */
-    private static void inlineGlueDefinitions(List<Map<String, Object>> tasks, String glueType) {
-        Entries.forEachEntry(tasks, e -> {
-            if (glueType.equals(e.get("name")) && !e.containsKey("taskDefinition")) {
-                Map<String, Object> td = new LinkedHashMap<>();
-                td.put("name", glueType);
-                td.put("retryCount", 3);
-                td.put("retryLogic", "EXPONENTIAL_BACKOFF");
-                td.put("retryDelaySeconds", 1);
-                td.put("timeoutSeconds", 0);
-                td.put("responseTimeoutSeconds", 120);
-                td.put("timeoutPolicy", "RETRY");
-                td.put("ownerEmail", "native@conductor.local");
-                e.put("taskDefinition", td);
-            }
-        });
-    }
 }

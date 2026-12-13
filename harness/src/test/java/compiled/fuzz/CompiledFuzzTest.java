@@ -63,8 +63,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   ./gradlew :harness:compiledFuzz -PfuzzSeed=7 -PfuzzPrograms=80 -PfuzzInputs=4 -PfuzzRaw=2
  * </pre>
  *
- * Each program's source is written to {@code build/fuzz/seed-<seed>/}, with a report of what
- * compiled, what was refused and why, and every difference found.
+ * The programs are written in the compiled language; {@code -PfuzzOutside=true} adds code outside
+ * it, which the compiler must refuse and never crash on. Each program's source is written to
+ * {@code build/fuzz/seed-<seed>/}, with a report of what compiled, what was refused and why, and
+ * every difference found. Two differences are specified and not counted: see {@code Outcomes}.
  */
 @Tag("fuzz")
 class CompiledFuzzTest {
@@ -145,6 +147,7 @@ class CompiledFuzzTest {
         // 3. each accepted program, native and compiled, with the same inputs
         List<String> differences = new ArrayList<>();
         int compared = 0;
+        int notAdmitted = 0;
         if (!accepted.isEmpty()) {
             LiveServer server = LiveServer.own();
             try (LiveServer.Hosted hosted = server.conductor()) {
@@ -193,7 +196,10 @@ class CompiledFuzzTest {
                         }
                     }
                     compared++;
-                    if (!no.equals(co) || !nc.equals(cc)) {
+                    if (compiled.Outcomes.notAdmitted(co)) {
+                        // a value its Java type does not admit: the compiled run fails where it arrives, as specified
+                        notAdmitted++;
+                    } else if (!compiled.Outcomes.alike(no, co) || !nc.equals(cc)) {
                         differences.add("P" + run[0] + " with " + run[1] + "\n  native   " + no + "\n  compiled " + co
                                 + (nc.equals(cc) ? "" : "\n  native calls   " + nc + "\n  compiled calls " + cc)
                                 + "\n  native " + n.workflowId() + ", compiled " + c.workflowId()
@@ -202,7 +208,8 @@ class CompiledFuzzTest {
                 }
             }
         }
-        report.add("runs compared " + compared + ", different " + differences.size());
+        report.add("runs compared " + compared + ", failed on a value the type does not admit " + notAdmitted + ", different "
+                + differences.size());
         report.addAll(differences);
         Files.writeString(dir.resolve("report.txt"), String.join("\n", report) + "\n");
         System.out.println(String.join("\n", report));
@@ -259,7 +266,7 @@ class CompiledFuzzTest {
         }
     }
 
-    /** Every task a run scheduled: ref, type, status, why it failed, and what a glue task answered. */
+    /** Every task a run scheduled: ref, type, status, why it failed, and the case a SWITCH took. */
     @SuppressWarnings("unchecked")
     private static List<String> trace(LiveServer.Hosted hosted, String workflowId) {
         Map<String, Object> wf = hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
@@ -272,8 +279,8 @@ class CompiledFuzzTest {
                 line += "(" + t.get("reasonForIncompletion") + ")";
             }
             Map<String, Object> output = (Map<String, Object>) t.getOrDefault("outputData", Map.of());
-            if (String.valueOf(t.get("referenceTaskName")).startsWith("glue") || output.containsKey("selectedCase")) {
-                line += String.valueOf(output.containsKey("selectedCase") ? output.get("selectedCase") : output);
+            if (output.containsKey("selectedCase")) {
+                line += String.valueOf(output.get("selectedCase"));
             }
             out.add(line.length() > 300 ? line.substring(0, 300) : line);
         }

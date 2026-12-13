@@ -914,7 +914,7 @@ public final class AdversarialFixtures {
         }
     }
 
-    // ------------------------------------------------------------------ batch 3: glue frontiers, effects, statics
+    // ------------------------------------------------------------------ batch 3: code only Java runs (refused), effects, statics
 
     /** A decision only Java makes, then a call made inside a lambda. */
     public static class GlueThenLambda {

@@ -1,83 +1,111 @@
-# Compiled workflows
+# Compiled workflows (Beta)
 
 A `@Workflow(compiled = true)` method is compiled, when its host starts, into a regular workflow
-definition that the server runs on its own. Its calls are tasks, its decisions SWITCHes, and the
-Java the server cannot compute exactly runs in **glue** tasks on a host with this code. There is no
-replay and no continuation: the graph is fixed when it is registered, every execution of it runs that
-graph, and code changed later does not change an execution already running.
+definition that the server runs on its own. Its calls are tasks and its decisions SWITCHes. There is
+no replay, no continuation, and **no task that runs the workflow's Java**: the graph is fixed when it
+is registered, every execution of it runs that graph, and code changed later does not change an
+execution already running.
 
-The compiled run ends as the native run of the same code ends: the same result, the same status, the
-same failure reason. That is the rule every decision below follows; where the server could differ from
-Java, the compiler checks, or hands the work to Java.
+What a user may write is in [docs/compiled-workflows.md](../../docs/compiled-workflows.md). This note
+says how it is compiled and why.
 
-## Why not run the method at registration
+## A closed language
 
-Running the method once follows one path, and a stand-in value in Java cannot tell when it is
-inspected: `s.equals("ok")`, `x > 30` and a record's `boolean` all read the value directly, so a
-traced graph would be wrong without a sign. The compiler instead:
+Earlier versions compiled what the server could compute exactly and handed everything else to
+**glue** tasks, which ran the method on a host from the top. Glue made every Java construct legal,
+and every construct a question: does the host see the same list the server saw, the same static, the
+same number of calls on this path? Each answer was a patch, and the next construct asked again.
 
-1. **reads every path from the bytecode**, as the drawing of native workflows does (`CodeReader`), with
-   its own control flow (`Flow`: post-dominators, loops, try blocks);
-2. **runs at registration only what is constant**: static finals, pure JDK calls on constants, and the
-   SDK's own builders, which carry run-time values as markers and end in the command they would send;
-3. **writes every decision as server steps**, or, where only Java can make it, as a glue task.
+The compiler now accepts a small language and refuses the rest:
+
+- **Default refuse.** A construct compiles only if the compiler has a server form for it that is
+  exact. Anything else is a refusal at start, with the line and what to do instead. There is no
+  fallback that runs Java.
+- **No side effects.** Nothing in the language changes a value after it is made: no `list.add`, no
+  field or array store, no call into other code. A value is a constant, a place on the server
+  (`${ref.output...}`), or built once from those (`List.of`, `Map.of`, a record).
+- **An internal error is a refusal.** If the compiler fails on a method, the method is refused
+  (`the compiler could not read this code`), never registered on a guess.
+
+The rule for users is one sentence: a compiled workflow calls tasks, decides between them, and
+passes values along; everything else belongs in a task.
+
+## How a method is read
+
+1. **Every path, from the bytecode** (`Evaluator` over `Flow`: post-dominators, loops, try blocks),
+   not by running the method: a stand-in value cannot tell when `x > 30` reads it.
+2. **Only constants are computed at start**: literals, `static final` values javac inlines, enum
+   constants, calls of a fixed list of JDK methods on constants whose answer is the same on every JVM
+   (not `Set.of` order, an identity hash, `Math.sin`, the text of a double), and the SDK's own
+   builders, which carry run-time values as markers and end in the command they would send.
+3. **Every decision is a server step.**
 
 ## What a method becomes
 
 | Code | Definition |
 |---|---|
 | a call (task stub, `task(..)`, `llm`, `http`, `child`, `sleep`, `event`, `startWorkflow`, `mcp`, `index`, `search`) | its task, not optional: a task that fails fails the workflow, as uncaught code does |
-| a value passed on | `${ref.output...}`, `${workflow.input...}`; `a + x + b` as `"a ${x} b"` where `x` is a number, boolean or enum, which the server writes as Java does; with text in it (a template unescapes a `$${` in a value, and a `$` before `${` is an escape), in JavaScript |
-| `new Record(...)`, `List.of`, `Map.of`, a fresh list or map | an object or list of values |
-| `if`, `switch`, `?:`, `&&`, `||`, `switchOn` | a SWITCH (graaljs), one case per arm; arms that call nothing fold into the value |
+| the workflow's input; each typed result of a call | a check (`check_input`, `check_<ref>`): a SWITCH whose script answers `ok` or the reason; see "Values from outside" |
+| a value passed on | `${ref.output...}`, `${workflow.input...}`; `a + x + b` as `"a ${x} b"` where the server writes `x` as Java does; otherwise JavaScript |
+| `new Record(...)`, `List.of`, `Map.of` | an object or list of values. A record with a component that may be null goes through a `JSON_JQ_TRANSFORM` that drops null keys, as the SDK's encoder does |
+| `if`, `switch`, `?:`, `&&`, `\|\|`, `switchOn` | a SWITCH (graaljs), one case per arm; arms that call nothing fold into the value |
 | a value that differs where arms meet | a workflow variable holding *where* it is: `${${workflow.variables.phi_1}}` |
-| `int`/`double` arithmetic, comparisons, `equals` of values of one class, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `/ by zero`, `equals` false across classes) |
-| anything else (regex, parsing, streams, `String.format`, `==` on strings, long math...) | a glue task |
+| `int` arithmetic, comparisons, `equals`, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `equals` false across classes) |
 | `return` | the output (`outputParameters`), or `TERMINATE(COMPLETED)` from inside an arm |
-| `throw` | `TERMINATE(FAILED)` with the native reason (`IllegalStateException: msg`) |
+| `throw new X("message")` | `TERMINATE(FAILED)` with the native reason (`IllegalStateException: message`) |
+| where the JVM would throw (a null dereferenced, `/ by zero`, an index out of bounds, a failed cast) | the script answers the reason instead of a case, and the SWITCH's default fails the workflow with it |
+| anything else | refused |
 
 JavaScript never contains a value: every literal and path is a binding (`$.b0`), so no user text is
 ever code. A small prelude (`J`) gives Java's behaviour where JavaScript's differs.
 
-## Exactness
+## Failing where Java throws
 
-| Where Java and the server could differ | What the compiler does |
-|---|---|
-| a run's input, and results of calls the code does not own (`task(..).as(T)`, `http`, `llm..as(T)`) | a **check** task decodes the value into the Java type and encodes it again, as the native run receives it; a value Jackson refuses fails the run with Jackson's message. Results of stubs and children are the code's own types, already in that form |
-| dereferencing a value that can be null (`a.b().c()`, `s.equals(..)`, unboxing, a switch on a null, `List.of(x)`) | a guard, made only on the path that dereferences (`s == null \|\| s.isEmpty()` never checks `s` when it is null); a null sends the run to glue, which throws the JDK's own NullPointerException, message and all |
-| Java that may throw, even when its value is not used (a validation helper, `Integer.parseInt(s);`, `list.get(i)`) | owed by the path: its next call, decision, return or throw is made by a glue task, which runs that Java and throws where Java throws, before any later task |
-| a cast (`(String) map.get(k)`) | checked: a value of another class fails as Java's ClassCastException does |
-| a `double` | written into text, or passed where its type is not declared a double (an `Object`, a `Number` result): glue, for JSON does not keep Java's form (`3.0` comes back as `3`); passed to a `double` parameter, as it is |
-| narrowing and truncating (`d.intValue()`, `n.byteValue()`) | glue |
-| `equals` across classes (`zone.equals("EU")` on an enum, `Objects.equals(2, 2.0)`) | false where both classes are known, glue where only the running code knows them |
-| a static final field | read when compiling only if it cannot change (text, numbers, enums, immutable lists and maps, records of those, task stubs); a map filled after start is read when the code runs |
-| text in the definition (`${...}` in a constant, a throw message) | escaped (`$${`), so the server reads it as text |
-| a value written into text | only types the server writes as Java does (strings, numbers, booleans, plain enums, lists and maps of those); a record (`Order[id=1]`), a float, a date, an enum with its own `toString`: glue |
-| `==` on strings or boxed numbers, `long` arithmetic, locale-dependent text (`toUpperCase()`) | glue |
-| a record with logic in its constructor or accessors, or Jackson annotations other than a name | glue |
-| an exception Java throws | glue reproduces it; the workflow fails with the native reason |
-| a task that fails | the server says `Task <id> failed with status...`; `WorkflowHandle` tells it as native does, `task <ref> FAILED: <reason>` (the UI keeps the server's text) |
-| a native output drops null fields | the compiled output keeps them; the value the client decodes is the same |
-| reference names | unique across the definition: a task called in two arms is `x` in one and `x_2` in the other, where a native run names the one it took `x`; a failure is told with the run's own numbering, as native tells it. Names a path would misread (a `.`, `workflow`, `env`) and the compiler's own cases (`throw`, `return`, `fail`) are never refs |
+No host runs the code, so no JVM writes the exception's message. The compiler writes the reason when
+it compiles: the exception's name, what failed, and the line.
 
-## Glue
+```text
+ArithmeticException: / by zero (LoanDecision.decide:95)
+```
 
-A glue task runs the workflow method on a host from the top. Each call the execution already made
-returns its recorded output (matched by its line, the method it invokes there, and how many times that
-call was made on this path: not the bytecode index, which an agent instrumenting classes moves),
-and the first call it has not made stops the run: the task answers with which call (`path`) and its
-input, computed by the real Java, and a SWITCH on `path` runs that call. A run that returns or throws
-answers with the output or the error.
+A script that can fail is wrapped: a helper that would throw in Java throws `Fail(why)`, the wrapper
+returns `why + ' (' + AT + ')'` instead of a case key, no case has that key, and the SWITCH's
+`defaultCase` is `[SET_VARIABLE {}, TERMINATE FAILED ${ref.output.evaluationResult[0]}]`. The empty
+SET_VARIABLE is there because the server works out the input of a branch's first task before it
+keeps the SWITCH's own output: the TERMINATE has to be second to read the reason. Only a failing run
+takes that branch.
 
-- **Re-running is the cost**: each glue task runs the Java before it again (never the calls). The Java
-  must be deterministic, as for native workflows; a raw clock or random read is refused.
-- **Divergence is caught**: a re-run that takes another way than the graph (a call the graph did not
-  run, or one it ran that Java skipped) fails the glue task with `compiled decision disagreed with Java
-  at <line>`, a run-time check of the compiler too.
-- **Effects** (logging, a static field set) run only inside glue re-runs, zero or more times: the same
-  weak guarantee a native replay gives. The compiler lists them at start.
-- **Deploys**: the glue task type is `<name>.v<version>.glue.<hash>`, the hash of the code. A run waits
-  for a host with its code, as a task waits for its worker; a new build serves only new runs.
+Checks are made on the path that dereferences, and before the next task: a failure comes where Java
+computes it, never after a later task has run.
+
+## Values from outside
+
+A native run decodes the workflow's input and each call's result into its Java type. A compiled run
+has no host to decode them, and a script that rebuilt a value would change it (JavaScript returns
+the double `3.0` as `3`). So the server **checks** the value against the declared type and the code
+then reads it **as it was sent** (`Inbound`).
+
+- The check is of shape: text for a `String`, a whole number in range for an `int`, one of the
+  constants' names for an enum, each component for a record, and so on. Null is admitted wherever
+  Java can hold it: anywhere but a primitive.
+- A value that is not admitted fails the workflow there: `<path>: expected <type>, got <what> (<line>)`.
+- A declared type the check cannot describe (a record with logic or Jackson annotations, an enum
+  with its own `toString`, a class) is refused at start.
+- This is checked for every typed call, a worker of this code's included: the check is of what
+  arrived, whoever sent it.
+
+A value in the form the SDK's encoder writes for the type gives the same run compiled and native. A
+value in another form that the type still admits (`4` for a `double`) is used as sent.
+
+## Numbers
+
+- `int`: JavaScript with 32-bit wraparound; `/` and `%` fail on zero.
+- `double`: compared in JavaScript (the comparison is exact). A double the workflow computes is
+  written nowhere, since JSON would not keep Java's form; one that arrived is passed on by reference,
+  untouched (`3.0` stays `3.0`, `-0.0` stays `-0.0`). Negation is `-x`, not `0 - x`.
+- `long`, `float`, casts between number types, and the text of a double: refused on run-time values.
+- `char`: a one-character string in JSON; a char the arms set to constants is held as its code and
+  written as the character.
 
 ## Hosting
 
@@ -87,46 +115,51 @@ answers with the output or the error.
 - A definition the server refuses does not keep the host's others from being registered: they are
   registered one by one, and the host logs which the server refused and why.
 - Compiling a name and version already registered as a native workflow is refused: give the compiled
-  workflow a new version (a native execution restarted later would otherwise run the compiled
-  definition). Only compiled workflows pay for this check; native registration is unchanged.
-- The host polls the glue type, the `@WorkerTask`s as before, and still the native code type, so native
-  executions of an earlier registration finish.
-- `Conductor.definitions(Class)` shows the compiled definition.
+  workflow a new version.
+- The host polls its `@WorkerTask`s, and still the native code type, so native executions of an
+  earlier registration finish. It polls no task of the compiled workflow itself: there is none.
+- `Conductor.definitions(Class)` shows the compiled definition. `metadata.compiled` carries the
+  compiler's version and the hash of the code.
 
-## Not compiled yet (refused, with the line)
+**Upgrading from a version with glue.** This version neither writes nor hosts glue tasks. An
+execution of an older compiled definition that waits on a glue task needs a host of the older
+version: let those executions finish there, or terminate them, before the last host is upgraded.
 
-Loops that call tasks; `forEach`, `repeatUntil`, `doWhile`; `async`, `join`, `fanOut`; try/catch or
-finally around calls; signals, updates, queries, `@Variable`, `awaitCondition`; `once`, `now`,
-`random`; human and external waits (their result is an `Optional`); helpers that call tasks; lambdas kept
-as data and called later, or run by Java code (`Optional.map(n -> tasks.x(n))`, `Function f = tasks::x`);
-two calls of one method on one line that Java chooses between (a glue task tells calls apart by line and
-method); a call made a different number of times on the paths that meet before it; a list changed after
-a record holds it; a call inside a lambda right after a decision only Java makes. Of the 32 example
-workflows, 8 compile today (`CompileReportTest` prints
-the list and every refusal).
+## Not done yet
+
+- Not compiled (refused, with the line): loops over run-time data and loops that call tasks;
+  `forEach`, `repeatUntil`, `doWhile`; `async`, `join`, `fanOut`; `try`/`catch`/`finally`; signals,
+  updates, queries, `@Variable`, `awaitCondition`; `once`, `now`, `random`; human and external waits
+  whose result is an `Optional`; helper methods; lambdas other than the cases of `switchOn`.
+- The compiler still constructs the workflow object and JDK or SDK exceptions at start, and reads
+  javac's `$SwitchMap$` tables reflectively. A constructor with side effects runs them at start.
+- Of the 43 example workflows, 12 compile today (`CompileReportTest` prints the list and every
+  refusal).
 
 Next, in order of what the examples need: loops (DO_WHILE, with loop state held as paths like the
-variables above), try/catch (an optional task and a SWITCH on its status), `async`/`fanOut` (FORK), and
-glue that runs only its own region instead of the method from the top.
+variables above), try/catch (an optional task and a SWITCH on its status), `async`/`fanOut` (FORK).
 
 ## Verification
 
-- `CompilerTest` (conductor-client): the definitions written, the decision arms, unique references, the
-  refusal report.
-- `CompiledFidelityTest` (harness, a real server): each fixture runs native and compiled with the same
-  inputs and must end identically. It covers decisions of every shape (enum, string with colliding hash
-  codes, fall-through, `&&` with calls, ternaries, `switchOn`), early returns, nulls (the JDK's messages),
-  values from outside (`"true"`, `1.9` into an int, `"1"` refused as a boolean, an unknown enum, an
-  object where a string goes), records that normalize, `@JsonAlias`, int overflow and division by zero,
-  `==` on strings, a computed task name, `${...}` and unicode in text, input from another client, and a
-  failing task.
-- `CompileReportTest` (native-examples): every example compiles or says why not, and none crashes the
-  compiler.
+- `CompilerTest` (conductor-client): the definitions written, the checks, the failing branches, one
+  refusal per construct outside the language, and that no compiled definition has a task other than
+  the server's own and the code's workers.
+- `CompiledFidelityTest` (harness, a real server): each fixture runs native and compiled with the
+  same inputs and must end alike: decisions of every shape, early returns, nulls, int overflow and
+  division by zero, an index out of bounds, chars, doubles passed on (`3.0`, `-0.0`, `1e21`), a
+  computed task name, `${...}` and unicode in text, a failing task; and, for values from outside,
+  each kind of value a type does not admit, with the reason the run must fail with.
+- `CompileReportTest` (native-examples): every example compiles or says why not, and none crashes
+  the compiler.
 - `compiled.fuzz.CompiledFuzzTest` (harness, `./gradlew :harness:compiledFuzz -PfuzzSeed=N`): random
-  programs (calls, decisions of every kind, int and double arithmetic, text, nulls, enums, records, early
-  returns, throws), each run native and compiled with typed inputs and with raw JSON from another
-  client, compared on the outcome and on every task's input as its worker decodes it. Each seed's
-  sources, compiled definitions and report are in `build/fuzz/seed-<seed>`.
-- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 46 cases written to break the compiler
-  (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing, lambdas,
-  static state, crashes); each matches native, or is refused at start.
+  programs in the compiled language, each run native and compiled with typed inputs and with raw
+  JSON from another client, compared on the outcome and on every task's input.
+  `-PfuzzOutside=true` adds code outside the language, which must be refused and never crash the
+  compiler. Each seed's sources, definitions and report are in `build/fuzz/seed-<seed>`.
+- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): cases written to break the compiler
+  (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing,
+  lambdas, static state); each matches native, or is refused at start.
+
+`compiled.Outcomes` (harness) is the comparison all three server suites share: the same outcome, but
+for the two specified differences (the compiler's reason where the JVM throws; a value its type does
+not admit).

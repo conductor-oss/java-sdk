@@ -13,10 +13,7 @@
 package org.conductoross.conductor.sdk.internal.compiled;
 
 import java.lang.reflect.Type;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 import org.objectweb.asm.Handle;
@@ -38,34 +35,6 @@ sealed interface Value {
 
     /** A lambda the code made: its body is compiled where it is called, not run. */
     record Closure(Handle impl, List<Value> captured, Class<?> iface, String ifaceMethod) implements Value {}
-
-    /**
-     * A list or map the code built here and only adds to: its elements are values. Identity
-     * matters: it is the same object wherever it is referenced.
-     */
-    final class Fresh implements Value {
-        final boolean map;
-        final List<Value> items = new ArrayList<>();
-        final Map<Object, Value> entries = new LinkedHashMap<>();
-        final Class<?> javaType;
-        /** Held by a record or another collection: its contents were taken as they were then. */
-        boolean held;
-
-        Fresh(boolean map, Class<?> javaType) {
-            this.map = map;
-            this.javaType = javaType;
-        }
-
-        @Override
-        public boolean equals(Object o) {
-            return this == o;
-        }
-
-        @Override
-        public int hashCode() {
-            return System.identityHashCode(this);
-        }
-    }
 
     static Value of(Object v) {
         return new Concrete(v);

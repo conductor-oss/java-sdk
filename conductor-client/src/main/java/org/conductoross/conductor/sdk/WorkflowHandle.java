@@ -148,8 +148,7 @@ public final class WorkflowHandle<R> {
     /**
      * Why an execution failed, in the native engine's words: a compiled workflow fails on a task as
      * the server words it, {@code Task <id> failed with status: ... and reason: '...'}, which is told
-     * here as the code would have: {@code task <ref> <STATUS>: <reason>}; a glue task's reason is the
-     * code's own exception.
+     * here as the code would have: {@code task <ref> <STATUS>: <reason>}.
      */
     private String reasonOf(Workflow execution) {
         String reason = execution.getReasonForIncompletion();
@@ -179,9 +178,6 @@ public final class WorkflowHandle<R> {
                 }
                 if (t.getTaskId().equals(m.group(1))) {
                     String own = t.getReasonForIncompletion();
-                    if (String.valueOf(compiled.get("glueTask")).equals(t.getTaskDefName())) {
-                        return own;
-                    }
                     return "task " + nativeRefs.getOrDefault(ref, ref) + " " + t.getStatus()
                             + (own == null || own.isBlank() ? "" : ": " + own);
                 }

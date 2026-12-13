@@ -19,7 +19,6 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import org.conductoross.conductor.sdk.Conductor;
-import org.conductoross.conductor.sdk.Functions;
 import org.conductoross.conductor.sdk.WorkflowHandle;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -59,11 +58,11 @@ class CompiledFidelityTest {
     static void host() {
         hosted = LiveServer.get().conductor();
         conductor = hosted.conductor();
-        Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
+        Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
             Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
-            Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.CollectionsJavaChanges.class};
-        // a few threads per code and glue type: this suite's runs are few, and the server is shared
+            Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Doubles.class};
+        // a few threads per code: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
                 .tasks(new Fixtures.Tasks())
@@ -93,12 +92,23 @@ class CompiledFidelityTest {
                 .getWorkflow(run.workflowId(), false).getOutput();
     }
 
-    /** Runs started in pairs, native and compiled, all before any is awaited; then compared. */
+    /**
+     * Runs started in pairs, native and compiled, all before any is awaited; then compared. A pair
+     * ends alike (see {@link Outcomes}); a compiled run given a value its Java type does not admit
+     * fails where the value arrives, with the reason given here.
+     */
     private static final class Pairs {
         final List<WorkflowHandle<?>[]> runs = new ArrayList<>();
+        final Map<WorkflowHandle<?>, String> refusedValue = new java.util.IdentityHashMap<>();
 
         void same(Supplier<WorkflowHandle<?>> nativeRun, Supplier<WorkflowHandle<?>> compiledRun) {
             runs.add(new WorkflowHandle<?>[] {nativeRun.get(), compiledRun.get()});
+        }
+
+        /** A value from outside that the compiled run's type does not admit: it fails there, with this reason. */
+        void notAdmitted(Supplier<WorkflowHandle<?>> nativeRun, Supplier<WorkflowHandle<?>> compiledRun, String reason) {
+            same(nativeRun, compiledRun);
+            refusedValue.put(runs.get(runs.size() - 1)[1], reason);
         }
 
         void check() {
@@ -108,7 +118,13 @@ class CompiledFidelityTest {
                 String c = outcome(pair[1]);
                 report.add("native:   " + n + "\ncompiled: " + c);
                 System.out.println("native:   " + n + "\ncompiled: " + c);
-                assertEquals(n, c, String.join("\n\n", report));
+                String reason = refusedValue.get(pair[1]);
+                if (reason != null) {
+                    assertTrue(c.startsWith(Outcomes.FAILED + reason + " (Fixtures$"), "expected to fail with \"" + reason + "\":\n"
+                            + String.join("\n\n", report));
+                    continue;
+                }
+                assertTrue(Outcomes.alike(n, c), String.join("\n\n", report));
                 if (n.startsWith("result ")) {
                     // and the output as the server holds it, which other clients read: Java reads a
                     // number 1 as true, another client does not
@@ -166,54 +182,6 @@ class CompiledFidelityTest {
         report.check();
     }
 
-    /**
-     * A list or map Java changes in a loop or a try block reaches the next task as Java left it, and
-     * a list a record holds that the loop only reads keeps what it had. Each row: the workflow, its
-     * input, and the result both the native and the compiled run must give.
-     */
-    @Test
-    void collectionsJavaChangesInALoopOrATryBlock() {
-        record Row(String what, Functions.Fn1<Fixtures.CollectionsJavaChanges, String, String> nativeRun,
-                Functions.Fn1<Fixtures.CollectionsJavaChanges, String, String> compiledRun, String text, String expected) {}
-        List<Row> rows = List.of(
-                new Row("list filled in a loop", Fixtures.CollectionsJavaChanges::nativeLoopList,
-                        Fixtures.CollectionsJavaChanges::compiledLoopList, "abc", "[0, 1, 2]"),
-                new Row("list filled in a loop, no turns", Fixtures.CollectionsJavaChanges::nativeLoopList,
-                        Fixtures.CollectionsJavaChanges::compiledLoopList, "", "[]"),
-                new Row("map changed in a loop", Fixtures.CollectionsJavaChanges::nativeLoopMap,
-                        Fixtures.CollectionsJavaChanges::compiledLoopMap, "abc", "{k=v2}"),
-                new Row("map changed in a loop, no turns", Fixtures.CollectionsJavaChanges::nativeLoopMap,
-                        Fixtures.CollectionsJavaChanges::compiledLoopMap, "", "{k=init}"),
-                new Row("list changed in a try block", Fixtures.CollectionsJavaChanges::nativeTryList,
-                        Fixtures.CollectionsJavaChanges::compiledTryList, "abc", "[bc]"),
-                new Row("list changed in a catch block", Fixtures.CollectionsJavaChanges::nativeTryList,
-                        Fixtures.CollectionsJavaChanges::compiledTryList, "", "[none]"),
-                new Row("list a helper fills in a loop", Fixtures.CollectionsJavaChanges::nativeHelperList,
-                        Fixtures.CollectionsJavaChanges::compiledHelperList, "abc", "[a, h0, h1, h2]"),
-                new Row("list a record holds, only read in the loop", Fixtures.CollectionsJavaChanges::nativeHeldRead,
-                        Fixtures.CollectionsJavaChanges::compiledHeldRead, "abc", "{names=[a]} [0, 1, 2]"));
-        List<WorkflowHandle<String>[]> runs = new ArrayList<>();
-        for (Row row : rows) {
-            @SuppressWarnings("unchecked")
-            WorkflowHandle<String>[] pair = new WorkflowHandle[] {
-                conductor.start(row.nativeRun(), row.text()), conductor.start(row.compiledRun(), row.text())};
-            runs.add(pair);
-        }
-        List<String> report = new ArrayList<>();
-        boolean allMatch = true;
-        for (int i = 0; i < rows.size(); i++) {
-            Row row = rows.get(i);
-            String n = outcome(runs.get(i)[0]);
-            String c = outcome(runs.get(i)[1]);
-            boolean ok = n.equals("result " + row.expected()) && c.equals("result " + row.expected());
-            allMatch &= ok;
-            report.add(String.format("%s %-45s \"%s\"  expected %s%n      native:   %s%n      compiled: %s",
-                    ok ? "ok  " : "FAIL", row.what(), row.text(), row.expected(), n, c));
-        }
-        System.out.println(String.join("\n", report));
-        assertTrue(allMatch, String.join("\n", report));
-    }
-
     @Test
     void hello() {
         Pairs report = new Pairs();
@@ -232,15 +200,6 @@ class CompiledFidelityTest {
     }
 
     @Test
-    void glue() {
-        Pairs report = new Pairs();
-        for (String text : List.of("here is [code] for you", "nothing here")) {
-            report.same(() -> conductor.start(Fixtures.Glue::nativeRun, text), () -> conductor.start(Fixtures.Glue::compiledRun, text));
-        }
-        report.check();
-    }
-
-    @Test
     void nulls() {
         Pairs report = new Pairs();
         for (Account a : List.of(new Account("vip", new Customer("Ana", "gold")), new Account("a2", new Customer("Bo", null)),
@@ -253,11 +212,24 @@ class CompiledFidelityTest {
     @Test
     void resultsFromOutside() {
         Pairs report = new Pairs();
+        // what the SDK's own encoder writes for a Flag (a null component left out): the runs end alike
         for (String json : List.of("{\"on\": true, \"n\": 2, \"region\": \"EU\", \"label\": \"x\"}",
-                "{\"on\": \"true\", \"n\": 1.9, \"region\": \"US\", \"label\": 5}",
-                "{\"on\": 0, \"n\": \"7\"}", "{\"on\": \"1\"}", "{\"on\": true, \"region\": \"MARS\"}",
-                "{\"on\": false, \"label\": {\"a\": 1}}")) {
+                "{\"on\": false, \"n\": 7, \"region\": null}", "{\"on\": true, \"n\": 0}")) {
             report.same(() -> conductor.start(Fixtures.Outside::nativeRun, json), () -> conductor.start(Fixtures.Outside::compiledRun, json));
+        }
+        // what a Flag does not admit: the compiled run fails where the result arrives, and says which value
+        String at = "cf_raw.output"; // the task returns a map, which is its whole output
+        for (String[] row : new String[][] {
+            {"{\"on\": \"true\", \"n\": 1, \"region\": \"US\", \"label\": \"x\"}", at + ".on: expected boolean, got text"},
+            {"{\"on\": 0, \"n\": 7}", at + ".on: expected boolean, got the number 0"},
+            {"{\"on\": true, \"n\": 1.9}", at + ".n: expected int, got the number 1.9"},
+            {"{\"on\": true, \"n\": \"7\"}", at + ".n: expected int, got text"},
+            {"{\"on\": true}", at + ".n: expected int, got null"},
+            {"{\"on\": true, \"n\": 1, \"region\": \"MARS\"}", at + ".region: expected Region, got text"},
+            {"{\"on\": false, \"n\": 1, \"label\": {\"a\": 1}}", at + ".label: expected String, got an object"},
+            {"{\"on\": false, \"n\": 1, \"label\": 5}", at + ".label: expected String, got the number 5"}}) {
+            report.notAdmitted(() -> conductor.start(Fixtures.Outside::nativeRun, row[0]),
+                    () -> conductor.start(Fixtures.Outside::compiledRun, row[0]), row[1]);
         }
         report.check();
     }
@@ -286,9 +258,13 @@ class CompiledFidelityTest {
     @Test
     void indexes() {
         Pairs report = new Pairs();
-        report.same(() -> conductor.start(Fixtures.Indexes::nativeRun, List.of("a", "b", "c")),
-                () -> conductor.start(Fixtures.Indexes::compiledRun, List.of("a", "b", "c")));
+        // three items, and one: the index 2 is out of bounds, and both runs fail there
+        for (List<String> items : List.of(List.of("a", "b", "c"), List.of("a"))) {
+            report.same(() -> conductor.start(Fixtures.Indexes::nativeRun, items), () -> conductor.start(Fixtures.Indexes::compiledRun, items));
+        }
         report.check();
+        assertTrue(outcome(report.runs.get(1)[1]).startsWith(Outcomes.FAILED + "IndexOutOfBoundsException: index 2, size 1 (Fixtures$Indexes.compiledRun:"),
+                outcome(report.runs.get(1)[1]));
     }
 
     @Test
@@ -311,9 +287,6 @@ class CompiledFidelityTest {
         return tasks.stream().map(t -> String.valueOf(t.get("taskDefName"))).toList();
     }
 
-    /** In the name of a compiled run's own tasks, which Java runs: {@code <workflow>.v<n>.glue.<hash>}. */
-    private static final String GLUE_TASK = ".glue.";
-
     /**
      * The name and input of each task a worker of the fixtures ran, in order, as the server holds
      * it. The input is compared as a map: the order of its keys is not part of the value.
@@ -326,7 +299,7 @@ class CompiledFidelityTest {
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
         assertNotNull(tasks, "no tasks in " + workflowId);
         return tasks.stream().map(t -> new WorkerInput(String.valueOf(t.get("taskDefName")), t.get("inputData")))
-                .filter(t -> t.name().startsWith("cf_") && !t.name().contains(GLUE_TASK))
+                .filter(t -> t.name().startsWith("cf_"))
                 .toList();
     }
 
@@ -356,10 +329,58 @@ class CompiledFidelityTest {
     @Test
     void inputFromAnotherClient() {
         Pairs report = new Pairs();
-        for (Map<String, Object> in : List.<Map<String, Object>>of(Map.of("text", "abc"), Map.of("text", "abc", "times", "3"),
-                Map.of("text", 5, "times", 2), Map.of("text", Map.of("a", 1), "times", 1), Map.of("times", 2.9))) {
-            report.same(() -> conductor.attach(Fixtures.Values::nativeRun, startRaw("cf_values_native", in)),
-                    () -> conductor.attach(Fixtures.Values::compiledRun, startRaw("cf_values", in)));
+        // an input another client could send for (String text, int times). What the types admit is
+        // used as sent: a missing text is a null one
+        Map<String, Object> admitted = Map.of("times", 2);
+        report.same(() -> conductor.attach(Fixtures.Values::nativeRun, startRaw("cf_values_native", admitted)),
+                () -> conductor.attach(Fixtures.Values::compiledRun, startRaw("cf_values", admitted)));
+        // what they do not admit fails the compiled run before its first task, and says which value
+        record Row(Map<String, Object> in, String reason) {}
+        for (Row row : List.of(new Row(Map.of("text", "abc"), "workflow.input.times: expected int, got null"),
+                new Row(Map.of("text", "abc", "times", "3"), "workflow.input.times: expected int, got text"),
+                new Row(Map.of("text", 5, "times", 2), "workflow.input.text: expected String, got the number 5"),
+                new Row(Map.of("text", Map.of("a", 1), "times", 1), "workflow.input.text: expected String, got an object"),
+                new Row(Map.of("times", 2.9), "workflow.input.times: expected int, got the number 2.9"),
+                new Row(Map.of("text", "abc", "times", 3_000_000_000L), "workflow.input.times: expected int, got the number 3000000000"))) {
+            report.notAdmitted(() -> conductor.attach(Fixtures.Values::nativeRun, startRaw("cf_values_native", row.in())),
+                    () -> conductor.attach(Fixtures.Values::compiledRun, startRaw("cf_values", row.in())), row.reason());
+        }
+        report.check();
+        // and no task of a run that failed its input check ran
+        for (WorkflowHandle<?>[] pair : report.runs.subList(1, report.runs.size())) {
+            assertEquals(List.of(), workerInputs(pair[1].workflowId()), pair[1].workflowId());
+        }
+    }
+
+    /** Every task a compiled run made is the server's own or a worker's: none runs the workflow's Java. */
+    @Test
+    void aCompiledRunHasNoTaskThatRunsTheWorkflowsJava() {
+        WorkflowHandle<String> run = conductor.start(Fixtures.Values::compiledRun, "abc", 2);
+        assertEquals("result n=3 big=6000000 ratio=1", outcome(run));
+        Map<String, Object> wf = hosted.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET)
+                .path("/workflow/" + run.workflowId()).addQueryParam("includeTasks", "true").build(),
+                new TypeReference<Map<String, Object>>() {}).getData();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
+        for (Map<String, Object> task : tasks) {
+            String type = String.valueOf(task.get("taskType"));
+            assertTrue(List.of("SWITCH", "INLINE", "SET_VARIABLE", "JSON_JQ_TRANSFORM", "TERMINATE").contains(type)
+                    || List.of("cf_count", "cf_echo").contains(type), "a task neither the server nor a worker of the fixtures runs: " + task);
+        }
+    }
+
+    /** A double is compared, and passed on as it arrived: 3.0 stays 3.0, -0.0 stays -0.0. */
+    @Test
+    void doubles() {
+        Pairs report = new Pairs();
+        for (double rate : new double[] {3.0, 0.5, -0.0, 1e21, 0.1 + 0.2, Double.MIN_VALUE}) {
+            report.same(() -> conductor.start(Fixtures.Doubles::nativeRun, rate), () -> conductor.start(Fixtures.Doubles::compiledRun, rate));
+        }
+        for (WorkflowHandle<?>[] pair : report.runs) {
+            outcome(pair[0]);
+            outcome(pair[1]);
+            assertEquals(workerInputs(pair[0].workflowId()), workerInputs(pair[1].workflowId()),
+                    "native " + pair[0].workflowId() + ", compiled " + pair[1].workflowId());
         }
         report.check();
     }

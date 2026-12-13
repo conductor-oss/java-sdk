@@ -32,6 +32,7 @@ import servertest.LiveServer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The deterministic examples, 26 to 28, compiled and run by a real server. On their own: a compiled
@@ -76,7 +77,8 @@ class DeterministicExamplesServerTest {
                 conductor.start(LoanDecision::decide, new LoanDecision.Application("cy", 1_000, 10, 9_000)).result(WAIT));
         WorkflowFailedException e = assertThrows(WorkflowFailedException.class,
                 () -> conductor.start(LoanDecision::decide, new LoanDecision.Application("ana", 1_000, 0, 9_000)).result(WAIT));
-        assertEquals("FAILED: ArithmeticException: / by zero", e.getMessage());
+        // where the JVM would throw, the reason is the compiler's: the exception, and the line of the division
+        assertTrue(e.getMessage().matches("FAILED: ArithmeticException: / by zero \\(LoanDecision\\.decide:\\d+\\)"), e.getMessage());
     }
 
     @Test
