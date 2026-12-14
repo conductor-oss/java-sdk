@@ -130,6 +130,6 @@ glue that runs only its own region instead of the method from the top.
   returns, throws), each run native and compiled with typed inputs and with raw JSON from another
   client, compared on the outcome and on every task's input as its worker decodes it. Each seed's
   sources, compiled definitions and report are in `build/fuzz/seed-<seed>`.
-- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 52 cases written to break the compiler
+- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 53 cases written to break the compiler
   (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing, lambdas,
   static state, crashes); each matches native, or is refused at start.

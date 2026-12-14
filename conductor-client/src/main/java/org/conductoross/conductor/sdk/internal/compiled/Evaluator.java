@@ -1221,7 +1221,7 @@ final class Evaluator {
         states.forEach(x -> names.addAll(x.fields.keySet()));
         for (String field : names) {
             if (!states.stream().allMatch(x -> Value.same(x.fields.get(field), states.get(0).fields.get(field)))
-                    && !sameFresh(states.stream().map(x -> x.fields.get(field)).toList(), merged.fields.get(field), site)) {
+                    && !sameField(states, field, merged, site)) {
                 merged.fields.put(field, new Sym(new Expr.Tainted("a field the arms set differently", site), Object.class, true));
             }
         }
@@ -1240,6 +1240,25 @@ final class Evaluator {
 
     private boolean keepHeld(List<Value> values, Value merged, String site) {
         return values.stream().anyMatch(v -> v instanceof Fresh fr && fr.held) && sameFresh(values, merged, site);
+    }
+
+    private boolean sameField(List<State> states, String field, State merged, String site) {
+        List<Value> values = states.stream().map(x -> x.fields.get(field)).toList();
+        if (keepHeld(values, merged.fields.get(field), site)) {
+            return true;
+        }
+        boolean alone = states.stream().allMatch(x -> {
+            Value v = x.fields.get(field);
+            List<Value> others = new ArrayList<>(Arrays.asList(x.locals));
+            others.addAll(x.stack);
+            x.fields.forEach((k, o) -> {
+                if (!k.equals(field)) {
+                    others.add(o);
+                }
+            });
+            return others.stream().noneMatch(o -> o == v || o instanceof Closure c && c.captured().contains(v));
+        });
+        return alone && sameFresh(values, merged.fields.get(field), site);
     }
 
     private boolean sameFresh(List<Value> values, Value merged, String site) {
@@ -1871,7 +1890,7 @@ final class Evaluator {
         names.addAll(b.fields.keySet());
         for (String field : names) {
             if (!Value.same(a.fields.get(field), b.fields.get(field))
-                    && !sameFresh(Arrays.asList(a.fields.get(field), b.fields.get(field)), m.fields.get(field), site)) {
+                    && !sameField(List.of(a, b), field, m, site)) {
                 m.fields.put(field, new Sym(new Expr.Tainted("computed by Java on more than one path", site), Object.class, true));
             }
         }

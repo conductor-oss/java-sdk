@@ -1074,6 +1074,45 @@ class CompilerTest {
         assertFalse(tasks(held("hd_not_held_if_with_calls")).isEmpty());
     }
 
+    public static class FieldAlias {
+        private final HeldTasks tasks;
+        private List<String> tags;
+
+        public FieldAlias(HeldTasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_field_alias_after_silent")
+        public String afterSilent(@InputParam("n") int n) {
+            List<String> t = new ArrayList<>();
+            t.add("a");
+            this.tags = t;
+            String s;
+            if (n > 3) {
+                s = "big";
+            } else {
+                s = "small";
+            }
+            t.add("z");
+            tasks.one(s);
+            return tasks.tags(this.tags);
+        }
+
+        @Workflow(name = "ct_field_alias_after_calls")
+        public String afterCalls(@InputParam("n") int n) {
+            this.tags = new ArrayList<>();
+            this.tags.add("a");
+            List<String> t = this.tags;
+            if (n > 3) {
+                tasks.one("x");
+            } else {
+                tasks.two("y");
+            }
+            t.add("z");
+            return tasks.tags(this.tags);
+        }
+    }
+
     private static List<Object> greetNames(List<Map<String, Object>> tasks) {
         List<Object> names = new ArrayList<>();
         Entries.forEachEntry(tasks, e -> {
@@ -1086,14 +1125,15 @@ class CompilerTest {
 
     @Test
     void aFieldTheArmsSetDifferentlyIsReadThroughJava() {
-        for (Class<?> type : List.of(FieldArms.class, FieldSwitch.class)) {
+        Map<Class<?>, List<String>> arms = Map.of(FieldArms.class, List.of("big", "small"), FieldSwitch.class, List.of("one", "two", "five"));
+        arms.forEach((type, values) -> {
             List<Map<String, Object>> tasks = tasks(compile(type));
             assertTrue(all(tasks, "type").contains("SWITCH"), String.valueOf(tasks));
             List<Object> names = greetNames(tasks);
             assertEquals(1, names.size(), String.valueOf(tasks));
             assertTrue(String.valueOf(names.get(0)).matches("\\$\\{glue_\\d+\\.output\\.input\\.name}"), String.valueOf(names));
-            assertFalse(String.valueOf(tasks).contains("big") || String.valueOf(tasks).contains("one"), String.valueOf(tasks));
-        }
+            values.forEach(v -> assertFalse(String.valueOf(tasks).contains(v), v + " in " + tasks));
+        });
     }
 
     @Test
@@ -1107,7 +1147,7 @@ class CompilerTest {
     }
 
     @Test
-    void aFieldTheArmsLeaveAloneStillFoldsIntoTheValue() {
+    void anIfThatLeavesAFieldAloneStillFolds() {
         Compiler.Compiled c = compile(FieldSame.class);
         List<Map<String, Object>> tasks = tasks(c);
         assertTrue(all(tasks, "taskReferenceName").contains("compute"), String.valueOf(tasks));
@@ -1169,13 +1209,23 @@ class CompilerTest {
     }
 
     @Test
-    void aFieldListTheArmsLeaveAloneStaysOneInline() {
+    void anIfThatLeavesAListFieldAloneStillFolds() {
         Compiler.Compiled c = fieldListSame("ct_field_list_same");
         List<Map<String, Object>> tasks = tasks(c);
         assertTrue(all(tasks, "taskReferenceName").contains("compute"), String.valueOf(tasks));
         assertFalse(all(tasks, "type").contains("SWITCH"), String.valueOf(tasks));
         assertNull(c.gluePoints.values().stream().filter(p -> !p.frontiers.isEmpty()).findFirst().orElse(null));
         assertEquals(List.of(Map.of("tags", List.of("a"))), tagsInputs(tasks));
+    }
+
+    @Test
+    void aFieldListALocalAlsoHoldsIsReadThroughJavaAfterAChangeThroughTheLocal() {
+        for (String workflow : List.of("ct_field_alias_after_silent", "ct_field_alias_after_calls")) {
+            List<Object> tags = tagsInputs(tasks(Compiler.compile(
+                    WorkflowSpec.of(FieldAlias.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow())));
+            assertEquals(1, tags.size(), workflow + " " + tags);
+            assertTrue(String.valueOf(((Map<?, ?>) tags.get(0)).get("tags")).startsWith("${glue_"), workflow + " " + tags);
+        }
     }
 
     @Test

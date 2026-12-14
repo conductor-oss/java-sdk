@@ -36,6 +36,7 @@ They come in three packages:
 | [Reusing workers](src/main/java/examples/Reuse.java) | a workflow that hosts no task of its own: it calls workers another team already runs ([`ExistingWorkers`](src/main/java/examples/ExistingWorkers.java)), by name and through a typed interface, in a task domain |
 | [repeatUntil with @OutputParam](src/main/java/examples/RepeatUntilOutputParam.java) | `repeatUntil` on a task that names its result with `@OutputParam` |
 | [Record with a list](src/main/java/examples/RecordWithList.java) | a compiled workflow whose arms each add to a list and put it in a record, then change the list after the decision: the task gets the record with the change, as native |
+| [Field set in arms](src/main/java/examples/FieldSetInArms.java) | a compiled workflow whose arms set a field differently, with no task in them: the task gets the field the arm that ran set, as native |
 
 ### Agentic
 

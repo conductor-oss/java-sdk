@@ -883,6 +883,76 @@ public final class AdversarialFixtures {
         }
     }
 
+    public static class FieldAliasAfterSilent {
+        private List<String> items;
+
+        @Workflow(name = "adv_field_alias_silent_native")
+        public String nativeRun(@InputParam("n") int n) {
+            List<String> t = new java.util.ArrayList<>();
+            t.add("a");
+            this.items = t;
+            String s;
+            if (n > 3) {
+                s = "big";
+            } else {
+                s = "small";
+            }
+            t.add("z");
+            task("adv_echo").input("text", s).as(String.class);
+            return task("adv_names").input("names", this.items).as(String.class);
+        }
+
+        @Workflow(name = "adv_field_alias_silent", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            List<String> t = new java.util.ArrayList<>();
+            t.add("a");
+            this.items = t;
+            String s;
+            if (n > 3) {
+                s = "big";
+            } else {
+                s = "small";
+            }
+            t.add("z");
+            task("adv_echo").input("text", s).as(String.class);
+            return task("adv_names").input("names", this.items).as(String.class);
+        }
+    }
+
+    public static class FieldAliasAfterCalls {
+        private List<String> items;
+
+        @Workflow(name = "adv_field_alias_calls_native")
+        public String nativeRun(@InputParam("n") int n) {
+            this.items = new java.util.ArrayList<>();
+            this.items.add("a");
+            List<String> t = this.items;
+            if (n > 3) {
+                task("adv_echo").input("text", "x").as(String.class);
+            } else {
+                task("adv_count").input("text", "y").as(Integer.class);
+            }
+            t.add("z");
+            task("adv_echo").input("text", "after").as(String.class);
+            return task("adv_names").input("names", this.items).as(String.class);
+        }
+
+        @Workflow(name = "adv_field_alias_calls", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            this.items = new java.util.ArrayList<>();
+            this.items.add("a");
+            List<String> t = this.items;
+            if (n > 3) {
+                task("adv_echo").input("text", "x").as(String.class);
+            } else {
+                task("adv_count").input("text", "y").as(Integer.class);
+            }
+            t.add("z");
+            task("adv_echo").input("text", "after").as(String.class);
+            return task("adv_names").input("names", this.items).as(String.class);
+        }
+    }
+
     public static class HeldInOneArm {
         @Workflow(name = "adv_held_in_one_arm_native")
         public String nativeRun(@InputParam("n") int n) {
