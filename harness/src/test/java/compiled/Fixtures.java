@@ -13,6 +13,8 @@
 package compiled;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -108,6 +110,16 @@ public final class Fixtures {
             return String.valueOf(marks);
         }
 
+        @WorkerTask("cf_tagged")
+        public String tagged(@InputParam("tagged") Tagged tagged) {
+            return String.valueOf(tagged);
+        }
+
+        @WorkerTask("cf_names")
+        public String names(@InputParam("names") List<String> names) {
+            return String.valueOf(names);
+        }
+
         @WorkerTask(value = "cf_fail", retryCount = 0)
         public String fail(@InputParam("why") String why) {
             throw new IllegalStateException(why);
@@ -123,6 +135,8 @@ public final class Fixtures {
     public record Customer(String name, String tier) {}
 
     public record Badge(char mark, String text) {}
+
+    public record Tagged(String id, List<String> tags) {}
 
     public record Account(String id, Customer customer) {}
 
@@ -763,6 +777,280 @@ public final class Fixtures {
             boolean empty = text.isEmpty();
             String before = tasks.echo("before");
             return tasks.echo(before + " " + ratio + " " + empty);
+        }
+    }
+
+    // ------------------------------------------------------------------ a try block or a loop only Java runs
+
+    public static class Skipped {
+        private final Tasks tasks;
+
+        public Skipped(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        static void atMostTwo(int i) {
+            if (i > 1) {
+                throw new IllegalStateException("too many");
+            }
+        }
+
+        @Workflow(name = "cf_skipped_catch_native")
+        public String nativeCatch(@InputParam("s") String s) {
+            boolean ok = true;
+            try {
+                Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                ok = false;
+            }
+            if (ok) {
+                return tasks.echo("number");
+            }
+            return tasks.shout("text");
+        }
+
+        @Workflow(name = "cf_skipped_catch", compiled = true)
+        public String compiledCatch(@InputParam("s") String s) {
+            boolean ok = true;
+            try {
+                Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                ok = false;
+            }
+            if (ok) {
+                return tasks.echo("number");
+            }
+            return tasks.shout("text");
+        }
+
+        @Workflow(name = "cf_skipped_other_catch_native")
+        public String nativeOtherCatch(@InputParam("s") String s) {
+            try {
+                Integer.parseInt(s);
+            } catch (IllegalStateException e) {
+                s = "caught";
+            }
+            return tasks.echo("after " + s);
+        }
+
+        @Workflow(name = "cf_skipped_other_catch", compiled = true)
+        public String compiledOtherCatch(@InputParam("s") String s) {
+            try {
+                Integer.parseInt(s);
+            } catch (IllegalStateException e) {
+                s = "caught";
+            }
+            return tasks.echo("after " + s);
+        }
+
+        @Workflow(name = "cf_skipped_finally_native")
+        public String nativeFinally(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                v = -1;
+            } finally {
+                v++;
+            }
+            return tasks.echo("v" + v);
+        }
+
+        @Workflow(name = "cf_skipped_finally", compiled = true)
+        public String compiledFinally(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                v = -1;
+            } finally {
+                v++;
+            }
+            return tasks.echo("v" + v);
+        }
+
+        @Workflow(name = "cf_skipped_list_native")
+        public String nativeList(@InputParam("n") int n) {
+            List<String> items = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                items.add("x");
+            }
+            return tasks.names(items);
+        }
+
+        @Workflow(name = "cf_skipped_list", compiled = true)
+        public String compiledList(@InputParam("n") int n) {
+            List<String> items = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                items.add("x");
+            }
+            return tasks.names(items);
+        }
+
+        @Workflow(name = "cf_skipped_map_native")
+        public String nativeMap(@InputParam("n") int n) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k0", "v");
+            int i = 0;
+            while (i < n) {
+                i++;
+                m.put("k" + i, "v");
+            }
+            return tasks.echo("size " + m.size());
+        }
+
+        @Workflow(name = "cf_skipped_map", compiled = true)
+        public String compiledMap(@InputParam("n") int n) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k0", "v");
+            int i = 0;
+            while (i < n) {
+                i++;
+                m.put("k" + i, "v");
+            }
+            return tasks.echo("size " + m.size());
+        }
+
+        @Workflow(name = "cf_skipped_empty_native")
+        public String nativeEmpty(@InputParam("n") int n) {
+            List<String> items = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                items.add("x");
+            }
+            if (items.isEmpty()) {
+                return tasks.echo("none");
+            }
+            return tasks.shout("some");
+        }
+
+        @Workflow(name = "cf_skipped_empty", compiled = true)
+        public String compiledEmpty(@InputParam("n") int n) {
+            List<String> items = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                items.add("x");
+            }
+            if (items.isEmpty()) {
+                return tasks.echo("none");
+            }
+            return tasks.shout("some");
+        }
+
+        @Workflow(name = "cf_skipped_helper_native")
+        public String nativeHelper(@InputParam("n") int n) {
+            for (int i = 0; i < n; i++) {
+                atMostTwo(i);
+            }
+            return tasks.echo("after");
+        }
+
+        @Workflow(name = "cf_skipped_helper", compiled = true)
+        public String compiledHelper(@InputParam("n") int n) {
+            for (int i = 0; i < n; i++) {
+                atMostTwo(i);
+            }
+            return tasks.echo("after");
+        }
+
+        @Workflow(name = "cf_skipped_counter_native")
+        public String nativeCounter(@InputParam("n") int n) {
+            int count = 0;
+            for (int i = 0; i < n; i++) {
+                count++;
+            }
+            if (count > 2) {
+                return tasks.shout("big");
+            }
+            return tasks.echo("small");
+        }
+
+        @Workflow(name = "cf_skipped_counter", compiled = true)
+        public String compiledCounter(@InputParam("n") int n) {
+            int count = 0;
+            for (int i = 0; i < n; i++) {
+                count++;
+            }
+            if (count > 2) {
+                return tasks.shout("big");
+            }
+            return tasks.echo("small");
+        }
+
+        @Workflow(name = "cf_skipped_held_untouched_native")
+        public String nativeHeldUntouched(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            Tagged tagged = new Tagged("x1", tags);
+            int sum = 0;
+            for (int i = 0; i < n; i++) {
+                sum += i;
+            }
+            tasks.echo("sum " + sum);
+            return tasks.tagged(tagged);
+        }
+
+        @Workflow(name = "cf_skipped_held_untouched", compiled = true)
+        public String compiledHeldUntouched(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            Tagged tagged = new Tagged("x1", tags);
+            int sum = 0;
+            for (int i = 0; i < n; i++) {
+                sum += i;
+            }
+            tasks.echo("sum " + sum);
+            return tasks.tagged(tagged);
+        }
+
+        @Workflow(name = "cf_skipped_resource_native")
+        public String nativeResource(@InputParam("s") String s) {
+            String t;
+            try (java.io.StringReader r = new java.io.StringReader(s)) {
+                if (s.startsWith("c")) {
+                    r.close();
+                }
+                t = "" + (char) r.read() + Integer.parseInt(s.substring(1));
+            } catch (java.io.IOException e) {
+                t = "io";
+            }
+            return tasks.echo(t);
+        }
+
+        @Workflow(name = "cf_skipped_resource", compiled = true)
+        public String compiledResource(@InputParam("s") String s) {
+            String t;
+            try (java.io.StringReader r = new java.io.StringReader(s)) {
+                if (s.startsWith("c")) {
+                    r.close();
+                }
+                t = "" + (char) r.read() + Integer.parseInt(s.substring(1));
+            } catch (java.io.IOException e) {
+                t = "io";
+            }
+            return tasks.echo(t);
+        }
+
+        @Workflow(name = "cf_skipped_rethrow_native")
+        public String nativeRethrow(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                v = -1;
+                throw e;
+            }
+            return tasks.echo("v" + v);
+        }
+
+        @Workflow(name = "cf_skipped_rethrow", compiled = true)
+        public String compiledRethrow(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                v = -1;
+                throw e;
+            }
+            return tasks.echo("v" + v);
         }
     }
 }

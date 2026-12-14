@@ -967,6 +967,349 @@ class CompilerTest {
         }
     }
 
+    public static class Skipped {
+        private final HeldTasks tasks;
+
+        public Skipped(HeldTasks tasks) {
+            this.tasks = tasks;
+        }
+
+        static void check(int i) {
+            if (i > 1) {
+                throw new IllegalStateException("too many");
+            }
+        }
+
+        @Workflow(name = "sk_catch")
+        public String catchSets(@InputParam("s") String s) {
+            boolean ok = true;
+            try {
+                Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                ok = false;
+            }
+            if (ok) {
+                return tasks.one("number");
+            }
+            return tasks.two("text");
+        }
+
+        @Workflow(name = "sk_loop_list")
+        public String loopList(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                tags.add("x");
+            }
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "sk_loop_map")
+        public String loopMap(@InputParam("n") int n) {
+            Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("k0", "v");
+            int i = 0;
+            while (i < n) {
+                i++;
+                m.put("k" + i, "v");
+            }
+            return tasks.map(m);
+        }
+
+        @Workflow(name = "sk_loop_empty")
+        public String loopEmpty(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                tags.add("x");
+            }
+            if (tags.isEmpty()) {
+                return tasks.one("none");
+            }
+            return tasks.two("some");
+        }
+
+        @Workflow(name = "sk_loop_field")
+        public String loopField(@InputParam("n") int n) {
+            this.seen = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                this.seen.add("x");
+            }
+            return tasks.tags(this.seen);
+        }
+
+        private List<String> seen;
+
+        @Workflow(name = "sk_helper_throws")
+        public String helperThrows(@InputParam("n") int n) {
+            for (int i = 0; i < n; i++) {
+                check(i);
+            }
+            return tasks.one("after");
+        }
+
+        @Workflow(name = "sk_other_catch")
+        public String otherCatch(@InputParam("s") String s) {
+            try {
+                Integer.parseInt(s);
+            } catch (IllegalStateException e) {
+                s = "caught";
+            }
+            return tasks.one("after");
+        }
+
+        @Workflow(name = "sk_catch_task")
+        public String catchTask(@InputParam("s") String s) {
+            try {
+                Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                tasks.one("in the catch");
+            }
+            return tasks.two("after");
+        }
+
+        @Workflow(name = "sk_catch_returns")
+        public String catchReturns(@InputParam("s") String s) {
+            try {
+                Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                return "not a number";
+            }
+            return tasks.two("after");
+        }
+
+        @Workflow(name = "sk_catch_throws")
+        public String catchThrows(@InputParam("s") String s) {
+            try {
+                Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                throw new IllegalStateException("not a number: " + s);
+            }
+            return tasks.two("after");
+        }
+
+        @Workflow(name = "sk_loop_catch_returns")
+        public String loopCatchReturns(@InputParam("n") int n, @InputParam("s") String s) {
+            int sum = 0;
+            for (int i = 0; i < n; i++) {
+                try {
+                    sum += Integer.parseInt(s);
+                } catch (NumberFormatException e) {
+                    return "stopped in the loop";
+                }
+            }
+            return tasks.two("sum " + sum);
+        }
+
+        @Workflow(name = "sk_held_loop")
+        public String heldLoop(@InputParam("n") int n) {
+            List<String> loopTags = new ArrayList<>();
+            Box box = new Box("x1", loopTags);
+            for (int i = 0; i < n; i++) {
+                loopTags.add("x");
+            }
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "sk_held_try")
+        public String heldTry(@InputParam("s") String s) {
+            List<String> tryTags = new ArrayList<>();
+            Box box = new Box("x1", tryTags);
+            try {
+                tryTags.add(String.valueOf(Integer.parseInt(s)));
+            } catch (NumberFormatException e) {
+                tryTags.add("bad");
+            }
+            return tasks.box(box);
+        }
+
+        static void touch(Box box) {
+            box.tags().add("x");
+        }
+
+        @Workflow(name = "sk_held_untouched")
+        public String heldUntouched(@InputParam("n") int n) {
+            List<String> doneTags = new ArrayList<>();
+            doneTags.add("a");
+            Box box = new Box("x1", doneTags);
+            int sum = 0;
+            for (int i = 0; i < n; i++) {
+                sum += i;
+            }
+            tasks.one("sum " + sum);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "sk_held_untouched_try")
+        public String heldUntouchedTry(@InputParam("s") String s) {
+            List<String> doneTags = new ArrayList<>();
+            doneTags.add("a");
+            Box box = new Box("x1", doneTags);
+            int v;
+            try {
+                v = Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                v = -1;
+            }
+            tasks.one("v " + v);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "sk_held_record_loop")
+        public String heldRecordLoop(@InputParam("n") int n) {
+            List<String> recordTags = new ArrayList<>();
+            Box box = new Box("x1", recordTags);
+            for (int i = 0; i < n; i++) {
+                box.tags().add("x");
+            }
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "sk_held_helper_loop")
+        public String heldHelperLoop(@InputParam("n") int n) {
+            List<String> helperTags = new ArrayList<>();
+            Box box = new Box("x1", helperTags);
+            for (int i = 0; i < n; i++) {
+                touch(box);
+            }
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "sk_held_field_loop")
+        public String heldFieldLoop(@InputParam("n") int n) {
+            this.seen = new ArrayList<>();
+            Box box = new Box("x1", this.seen);
+            for (int i = 0; i < n; i++) {
+                fill();
+            }
+            return tasks.box(box);
+        }
+
+        void fill() {
+            seen.add("x");
+        }
+
+        @Workflow(name = "sk_resource")
+        public String resource(@InputParam("s") String s) {
+            String t;
+            try (java.io.StringReader r = new java.io.StringReader(s)) {
+                t = "" + (char) r.read();
+            } catch (java.io.IOException e) {
+                t = "io";
+            }
+            return tasks.one(t);
+        }
+
+        @Workflow(name = "sk_rethrow")
+        public String rethrow(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                v = -1;
+                throw e;
+            }
+            return tasks.one("v" + v);
+        }
+
+        @Workflow(name = "sk_catch_breaks")
+        public String catchBreaks(@InputParam("s") String s) {
+            done: {
+                try {
+                    Integer.parseInt(s);
+                } catch (NumberFormatException e) {
+                    break done;
+                }
+                tasks.one("parsed");
+            }
+            return tasks.two("end");
+        }
+
+        @Workflow(name = "sk_catch_continues")
+        public String catchContinues(@InputParam("s") String s) {
+            int parsed = 0;
+            for (String part : s.split(",")) {
+                try {
+                    Integer.parseInt(part);
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                parsed++;
+            }
+            return tasks.one("parsed " + parsed);
+        }
+
+        @Workflow(name = "sk_finally_returns")
+        public String finallyReturns(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } finally {
+                if (s.isEmpty()) {
+                    return "empty";
+                }
+            }
+            return tasks.one("v" + v);
+        }
+
+        @Workflow(name = "sk_try_returns")
+        public String tryReturns(@InputParam("s") String s) {
+            String t = s;
+            try {
+                return "n" + Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                t = "bad";
+            }
+            return tasks.one(t);
+        }
+
+        @Workflow(name = "sk_cast_rethrow")
+        public String castRethrow(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } catch (RuntimeException e) {
+                throw (IllegalArgumentException) e;
+            }
+            return tasks.one("v" + v);
+        }
+
+        @Workflow(name = "sk_finally")
+        public String withFinally(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                v = -1;
+            } finally {
+                v++;
+            }
+            return tasks.one("v" + v);
+        }
+    }
+
+    private static Compiler.Compiled skipped(String workflow) {
+        return Compiler.compile(WorkflowSpec.of(Skipped.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow());
+    }
+
+    private static CompileRefusal.Refusal skippedRefusal(String workflow) {
+        WorkflowSpec spec = WorkflowSpec.of(Skipped.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow();
+        return assertThrows(CompileRefusal.class, () -> Compiler.compile(spec), workflow).refusals().get(0);
+    }
+
+    private static Object inputOf(Compiler.Compiled c, String taskName, String key) {
+        List<Object> inputs = new ArrayList<>();
+        Entries.forEachEntry(tasks(c), e -> {
+            if (taskName.equals(e.get("name"))) {
+                inputs.add(((Map<?, ?>) e.get("inputParameters")).get(key));
+            }
+        });
+        assertEquals(1, inputs.size(), String.valueOf(tasks(c)));
+        return inputs.get(0);
+    }
+
+    private static Evaluator.GluePoint decidingGlue(Compiler.Compiled c) {
+        return c.gluePoints.values().stream().filter(p -> !p.frontiers.isEmpty()).findFirst().orElseThrow();
+    }
+
     private static Compiler.Compiled escapes(String workflow) {
         return Compiler.compile(WorkflowSpec.of(Escapes.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow());
     }
@@ -1485,6 +1828,142 @@ class CompilerTest {
     }
 
     @Test
+    void aCatchThatSetsALocalSendsTheDecisionToGlue() {
+        Compiler.Compiled c = skipped("sk_catch");
+        assertEquals(Set.of("hd_one", "hd_two"), Set.copyOf(decidingGlue(c).frontiers.values()));
+        assertTrue(c.notes.stream().anyMatch(n -> n.contains("runs a try block") && n.contains("a glue task decides it")),
+                c.notes.toString());
+    }
+
+    @Test
+    void aListFilledInALoopReachesTheTaskThroughGlue() {
+        Compiler.Compiled c = skipped("sk_loop_list");
+        assertTrue(String.valueOf(inputOf(c, "hd_tags", "tags")).matches("\\$\\{glue_\\d+\\.output\\.input\\.tags}"),
+                String.valueOf(tasks(c)));
+    }
+
+    @Test
+    void aMapFilledInALoopReachesTheTaskThroughGlue() {
+        Compiler.Compiled c = skipped("sk_loop_map");
+        assertTrue(String.valueOf(inputOf(c, "hd_map", "m")).matches("\\$\\{glue_\\d+\\.output\\.input\\.m}"), String.valueOf(tasks(c)));
+    }
+
+    @Test
+    void aListInAFieldFilledInALoopReachesTheTaskThroughGlue() {
+        Compiler.Compiled c = skipped("sk_loop_field");
+        assertTrue(String.valueOf(inputOf(c, "hd_tags", "tags")).matches("\\$\\{glue_\\d+\\.output\\.input\\.tags}"),
+                String.valueOf(tasks(c)));
+    }
+
+    @Test
+    void aListFilledInALoopSendsTheDecisionOnItToGlue() {
+        Compiler.Compiled c = skipped("sk_loop_empty");
+        assertEquals(Set.of("hd_one", "hd_two"), Set.copyOf(decidingGlue(c).frontiers.values()));
+        assertTrue(c.notes.stream().anyMatch(n -> n.contains("runs a loop")), c.notes.toString());
+    }
+
+    @Test
+    void aHelperThatThrowsInALoopOwesTheNextCall() {
+        Compiler.Compiled c = skipped("sk_helper_throws");
+        List<String> refs = all(tasks(c), "taskReferenceName");
+        assertTrue(refs.subList(0, refs.indexOf("hd_one")).stream().anyMatch(r -> r.matches("glue_\\d+")), refs.toString());
+        assertTrue(c.gluePoints.values().stream().anyMatch(p -> p.mayThrow), refs.toString());
+    }
+
+    @Test
+    void aTryThatCatchesAnotherExceptionOwesTheNextCall() {
+        Compiler.Compiled c = skipped("sk_other_catch");
+        List<String> refs = all(tasks(c), "taskReferenceName");
+        assertTrue(refs.subList(0, refs.indexOf("hd_one")).stream().anyMatch(r -> r.matches("glue_\\d+")), refs.toString());
+        assertTrue(c.gluePoints.values().stream().anyMatch(p -> p.mayThrow), refs.toString());
+    }
+
+    @Test
+    void aTaskCallInsideACatchIsRefused() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_catch_task");
+        assertEquals("CompilerTest$Skipped.catchTask:" + lineOf("tasks.one(\"in the catch\");"), r.site());
+        assertEquals("a catch block that calls a task or the server is not compiled yet", r.reason());
+        assertEquals("keep this workflow native", r.suggestion());
+    }
+
+    @Test
+    void aCatchThatReturnsIsRefused() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_catch_returns");
+        assertEquals("CompilerTest$Skipped.catchReturns:" + lineOf("return \"not a number\";"), r.site());
+        assertEquals("a catch block that returns or throws is not compiled yet", r.reason());
+        assertEquals("keep this workflow native", r.suggestion());
+    }
+
+    @Test
+    void aCatchThatThrowsIsRefused() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_catch_throws");
+        assertEquals("CompilerTest$Skipped.catchThrows:" + lineOf("throw new IllegalStateException(\"not a number: \" + s);"), r.site());
+        assertEquals("a catch block that returns or throws is not compiled yet", r.reason());
+        assertEquals("keep this workflow native", r.suggestion());
+    }
+
+    @Test
+    void aCatchThatReturnsInsideALoopIsRefused() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_loop_catch_returns");
+        assertEquals("CompilerTest$Skipped.loopCatchReturns:" + lineOf("return \"stopped in the loop\";"), r.site());
+        assertEquals("a catch block that returns or throws is not compiled yet", r.reason());
+    }
+
+    @Test
+    void aHeldListBeforeALoopIsRefused() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_held_loop");
+        assertEquals("CompilerTest$Skipped.heldLoop", r.site().substring(0, r.site().indexOf(':')));
+        assertEquals("a loop or try block after a list or map was put in a record or another collection", r.reason());
+        assertEquals("finish the list before you make the record", r.suggestion());
+    }
+
+    @Test
+    void aHeldListBeforeATryIsRefused() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_held_try");
+        assertEquals("CompilerTest$Skipped.heldTry:" + lineOf("tryTags.add(String.valueOf(Integer.parseInt(s)));"), r.site());
+        assertEquals("a loop or try block after a list or map was put in a record or another collection", r.reason());
+        assertEquals("finish the list before you make the record", r.suggestion());
+    }
+
+    @Test
+    void aTryWithFinallyCompiles() {
+        Compiler.Compiled c = skipped("sk_finally");
+        assertTrue(String.valueOf(inputOf(c, "hd_one", "x")).matches("\\$\\{glue_\\d+\\.output\\.input\\.x}"), String.valueOf(tasks(c)));
+    }
+
+    @Test
+    void aHeldListALoopOrTryDoesNotReachStaysAConstant() {
+        for (String workflow : List.of("sk_held_untouched", "sk_held_untouched_try")) {
+            Compiler.Compiled c = skipped(workflow);
+            assertEquals(Map.of("id", "x1", "tags", List.of("a")), inputOf(c, "hd_box", "box"), String.valueOf(tasks(c)));
+        }
+    }
+
+    @Test
+    void aLoopThatReachesAHeldListThroughItsHolderIsRefused() {
+        for (String[] w : List.of(new String[] {"sk_held_record_loop", "heldRecordLoop"}, new String[] {"sk_held_helper_loop", "heldHelperLoop"},
+                new String[] {"sk_held_field_loop", "heldFieldLoop"})) {
+            CompileRefusal.Refusal r = skippedRefusal(w[0]);
+            assertEquals("CompilerTest$Skipped." + w[1], r.site().substring(0, r.site().indexOf(':')));
+            assertEquals("a loop or try block after a list or map was put in a record or another collection", r.reason());
+            assertEquals("finish the list before you make the record", r.suggestion());
+        }
+    }
+
+    @Test
+    void aTryWithResourcesCompiles() {
+        Compiler.Compiled c = skipped("sk_resource");
+        assertTrue(String.valueOf(inputOf(c, "hd_one", "x")).matches("\\$\\{glue_\\d+\\.output\\.input\\.x}"), String.valueOf(tasks(c)));
+    }
+
+    @Test
+    void aCatchThatThrowsWhatItCaughtCompiles() {
+        Compiler.Compiled c = skipped("sk_rethrow");
+        assertTrue(String.valueOf(inputOf(c, "hd_one", "x")).matches("\\$\\{glue_\\d+\\.output\\.input\\.x}"), String.valueOf(tasks(c)));
+        assertTrue(c.gluePoints.values().stream().anyMatch(g -> g.mayThrow), String.valueOf(tasks(c)));
+    }
+
+    @Test
     void aListOnlyOneArmPutsInARecordStillCompiles() {
         List<Object> tags = new ArrayList<>();
         Entries.forEachEntry(tasks(held("hd_one_arm_holds")), e -> {
@@ -1625,5 +2104,38 @@ class CompilerTest {
     @Test
     void aHeldListPassedToAHelperThatOnlyReadsItIsRefused() {
         assertRefusedAtTheEscape("es_count_after_decision", "countAfterDecision", "tasks.one(\"c\" + count(countedTags));");
+    }
+
+    @Test
+    void aCatchThatJumpsOutOfItsTryIsRefused() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_catch_breaks");
+        assertEquals("CompilerTest$Skipped.catchBreaks:" + lineOf("break done;"), r.site());
+        assertEquals("a catch block that jumps out of its try is not compiled yet", r.reason());
+        assertEquals("keep this workflow native", r.suggestion());
+    }
+
+    @Test
+    void aCatchThatContinuesItsLoopCompiles() {
+        Compiler.Compiled c = skipped("sk_catch_continues");
+        assertTrue(String.valueOf(inputOf(c, "hd_one", "x")).matches("\\$\\{glue_\\d+\\.output\\.input\\.x}"), String.valueOf(tasks(c)));
+    }
+
+    @Test
+    void aFinallyThatReturnsCompiles() {
+        Compiler.Compiled c = skipped("sk_finally_returns");
+        assertTrue(String.valueOf(inputOf(c, "hd_one", "x")).matches("\\$\\{glue_\\d+\\.output\\.input\\.x}"), String.valueOf(tasks(c)));
+    }
+
+    @Test
+    void aTryThatEndsTheMethodIsRefusedWithItsOwnText() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_try_returns");
+        assertEquals("a try block that ends the method", r.reason());
+        assertEquals("compute its value in a helper method", r.suggestion());
+    }
+
+    @Test
+    void aCatchThatRethrowsWithACastCompiles() {
+        Compiler.Compiled c = skipped("sk_cast_rethrow");
+        assertTrue(String.valueOf(inputOf(c, "hd_one", "x")).matches("\\$\\{glue_\\d+\\.output\\.input\\.x}"), String.valueOf(tasks(c)));
     }
 }

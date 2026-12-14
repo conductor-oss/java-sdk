@@ -40,6 +40,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
+import java.util.stream.Stream;
 
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.WorkflowFailedException;
@@ -1338,8 +1339,11 @@ final class Evaluator {
         while (exit != Flow.EXIT && f.flow.inLoop(exit)) {
             exit = f.flow.ipdom(exit);
         }
-        refuseCallsBetween(f, head, exit == Flow.EXIT ? f.code.size() : exit, "a loop");
-        taintStores(f, s, head, exit == Flow.EXIT ? f.code.size() : exit, "computed in a loop");
+        int stop = exit == Flow.EXIT ? f.code.size() : exit;
+        refuseCallsBetween(f, head, stop, "a loop");
+        refuseExitsInCatch(f, head, stop);
+        taintStores(f, s, head, stop, "computed in a loop");
+        owe(s, "runs a loop at " + f.site(pc));
         s.stack.clear();
         if (exit == Flow.EXIT) {
             throw refuse(f, pc, "a loop that the method never leaves", null);
@@ -1348,24 +1352,39 @@ final class Evaluator {
     }
 
     private int javaOnlyTry(Frame f, State s, int pc) {
-        int end = pc;
+        int tryEnd = pc;
+        int lastHandler = pc;
         for (var tc : f.node.tryCatchBlocks) {
-            int from = f.code.indexOf(tc.start);
-            if (from <= pc && pc < f.code.indexOf(tc.end)) {
-                end = Math.max(end, f.code.indexOf(tc.handler));
+            if (f.code.indexOf(tc.start) <= pc && pc < f.code.indexOf(tc.end)) {
+                tryEnd = Math.max(tryEnd, f.code.indexOf(tc.end));
+                if (tc.type != null) {
+                    lastHandler = Math.max(lastHandler, f.code.indexOf(tc.handler));
+                }
             }
         }
-        int exit = f.flow.ipdom(pc);
-        int stop = exit == Flow.EXIT ? f.code.size() : Math.max(exit, end);
-        refuseCallsBetween(f, pc, stop, "a try block");
-        taintStores(f, s, pc, stop, "computed in a try block");
-        if (exit == Flow.EXIT) {
+        int join = pc;
+        while (join != Flow.EXIT && (f.flow.guarded(join) || join <= lastHandler)) {
+            join = f.flow.ipdom(join);
+        }
+        int stop = join == Flow.EXIT ? f.code.size() : join;
+        refuseCallsBetween(f, pc, tryEnd, "a try block");
+        if (join == Flow.EXIT) {
             throw refuse(f, pc, "a try block that ends the method", "compute its value in a helper method");
         }
-        return exit;
+        refuseCallsBetween(f, tryEnd, stop, "a catch block");
+        refuseExitsInCatch(f, pc, stop);
+        taintStores(f, s, pc, stop, "computed in a try block");
+        owe(s, "runs a try block at " + f.site(pc));
+        return join;
     }
 
     private void taintStores(Frame f, State s, int from, int to, String why) {
+        Set<Fresh> lists = new LinkedHashSet<>();
+        Stream.of(Arrays.stream(s.locals), s.stack.stream(), s.fields.values().stream())
+                .flatMap(x -> x)
+                .filter(Fresh.class::isInstance)
+                .forEach(v -> lists.add((Fresh) v));
+        boolean reached = lists.stream().anyMatch(Evaluator::holdsHeld) && reachesHeld(f, s, from, to);
         for (int i = from; i < to; i++) {
             AbstractInsnNode insn = f.code.get(i);
             int slot = insn instanceof VarInsnNode v && v.getOpcode() >= Opcodes.ISTORE && v.getOpcode() <= Opcodes.ASTORE ? v.var
@@ -1377,6 +1396,103 @@ final class Evaluator {
                 s.fields.put(fi.name, new Sym(new Expr.Tainted(why, f.site(i)), Object.class, true));
             }
         }
+        String site = f.site(from);
+        for (Fresh fr : lists) {
+            if (!holdsHeld(fr)) {
+                own(s, fr, why, site);
+            } else if (reached) {
+                throw refuse(f, from, "a loop or try block after a list or map was put in a record or another collection",
+                        "finish the list before you make the record");
+            }
+        }
+        s.fields.replaceAll((k, v) -> v instanceof Fresh ? v : new Sym(new Expr.Tainted(why, site), Object.class, true));
+    }
+
+    private boolean reachesHeld(Frame f, State s, int from, int to) {
+        boolean inField = s.fields.values().stream().anyMatch(Evaluator::mayHold);
+        for (int i = from; i < to; i++) {
+            if (!(f.code.get(i) instanceof VarInsnNode v) || v.getOpcode() != Opcodes.ALOAD) {
+                continue;
+            }
+            Value loaded = s.locals[v.var];
+            if (mayHold(loaded)) {
+                return true;
+            }
+            if (inField && loaded instanceof Concrete c && c.value() == instance) {
+                AbstractInsnNode next = v.getNext();
+                while (next != null && next.getOpcode() < 0) {
+                    next = next.getNext();
+                }
+                if (!(next instanceof FieldInsnNode fi) || fi.getOpcode() != Opcodes.GETFIELD || mayHold(s.fields.get(fi.name))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean holdsHeld(Fresh fr) {
+        return fr.held || (fr.map ? fr.entries.values() : fr.items).stream().anyMatch(x -> x instanceof Fresh in && holdsHeld(in));
+    }
+
+    private static boolean mayHold(Value v) {
+        if (v instanceof Fresh fr) {
+            return holdsHeld(fr);
+        }
+        if (v instanceof Closure c) {
+            return c.captured().stream().anyMatch(Evaluator::mayHold);
+        }
+        if (!(v instanceof Sym sym) || !(sym.expr() instanceof Expr.Obj || sym.expr() instanceof Expr.Arr || sym.expr() instanceof Expr.Tainted)) {
+            return false;
+        }
+        return !(sym.type() instanceof Class<?> c && (c.isPrimitive() || c == String.class || c == Boolean.class || c == Character.class
+                || Number.class.isAssignableFrom(c) || c.isEnum()));
+    }
+
+    private void refuseExitsInCatch(Frame f, int from, int to) {
+        List<Integer> starts = f.node.tryCatchBlocks.stream().map(tc -> f.code.indexOf(tc.handler)).distinct().sorted().toList();
+        Set<Integer> caught = new LinkedHashSet<>();
+        for (int start : starts) {
+            AbstractInsnNode first = f.code.get(start);
+            while (first != null && first.getOpcode() < 0) {
+                first = first.getNext();
+            }
+            if (first instanceof VarInsnNode v && v.getOpcode() == Opcodes.ASTORE) {
+                caught.add(v.var);
+            }
+        }
+        for (var tc : f.node.tryCatchBlocks) {
+            int start = f.code.indexOf(tc.handler);
+            if (tc.type == null || start < from || start >= to) {
+                continue;
+            }
+            int end = starts.stream().filter(x -> x > start && x < to).findFirst().orElse(to);
+            for (int i = start; i < end; i++) {
+                AbstractInsnNode insn = f.code.get(i);
+                int op = insn.getOpcode();
+                if ((insn instanceof JumpInsnNode || insn instanceof TableSwitchInsnNode || insn instanceof LookupSwitchInsnNode)
+                        && Arrays.stream(f.flow.succ(i)).anyMatch(t -> t < from || t > to)) {
+                    throw refuse(f, i, "a catch block that jumps out of its try is not compiled yet", "keep this workflow native");
+                }
+                AbstractInsnNode before = previous(insn);
+                if (before != null && before.getOpcode() == Opcodes.CHECKCAST) {
+                    before = previous(before);
+                }
+                boolean rethrows = op == Opcodes.ATHROW && before instanceof VarInsnNode v && v.getOpcode() == Opcodes.ALOAD
+                        && caught.contains(v.var);
+                if (op >= Opcodes.IRETURN && op <= Opcodes.RETURN || op == Opcodes.ATHROW && !rethrows) {
+                    throw refuse(f, i, "a catch block that returns or throws is not compiled yet", "keep this workflow native");
+                }
+            }
+        }
+    }
+
+    private static AbstractInsnNode previous(AbstractInsnNode insn) {
+        AbstractInsnNode before = insn.getPrevious();
+        while (before != null && before.getOpcode() < 0) {
+            before = before.getPrevious();
+        }
+        return before;
     }
 
     /** Calls the server makes cannot sit in code only Java runs. */

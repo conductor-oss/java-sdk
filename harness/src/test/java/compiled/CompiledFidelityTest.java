@@ -60,7 +60,7 @@ class CompiledFidelityTest {
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
             Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
-            Fixtures.CharInputs.class, Fixtures.ComputedChars.class};
+            Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Skipped.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -117,6 +117,37 @@ class CompiledFidelityTest {
                 }
             }
         }
+    }
+
+    @Test
+    void skippedTryAndLoopEndAsNative() {
+        Pairs report = new Pairs();
+        for (String s : new String[] {"abc", "12"}) {
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeCatch, s), () -> conductor.start(Fixtures.Skipped::compiledCatch, s));
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeOtherCatch, s),
+                    () -> conductor.start(Fixtures.Skipped::compiledOtherCatch, s));
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeFinally, s),
+                    () -> conductor.start(Fixtures.Skipped::compiledFinally, s));
+        }
+        for (int n : new int[] {0, 3}) {
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeList, n), () -> conductor.start(Fixtures.Skipped::compiledList, n));
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeMap, n), () -> conductor.start(Fixtures.Skipped::compiledMap, n));
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeEmpty, n), () -> conductor.start(Fixtures.Skipped::compiledEmpty, n));
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeHelper, n), () -> conductor.start(Fixtures.Skipped::compiledHelper, n));
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeCounter, n),
+                    () -> conductor.start(Fixtures.Skipped::compiledCounter, n));
+        }
+        for (int n : new int[] {0, 3}) {
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeHeldUntouched, n),
+                    () -> conductor.start(Fixtures.Skipped::compiledHeldUntouched, n));
+        }
+        for (String s : new String[] {"a7", "ab", "c7"}) {
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeResource, s),
+                    () -> conductor.start(Fixtures.Skipped::compiledResource, s));
+            report.same(() -> conductor.start(Fixtures.Skipped::nativeRethrow, s),
+                    () -> conductor.start(Fixtures.Skipped::compiledRethrow, s));
+        }
+        report.check();
     }
 
     @Test

@@ -80,6 +80,7 @@ class AdversarialTest {
         AdversarialFixtures.HeldListReadAfterAnIf.class, AdversarialFixtures.HeldListChangedAfterADecision.class,
         AdversarialFixtures.HeldInOneArm.class, AdversarialFixtures.HeldListArmsChangeThenRead.class,
         AdversarialFixtures.HeldListArmsChangeThenChange.class,
+        AdversarialFixtures.CatchBreaks.class, AdversarialFixtures.FinallyReturns.class, AdversarialFixtures.CastRethrow.class,
         AdversarialFixtures.NestedHeldGrown.class, AdversarialFixtures.HeldReadInACase.class,
         AdversarialFixtures.HeldLoggedAndRead.class, AdversarialFixtures.CopiedFromThenFilled.class,
         AdversarialFixtures.FieldArms.class, AdversarialFixtures.FieldSwitch.class, AdversarialFixtures.FieldGlueMerge.class,
@@ -737,6 +738,41 @@ class AdversarialTest {
             p.same("copied " + name, () -> conductor.start(AdversarialFixtures.CopiedFromThenFilled::nativeRun, name),
                     () -> conductor.start(AdversarialFixtures.CopiedFromThenFilled::compiledRun, name));
         }
+        p.check();
+    }
+
+    @Test
+    void catchBreaks() {
+        Pairs p = new Pairs("CatchBreaks");
+        for (String s : new String[] {"abc", "12"}) {
+            p.same(s, () -> conductor.start(AdversarialFixtures.CatchBreaks::nativeRun, s),
+                    () -> conductor.start(AdversarialFixtures.CatchBreaks::compiledRun, s));
+        }
+        p.check();
+        String refusal = String.valueOf(REFUSED.get("CatchBreaks"));
+        assertEquals(true, refusal.endsWith(": a catch block that jumps out of its try is not compiled yet (keep this workflow native)"),
+                refusal);
+    }
+
+    @Test
+    void finallyReturns() {
+        Pairs p = new Pairs("FinallyReturns");
+        for (String s : new String[] {"", "12", "abc"}) {
+            p.same("[" + s + "]", () -> conductor.start(AdversarialFixtures.FinallyReturns::nativeRun, s),
+                    () -> conductor.start(AdversarialFixtures.FinallyReturns::compiledRun, s));
+        }
+        assertEquals(null, REFUSED.get("FinallyReturns"));
+        p.check();
+    }
+
+    @Test
+    void castRethrow() {
+        Pairs p = new Pairs("CastRethrow");
+        for (String s : new String[] {"abc", "0", "5"}) {
+            p.same(s, () -> conductor.start(AdversarialFixtures.CastRethrow::nativeRun, s),
+                    () -> conductor.start(AdversarialFixtures.CastRethrow::compiledRun, s));
+        }
+        assertEquals(null, REFUSED.get("CastRethrow"));
         p.check();
     }
 

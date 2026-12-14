@@ -1316,6 +1316,86 @@ public final class AdversarialFixtures {
         outer.get(0).add(name);
     }
 
+    public static class CatchBreaks {
+        @Workflow(name = "adv_catch_breaks_native")
+        public String nativeRun(@InputParam("s") String s) {
+            done: {
+                try {
+                    Integer.parseInt(s);
+                } catch (NumberFormatException e) {
+                    break done;
+                }
+                task("adv_echo").input("text", "parsed").as(String.class);
+            }
+            return task("adv_echo").input("text", "end").as(String.class);
+        }
+
+        @Workflow(name = "adv_catch_breaks", compiled = true)
+        public String compiledRun(@InputParam("s") String s) {
+            done: {
+                try {
+                    Integer.parseInt(s);
+                } catch (NumberFormatException e) {
+                    break done;
+                }
+                task("adv_echo").input("text", "parsed").as(String.class);
+            }
+            return task("adv_echo").input("text", "end").as(String.class);
+        }
+    }
+
+    public static class FinallyReturns {
+        @Workflow(name = "adv_finally_returns_native")
+        public String nativeRun(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } finally {
+                if (s.isEmpty()) {
+                    return "empty";
+                }
+            }
+            return task("adv_echo").input("text", "v" + v).as(String.class);
+        }
+
+        @Workflow(name = "adv_finally_returns", compiled = true)
+        public String compiledRun(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = Integer.parseInt(s);
+            } finally {
+                if (s.isEmpty()) {
+                    return "empty";
+                }
+            }
+            return task("adv_echo").input("text", "v" + v).as(String.class);
+        }
+    }
+
+    public static class CastRethrow {
+        @Workflow(name = "adv_cast_rethrow_native")
+        public String nativeRun(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = 10 / Integer.parseInt(s);
+            } catch (RuntimeException e) {
+                throw (IllegalArgumentException) e;
+            }
+            return task("adv_echo").input("text", "v" + v).as(String.class);
+        }
+
+        @Workflow(name = "adv_cast_rethrow", compiled = true)
+        public String compiledRun(@InputParam("s") String s) {
+            int v = 0;
+            try {
+                v = 10 / Integer.parseInt(s);
+            } catch (RuntimeException e) {
+                throw (IllegalArgumentException) e;
+            }
+            return task("adv_echo").input("text", "v" + v).as(String.class);
+        }
+    }
+
     public static class HeldListArmsChangeThenRead {
         @Workflow(name = "adv_held_arms_read_native")
         public String nativeRun(@InputParam("n") int n) {
