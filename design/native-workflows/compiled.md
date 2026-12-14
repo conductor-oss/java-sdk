@@ -111,7 +111,7 @@ a record, a list or a map holds it, with or without a decision before the change
 code (a method, a lambda Java runs, a constructor) after a record, a list or a map holds it, or inside a
 list or map passed to Java while a record or another collection also holds it; `switchOn` arms that return a list a
 record holds, a different one on each arm; a call inside a lambda right after a decision only Java
-makes. Of the 47 example workflows, 17 compile today (`CompileReportTest` prints the list and every
+makes. Of the 48 example workflows, 18 compile today (`CompileReportTest` prints the list and every
 refusal).
 
 Next, in order of what the examples need: loops (DO_WHILE, with loop state held as paths like the
