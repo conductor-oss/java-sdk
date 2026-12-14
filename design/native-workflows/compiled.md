@@ -105,7 +105,7 @@ two calls of one method on one line that Java chooses between (a glue task tells
 method); a call made a different number of times on the paths that meet before it; a list changed after
 a record, a list or a map holds it, with or without a decision before the change; `switchOn` arms that
 return a list a record holds, a different one on each arm; a call inside a lambda right after a decision only Java
-makes. Of the 45 example workflows, 15 compile today (`CompileReportTest` prints the list and every
+makes. Of the 46 example workflows, 16 compile today (`CompileReportTest` prints the list and every
 refusal).
 
 Next, in order of what the examples need: loops (DO_WHILE, with loop state held as paths like the
