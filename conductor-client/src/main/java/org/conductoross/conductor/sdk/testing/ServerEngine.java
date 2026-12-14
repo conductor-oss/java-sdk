@@ -330,6 +330,21 @@ final class ServerEngine {
             run.handlers = Marker.handlerRun(1);
         }
         runs.put(run.id, run);
+        long timeoutSeconds =
+                run.def.get("timeoutSeconds") instanceof Number t ? t.longValue() : 0;
+        if (timeoutSeconds > 0) {
+            server.at(
+                    run.createTime + timeoutSeconds * 1000,
+                    () -> {
+                        if (!run.terminal()) {
+                            endRun(
+                                    run,
+                                    "TIMED_OUT",
+                                    "Workflow timed out after " + timeoutSeconds + " seconds",
+                                    null);
+                        }
+                    });
+        }
         decide(run);
         return run;
     }
@@ -1701,6 +1716,9 @@ final class ServerEngine {
             Map<String, Object> out = copy(child.output);
             out.put("subWorkflowId", child.id);
             end(parent, row, "COMPLETED", out, null);
+        } else if ("TIMED_OUT".equals(child.status)) {
+            // As a server's SUB_WORKFLOW task: a child that timed out times out the parent's task.
+            end(parent, row, "TIMED_OUT", null, child.reason);
         } else {
             end(parent, row, "FAILED", null, child.reason);
         }

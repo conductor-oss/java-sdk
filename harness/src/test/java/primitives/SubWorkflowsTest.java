@@ -58,4 +58,28 @@ class SubWorkflowsTest {
         WorkflowFailedException failure = assertThrows(WorkflowFailedException.class, run::result);
         assertTrue(failure.getMessage().contains("cannot double"), failure.getMessage());
     }
+
+    @Test
+    void aChildThatTimesOutIsCaughtAsWorkflowFailedException() {
+        try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
+                .workflows(SubWorkflows.class, SubWorkflows.SlowChild.class)) {
+            TestRun<String> run = server.start(SubWorkflows::runCatchingTimeout, 3);
+
+            String result = run.result();
+            assertTrue(result.startsWith("child failed: "), result);
+            assertTrue(result.contains("timed out"), result);
+        }
+    }
+
+    @Test
+    void aTimedOutChildIsCaughtAsWorkflowFailedException() {
+        DurableTestEnvironment timedOut =
+                DurableTestEnvironment.inMemory()
+                        .workflows(SubWorkflows.class, SubWorkflows.TimedOutChild.class);
+        try (timedOut) {
+            TestRun<String> run = timedOut.start(SubWorkflows::runCatchingTimedOutChild, 3);
+
+            assertEquals("child failed: TIMED_OUT: child timed out", run.result());
+        }
+    }
 }

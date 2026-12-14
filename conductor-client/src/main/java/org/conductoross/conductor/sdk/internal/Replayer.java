@@ -2161,6 +2161,13 @@ public final class Replayer {
         if (cmd.timeoutIsEmpty && "TIMED_OUT".equals(t.status)) {
             return Optional.empty();
         }
+        if (cmd.kind == Command.Kind.SUB_WORKFLOW && "TIMED_OUT".equals(t.status)) {
+            // The child workflow itself timed out (as a server reports a SUB_WORKFLOW task): it
+            // reaches the parent as a workflow failure, so `catch (WorkflowFailedException)` at
+            // the call handles it. A child that merely failed is still a failed task, below.
+            throw new WorkflowFailedException(
+                    t.reason != null ? t.reason : "child workflow timed out");
+        }
         throw new TaskFailure(ref, t.status, t.reason);
     }
 

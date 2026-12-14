@@ -12,16 +12,20 @@
  */
 package primitives;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.Future;
 
 import org.conductoross.conductor.sdk.Workflow;
+import org.conductoross.conductor.sdk.WorkflowFailedException;
 
+import com.netflix.conductor.common.run.Workflow.WorkflowStatus;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import static org.conductoross.conductor.sdk.Conductor.async;
 import static org.conductoross.conductor.sdk.Conductor.child;
 import static org.conductoross.conductor.sdk.Conductor.join;
+import static org.conductoross.conductor.sdk.Conductor.sleep;
 import static org.conductoross.conductor.sdk.Conductor.startWorkflow;
 
 /**
@@ -59,6 +63,45 @@ public class SubWorkflows {
         @Workflow(name = "p_child")
         public int run(Doubling input) {
             return tasks.twice(input.n());
+        }
+    }
+
+    /** A child that runs past its four-second workflow timeout. */
+    public static class SlowChild {
+
+        @Workflow(name = "p_slow_child", timeout = "PT4S")
+        public int run(int n) {
+            sleep(Duration.ofSeconds(10));
+            return n;
+        }
+    }
+
+    /** A child that ends as timed out, as a server reports it. */
+    public static class TimedOutChild {
+
+        @Workflow(name = "p_timed_out_child")
+        public int run(int n) {
+            throw new WorkflowFailedException(null, WorkflowStatus.TIMED_OUT, "child timed out");
+        }
+    }
+
+    /** The parent of {@link SlowChild} and {@link TimedOutChild}: catches a child timeout. */
+    @Workflow(name = "p_child_timeout")
+    public String runCatchingTimeout(int n) {
+        try {
+            return "got: " + child(SlowChild::run, n);
+        } catch (WorkflowFailedException e) {
+            return "child failed: " + e.getMessage();
+        }
+    }
+
+    /** The parent of a child that ends timed out: catches it the same way. */
+    @Workflow(name = "p_timed_out_child_catch")
+    public String runCatchingTimedOutChild(int n) {
+        try {
+            return "got: " + child(TimedOutChild::run, n);
+        } catch (WorkflowFailedException e) {
+            return "child failed: " + e.getMessage();
         }
     }
 

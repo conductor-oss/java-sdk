@@ -42,6 +42,7 @@ import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 
+import com.netflix.conductor.common.run.Workflow.WorkflowStatus;
 import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 import com.netflix.conductor.sdk.workflow.task.OutputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
@@ -220,14 +221,21 @@ final class DirectEngine implements Engine {
 
     /**
      * Runs a child workflow to its end. One that fails reaches the parent as a server delivers it: a
-     * {@link TaskFailure} of the parent's SUB_WORKFLOW task, FAILED, with the child's reason.
+     * {@link TaskFailure} of the parent's SUB_WORKFLOW task, FAILED, with the child's reason. One
+     * that timed out reaches it as a {@link WorkflowFailedException}, as a server delivers a timed
+     * out SUB_WORKFLOW task, so the parent's catch for that type handles it.
      */
     private Object child(Command cmd, String ref) {
         try {
             return env.runChild(cmd.childMethod, cmd.childArgs);
         } catch (DurableTestEnvironment.SetupError e) {
             throw e;
-        } catch (TaskFailure | WorkflowFailedException e) {
+        } catch (WorkflowFailedException e) {
+            if (e.getStatus() == WorkflowStatus.TIMED_OUT) {
+                throw e;
+            }
+            throw new TaskFailure(ref, "FAILED", e.getMessage());
+        } catch (TaskFailure e) {
             throw new TaskFailure(ref, "FAILED", e.getMessage());
         } catch (RuntimeException e) {
             throw new TaskFailure(ref, "FAILED", e.getClass().getSimpleName() + ": " + e.getMessage());
