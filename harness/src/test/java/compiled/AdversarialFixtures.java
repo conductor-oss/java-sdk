@@ -741,6 +741,148 @@ public final class AdversarialFixtures {
         }
     }
 
+    public static class FieldArms {
+        private String label;
+
+        @Workflow(name = "adv_field_arms_native")
+        public String nativeRun(@InputParam("n") int n) {
+            if (n > 3) {
+                this.label = "big";
+            } else {
+                this.label = "small";
+            }
+            return task("adv_echo").input("text", this.label).as(String.class);
+        }
+
+        @Workflow(name = "adv_field_arms", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            if (n > 3) {
+                this.label = "big";
+            } else {
+                this.label = "small";
+            }
+            return task("adv_echo").input("text", this.label).as(String.class);
+        }
+    }
+
+    public static class FieldSwitch {
+        private String label;
+
+        @Workflow(name = "adv_field_switch_native")
+        public String nativeRun(@InputParam("n") int n) {
+            switch (n) {
+                case 1:
+                    this.label = "one";
+                    break;
+                case 2:
+                    this.label = "two";
+                    break;
+                default:
+                    this.label = "five";
+            }
+            return task("adv_echo").input("text", this.label).as(String.class);
+        }
+
+        @Workflow(name = "adv_field_switch", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            switch (n) {
+                case 1:
+                    this.label = "one";
+                    break;
+                case 2:
+                    this.label = "two";
+                    break;
+                default:
+                    this.label = "five";
+            }
+            return task("adv_echo").input("text", this.label).as(String.class);
+        }
+    }
+
+    public static class FieldGlueMerge {
+        private String label;
+
+        @Workflow(name = "adv_field_glue_merge_native")
+        public String nativeRun(@InputParam("text") String text) {
+            if (text.matches("a.*")) {
+                this.label = "a";
+            } else {
+                this.label = "b";
+            }
+            task("adv_echo").input("text", this.label).as(String.class);
+            return task("adv_echo").input("text", this.label).as(String.class);
+        }
+
+        @Workflow(name = "adv_field_glue_merge", compiled = true)
+        public String compiledRun(@InputParam("text") String text) {
+            if (text.matches("a.*")) {
+                this.label = "a";
+            } else {
+                this.label = "b";
+            }
+            task("adv_echo").input("text", this.label).as(String.class);
+            return task("adv_echo").input("text", this.label).as(String.class);
+        }
+    }
+
+    public static class FieldLaterArm {
+        private String label;
+
+        @Workflow(name = "adv_field_later_arm_native")
+        public String nativeRun(@InputParam("n") int n) {
+            if (n > 3) {
+                task("adv_echo").input("text", "x").as(String.class);
+            } else {
+                task("adv_echo").input("text", "y").as(String.class);
+                this.label = "late";
+            }
+            return task("adv_show").input("v", this.label).as(String.class);
+        }
+
+        @Workflow(name = "adv_field_later_arm", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            if (n > 3) {
+                task("adv_echo").input("text", "x").as(String.class);
+            } else {
+                task("adv_echo").input("text", "y").as(String.class);
+                this.label = "late";
+            }
+            return task("adv_show").input("v", this.label).as(String.class);
+        }
+    }
+
+    public static class FieldList {
+        private List<String> items;
+
+        @Workflow(name = "adv_field_list_native")
+        public String nativeRun(@InputParam("n") int n) {
+            this.items = new java.util.ArrayList<>();
+            this.items.add("a");
+            String s;
+            if (n > 3) {
+                s = "big";
+            } else {
+                s = "small";
+            }
+            task("adv_echo").input("text", s).as(String.class);
+            return task("adv_names").input("names", this.items).as(String.class);
+        }
+
+        @Workflow(name = "adv_field_list", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            this.items = new java.util.ArrayList<>();
+            this.items.add("a");
+            String s;
+            if (n > 3) {
+                s = "big";
+            } else {
+                s = "small";
+            }
+            task("adv_echo").input("text", s).as(String.class);
+            return task("adv_names").input("names", this.items).as(String.class);
+        }
+    }
+
     public static class HeldInOneArm {
         @Workflow(name = "adv_held_in_one_arm_native")
         public String nativeRun(@InputParam("n") int n) {

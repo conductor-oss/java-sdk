@@ -1163,6 +1163,15 @@ final class Evaluator {
                 return null;
             }
         }
+        Set<String> names = new LinkedHashSet<>();
+        results.forEach(r -> names.addAll(((Reached) r).state().fields.keySet()));
+        for (String field : names) {
+            if (!results.stream().allMatch(r -> Value.same(((Reached) r).state().fields.get(field), first.fields.get(field)))
+                    && !sameFresh(results.stream().map(r -> ((Reached) r).state().fields.get(field)).toList(),
+                            merged.fields.get(field), f.site(pc))) {
+                return null;
+            }
+        }
         for (Result r : results) {
             merged.guards.addAll(((Reached) r).state().guards);
             merged.owes = merged.owes != null ? merged.owes : ((Reached) r).state().owes;
@@ -1208,8 +1217,11 @@ final class Evaluator {
         for (int i : stack) {
             merged.stack.set(i, phiValue(states.stream().map(x -> x.stack.get(i)).toList(), seqs, sets, javaHolds, site));
         }
-        for (String field : merged.fields.keySet()) {
-            if (!states.stream().allMatch(x -> Value.same(x.fields.get(field), states.get(0).fields.get(field)))) {
+        Set<String> names = new LinkedHashSet<>();
+        states.forEach(x -> names.addAll(x.fields.keySet()));
+        for (String field : names) {
+            if (!states.stream().allMatch(x -> Value.same(x.fields.get(field), states.get(0).fields.get(field)))
+                    && !sameFresh(states.stream().map(x -> x.fields.get(field)).toList(), merged.fields.get(field), site)) {
                 merged.fields.put(field, new Sym(new Expr.Tainted("a field the arms set differently", site), Object.class, true));
             }
         }
@@ -1227,14 +1239,20 @@ final class Evaluator {
     }
 
     private boolean keepHeld(List<Value> values, Value merged, String site) {
-        if (!values.stream().allMatch(v -> v instanceof Fresh) || values.stream().noneMatch(v -> ((Fresh) v).held)) {
+        return values.stream().anyMatch(v -> v instanceof Fresh fr && fr.held) && sameFresh(values, merged, site);
+    }
+
+    private boolean sameFresh(List<Value> values, Value merged, String site) {
+        if (!values.stream().allMatch(v -> v instanceof Fresh)) {
             return false;
         }
         Expr first = exprOf(values.get(0), Object.class, site);
         if (!values.stream().allMatch(v -> exprOf(v, Object.class, site).equals(first))) {
             return false;
         }
-        ((Fresh) merged).held = true;
+        if (values.stream().anyMatch(v -> ((Fresh) v).held)) {
+            ((Fresh) merged).held = true;
+        }
         return true;
     }
 
@@ -1847,6 +1865,14 @@ final class Evaluator {
                     continue;
                 }
                 m.locals[i] = new Sym(new Expr.Tainted("computed by Java on more than one path", site), Object.class, true);
+            }
+        }
+        Set<String> names = new LinkedHashSet<>(a.fields.keySet());
+        names.addAll(b.fields.keySet());
+        for (String field : names) {
+            if (!Value.same(a.fields.get(field), b.fields.get(field))
+                    && !sameFresh(Arrays.asList(a.fields.get(field), b.fields.get(field)), m.fields.get(field), site)) {
+                m.fields.put(field, new Sym(new Expr.Tainted("computed by Java on more than one path", site), Object.class, true));
             }
         }
         mergeSites(m.sites, b.sites);

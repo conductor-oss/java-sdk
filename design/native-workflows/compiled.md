@@ -33,6 +33,7 @@ traced graph would be wrong without a sign. The compiler instead:
 | a value that differs where arms meet | a workflow variable holding *where* it is: `${${workflow.variables.phi_1}}` |
 | a list a record, a list or a map holds, that the arms change differently | Java's where the arms meet, with every value the arms set differently: each later use is a glue task |
 | `int`/`double` arithmetic, comparisons, `equals` of values of one class, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `/ by zero`, `equals` false across classes) |
+| a field of the workflow class that the arms set differently | Java's: its next use is a glue task |
 | anything else (regex, parsing, streams, `String.format`, `==` on strings, long math...) | a glue task |
 | `return` | the output (`outputParameters`), or `TERMINATE(COMPLETED)` from inside an arm |
 | `throw` | `TERMINATE(FAILED)` with the native reason (`IllegalStateException: msg`) |
@@ -129,6 +130,6 @@ glue that runs only its own region instead of the method from the top.
   returns, throws), each run native and compiled with typed inputs and with raw JSON from another
   client, compared on the outcome and on every task's input as its worker decodes it. Each seed's
   sources, compiled definitions and report are in `build/fuzz/seed-<seed>`.
-- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 51 cases written to break the compiler
+- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 52 cases written to break the compiler
   (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing, lambdas,
   static state, crashes); each matches native, or is refused at start.

@@ -608,6 +608,164 @@ class CompilerTest {
         }
     }
 
+    public static class FieldArms {
+        private final Tasks tasks;
+        private String label;
+
+        public FieldArms(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_field_arms")
+        public String run(@InputParam("n") int n) {
+            if (n > 3) {
+                this.label = "big";
+            } else {
+                this.label = "small";
+            }
+            return tasks.greet(this.label);
+        }
+    }
+
+    public static class FieldSwitch {
+        private final Tasks tasks;
+        private String label;
+
+        public FieldSwitch(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_field_switch")
+        public String run(@InputParam("n") int n) {
+            switch (n) {
+                case 1:
+                    this.label = "one";
+                    break;
+                case 2:
+                    this.label = "two";
+                    break;
+                default:
+                    this.label = "five";
+            }
+            return tasks.greet(this.label);
+        }
+    }
+
+    public static class FieldGlueMerge {
+        private final Tasks tasks;
+        private String label;
+
+        public FieldGlueMerge(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_field_glue_merge")
+        public String run(@InputParam("text") String text) {
+            if (text.matches("a.*")) {
+                this.label = "a";
+            } else {
+                this.label = "b";
+            }
+            tasks.greet(this.label);
+            return tasks.greet(this.label);
+        }
+    }
+
+    public static class FieldSame {
+        private final Tasks tasks;
+        private String label;
+
+        public FieldSame(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_field_same")
+        public String run(@InputParam("n") int n) {
+            this.label = "x";
+            String s;
+            if (n > 3) {
+                s = "big";
+            } else {
+                s = "small";
+            }
+            tasks.greet(s);
+            return tasks.greet(this.label);
+        }
+    }
+
+    public static class FieldHeld {
+        private final HeldTasks tasks;
+        private List<String> tags;
+
+        public FieldHeld(HeldTasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_field_held")
+        public String run(@InputParam("n") int n) {
+            this.tags = new ArrayList<>();
+            this.tags.add("a");
+            Box box = new Box("x1", this.tags);
+            if (n > 3) {
+                tasks.one("x");
+            } else {
+                tasks.two("y");
+            }
+            tasks.tags(this.tags);
+            return tasks.box(box);
+        }
+    }
+
+    public static class FieldListSame {
+        private static final Pattern CODE = Pattern.compile("\\[(\\w+)\\]");
+        private final HeldTasks tasks;
+        private List<String> tags;
+
+        public FieldListSame(HeldTasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_field_list_same")
+        public String run(@InputParam("n") int n) {
+            this.tags = new ArrayList<>();
+            this.tags.add("a");
+            String s;
+            if (n > 3) {
+                s = "big";
+            } else {
+                s = "small";
+            }
+            tasks.one(s);
+            return tasks.tags(this.tags);
+        }
+
+        @Workflow(name = "ct_field_list_same_calls")
+        public String calls(@InputParam("n") int n) {
+            this.tags = new ArrayList<>();
+            this.tags.add("a");
+            if (n > 3) {
+                tasks.one("x");
+            } else {
+                tasks.two("y");
+            }
+            return tasks.tags(this.tags);
+        }
+
+        @Workflow(name = "ct_field_list_same_java")
+        public String java(@InputParam("text") String text) {
+            this.tags = new ArrayList<>();
+            this.tags.add("a");
+            String reply = tasks.one(text);
+            Matcher m = CODE.matcher(reply);
+            String found = "none";
+            if (m.find()) {
+                found = m.group(1);
+            }
+            tasks.two(found);
+            return tasks.tags(this.tags);
+        }
+    }
+
     private static CompileRefusal.Refusal heldRefusal(String workflow) {
         WorkflowSpec spec = WorkflowSpec.of(Held.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow();
         return assertThrows(CompileRefusal.class, () -> Compiler.compile(spec), workflow).refusals().get(0);
@@ -916,6 +1074,61 @@ class CompilerTest {
         assertFalse(tasks(held("hd_not_held_if_with_calls")).isEmpty());
     }
 
+    private static List<Object> greetNames(List<Map<String, Object>> tasks) {
+        List<Object> names = new ArrayList<>();
+        Entries.forEachEntry(tasks, e -> {
+            if ("ct_greet".equals(e.get("name"))) {
+                names.add(((Map<?, ?>) e.get("inputParameters")).get("name"));
+            }
+        });
+        return names;
+    }
+
+    @Test
+    void aFieldTheArmsSetDifferentlyIsReadThroughJava() {
+        for (Class<?> type : List.of(FieldArms.class, FieldSwitch.class)) {
+            List<Map<String, Object>> tasks = tasks(compile(type));
+            assertTrue(all(tasks, "type").contains("SWITCH"), String.valueOf(tasks));
+            List<Object> names = greetNames(tasks);
+            assertEquals(1, names.size(), String.valueOf(tasks));
+            assertTrue(String.valueOf(names.get(0)).matches("\\$\\{glue_\\d+\\.output\\.input\\.name}"), String.valueOf(names));
+            assertFalse(String.valueOf(tasks).contains("big") || String.valueOf(tasks).contains("one"), String.valueOf(tasks));
+        }
+    }
+
+    @Test
+    void aFieldSetOnGluePathsIsReadThroughJavaAfterTheCall() {
+        List<Object> names = greetNames(tasks(compile(FieldGlueMerge.class)));
+        assertEquals(2, names.size(), String.valueOf(names));
+        for (Object name : names) {
+            assertTrue(String.valueOf(name).matches("\\$\\{glue_\\d+\\.output\\.input\\.name}"), String.valueOf(names));
+        }
+        assertEquals(2, new HashSet<>(names).size(), String.valueOf(names));
+    }
+
+    @Test
+    void aFieldTheArmsLeaveAloneStillFoldsIntoTheValue() {
+        Compiler.Compiled c = compile(FieldSame.class);
+        List<Map<String, Object>> tasks = tasks(c);
+        assertTrue(all(tasks, "taskReferenceName").contains("compute"), String.valueOf(tasks));
+        assertFalse(all(tasks, "type").contains("SWITCH"), String.valueOf(tasks));
+        assertNull(c.gluePoints.values().stream().filter(p -> !p.frontiers.isEmpty()).findFirst().orElse(null));
+        assertEquals(List.of("${compute.output.result}", "x"), greetNames(tasks));
+    }
+
+    @Test
+    void aHeldListInAFieldReadAfterAnIfWithCallsIsAConstant() {
+        Compiler.Compiled c = compile(FieldHeld.class);
+        List<Object> tags = new ArrayList<>();
+        Entries.forEachEntry(tasks(c), e -> {
+            if ("hd_tags".equals(e.get("name"))) {
+                tags.add(e.get("inputParameters"));
+            }
+        });
+        assertEquals(List.of(Map.of("tags", List.of("a"))), tags);
+        assertNull(c.gluePoints.values().stream().filter(p -> !p.frontiers.isEmpty()).findFirst().orElse(null));
+    }
+
     @Test
     void aListOnlyOneArmPutsInARecordStillCompiles() {
         List<Object> tags = new ArrayList<>();
@@ -938,5 +1151,38 @@ class CompilerTest {
     @Test
     void aListOnlyOneArmPutsInARecordIsRefusedWhenChangedLater() {
         assertRefusedAtTheChange("hd_one_arm_holds_then_changed", "oneArmHoldsThenChanged", "oneArmTags.add(\"b\");");
+    }
+
+    private static Compiler.Compiled fieldListSame(String workflow) {
+        return Compiler.compile(
+                WorkflowSpec.of(FieldListSame.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow());
+    }
+
+    private static List<Object> tagsInputs(List<Map<String, Object>> tasks) {
+        List<Object> tags = new ArrayList<>();
+        Entries.forEachEntry(tasks, e -> {
+            if ("hd_tags".equals(e.get("name"))) {
+                tags.add(e.get("inputParameters"));
+            }
+        });
+        return tags;
+    }
+
+    @Test
+    void aFieldListTheArmsLeaveAloneStaysOneInline() {
+        Compiler.Compiled c = fieldListSame("ct_field_list_same");
+        List<Map<String, Object>> tasks = tasks(c);
+        assertTrue(all(tasks, "taskReferenceName").contains("compute"), String.valueOf(tasks));
+        assertFalse(all(tasks, "type").contains("SWITCH"), String.valueOf(tasks));
+        assertNull(c.gluePoints.values().stream().filter(p -> !p.frontiers.isEmpty()).findFirst().orElse(null));
+        assertEquals(List.of(Map.of("tags", List.of("a"))), tagsInputs(tasks));
+    }
+
+    @Test
+    void aFieldListTheArmsLeaveAloneIsAConstantAfterCallsAndJava() {
+        for (String workflow : List.of("ct_field_list_same_calls", "ct_field_list_same_java")) {
+            List<Map<String, Object>> tasks = tasks(fieldListSame(workflow));
+            assertEquals(List.of(Map.of("tags", List.of("a"))), tagsInputs(tasks), workflow + " " + tasks);
+        }
     }
 }

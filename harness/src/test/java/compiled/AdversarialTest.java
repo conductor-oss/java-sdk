@@ -80,6 +80,8 @@ class AdversarialTest {
         AdversarialFixtures.HeldListReadAfterAnIf.class, AdversarialFixtures.HeldListChangedAfterADecision.class,
         AdversarialFixtures.HeldInOneArm.class, AdversarialFixtures.HeldListArmsChangeThenRead.class,
         AdversarialFixtures.HeldListArmsChangeThenChange.class,
+        AdversarialFixtures.FieldArms.class, AdversarialFixtures.FieldSwitch.class, AdversarialFixtures.FieldGlueMerge.class,
+        AdversarialFixtures.FieldLaterArm.class, AdversarialFixtures.FieldList.class,
     };
 
     /**
@@ -599,6 +601,31 @@ class AdversarialTest {
                     () -> conductor.start(AdversarialFixtures.HeldListArmsChangeThenChange::compiledRun, n));
         }
         assertEquals(null, REFUSED.get("HeldListArmsChangeThenChange"));
+        p.check();
+    }
+
+    @Test
+    void fieldArms() {
+        Pairs p = new Pairs("FieldArms");
+        for (int n : new int[] {1, 5}) {
+            p.same("arms " + n, () -> conductor.start(AdversarialFixtures.FieldArms::nativeRun, n),
+                    () -> conductor.start(AdversarialFixtures.FieldArms::compiledRun, n));
+            p.same("later arm " + n, () -> conductor.start(AdversarialFixtures.FieldLaterArm::nativeRun, n),
+                    () -> conductor.start(AdversarialFixtures.FieldLaterArm::compiledRun, n));
+        }
+        for (int n : new int[] {1, 2, 5}) {
+            p.same("switch " + n, () -> conductor.start(AdversarialFixtures.FieldSwitch::nativeRun, n),
+                    () -> conductor.start(AdversarialFixtures.FieldSwitch::compiledRun, n));
+        }
+        for (String text : new String[] {"abc", "bcd"}) {
+            p.same("glue merge " + text, () -> conductor.start(AdversarialFixtures.FieldGlueMerge::nativeRun, text),
+                    () -> conductor.start(AdversarialFixtures.FieldGlueMerge::compiledRun, text));
+        }
+        p.same("list 1", () -> conductor.start(AdversarialFixtures.FieldList::nativeRun, 1),
+                () -> conductor.start(AdversarialFixtures.FieldList::compiledRun, 1));
+        for (String fixture : List.of("FieldArms", "FieldSwitch", "FieldGlueMerge", "FieldLaterArm", "FieldList")) {
+            assertEquals(null, REFUSED.get(fixture));
+        }
         p.check();
     }
 
