@@ -27,6 +27,11 @@ public class ListFilledByHelper {
 
     public static class Tasks {
 
+        @WorkerTask("label_lines")
+        public String label(List<String> lines) {
+            return lines.size() + " lines";
+        }
+
         @WorkerTask("pack_lines")
         public String pack(List<String> lines) {
             return "packed " + lines;
@@ -41,15 +46,16 @@ public class ListFilledByHelper {
             this.tasks = tasks;
         }
 
-        static void addLines(List<String> lines, String item) {
+        static boolean addLines(List<String> lines, String item) {
             lines.add(item);
-            lines.add("gift wrap");
+            return lines.add("gift wrap");
         }
 
         @Workflow(name = "list_filled_by_helper", compiled = true)
         public String pack(String item) {
             List<String> lines = new ArrayList<>();
             addLines(lines, item);
+            tasks.label(lines);
             return tasks.pack(lines);
         }
     }

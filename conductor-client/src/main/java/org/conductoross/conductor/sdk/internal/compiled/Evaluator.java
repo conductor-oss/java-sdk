@@ -245,7 +245,7 @@ final class Evaluator {
             }
             Fresh c = new Fresh(f.map, f.javaType);
             c.held = f.held;
-            c.holders = f.holders;
+            c.stores = f.stores;
             copies.put(f, c);
             f.items.forEach(x -> c.items.add(copyOf(x, copies)));
             f.entries.forEach((k, x) -> c.entries.put(k, copyOf(x, copies)));
@@ -1274,7 +1274,7 @@ final class Evaluator {
         if (values.stream().anyMatch(v -> ((Fresh) v).held)) {
             ((Fresh) merged).held = true;
         }
-        ((Fresh) merged).holders = values.stream().mapToInt(v -> ((Fresh) v).holders).max().orElse(0);
+        ((Fresh) merged).stores = values.stream().mapToInt(v -> ((Fresh) v).stores).max().orElse(0);
         return true;
     }
 
@@ -3089,7 +3089,7 @@ final class Evaluator {
     private Sym ownWithin(State s, Fresh fr, String why, String site) {
         (fr.map ? fr.entries.values() : fr.items).forEach(x -> {
             if (x instanceof Fresh in) {
-                if (in.holders > 1) {
+                if (in.stores > 1) {
                     throw heldEscapes(site);
                 }
                 ownWithin(s, in, why, site);
@@ -3137,7 +3137,7 @@ final class Evaluator {
             for (Value a : args) {
                 if (a instanceof Fresh inner) {
                     inner.held = true;
-                    inner.holders++;
+                    inner.stores++;
                 }
             }
         }
@@ -3209,7 +3209,7 @@ final class Evaluator {
                     }
                     if (a instanceof Fresh held) {
                         held.held = true; // the record holds the list itself: what is added later is in it too
-                        held.holders++;
+                        held.stores++;
                     }
                     fields.put(MethodRefs.propertyName(rcs[i].getAccessor()), exprOf(a, rcs[i].getGenericType(), site));
                 }

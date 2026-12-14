@@ -814,6 +814,26 @@ class CompilerTest {
             return tasks.lists(other);
         }
 
+        @Workflow(name = "es_twice_in_one")
+        public String twiceInOne(@InputParam("name") String name) {
+            List<String> inner = new ArrayList<>();
+            inner.add("a");
+            List<List<String>> twice = new ArrayList<>();
+            twice.add(inner);
+            twice.add(inner);
+            grow(twice, name);
+            tasks.tags(inner);
+            return tasks.tags(inner);
+        }
+
+        @Workflow(name = "es_switch_reads")
+        public String switchReads(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            switchOn("pick", name).when("a", () -> tasks.tags(tags)).otherwise(() -> tasks.one("y")).get();
+            return tasks.tags(tags);
+        }
+
         @Workflow(name = "es_one_list_holds")
         public String oneListHolds(@InputParam("name") String name) {
             List<String> inner = new ArrayList<>();
@@ -1547,8 +1567,9 @@ class CompilerTest {
     }
 
     @Test
-    void aListTwoListsHoldPassedToJavaInOneIsRefused() {
+    void aListStoredTwiceInListsPassedToJavaInOneIsRefused() {
         assertRefusedAtTheEscape("es_two_lists_hold", "twoListsHold", "grow(holder, name);");
+        assertRefusedAtTheEscape("es_twice_in_one", "twiceInOne", "grow(twice, name);");
         assertBothTagInputsComeFromGlue("es_one_list_holds");
     }
 
@@ -1567,6 +1588,11 @@ class CompilerTest {
         assertBothTagInputsComeFromGlue("es_called_lambda_changes");
         assertBothTagInputsComeFromGlue("es_switch_lambda_changes");
         assertBothTagInputsComeFromGlue("es_switch_lambda_adds");
+    }
+
+    @Test
+    void aListASwitchOnArmOnlyReadsIsReadThroughJava() {
+        assertBothTagInputsComeFromGlue("es_switch_reads");
     }
 
     @Test
@@ -1597,7 +1623,7 @@ class CompilerTest {
     }
 
     @Test
-    void aHeldListPassedToJavaRightAfterADecisionIsRefusedWithItsText() {
+    void aHeldListPassedToAHelperThatOnlyReadsItIsRefused() {
         assertRefusedAtTheEscape("es_count_after_decision", "countAfterDecision", "tasks.one(\"c\" + count(countedTags));");
     }
 }

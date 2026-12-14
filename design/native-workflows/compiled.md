@@ -34,7 +34,7 @@ traced graph would be wrong without a sign. The compiler instead:
 | a list a record, a list or a map holds, that the arms change differently | Java's where the arms meet, with every value the arms set differently: each later use is a glue task |
 | `int`/`double` arithmetic, comparisons, `equals` of values of one class, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `/ by zero`, `equals` false across classes) |
 | a field of the workflow class that the arms set differently | Java's: its next use is a glue task |
-| a fresh list or map passed to Java code (a method that is not a task, a lambda, a constructor of a class that is not a record), but not to a log call, `String.join`, `copyOf` or a copy constructor | Java's from there: each later use is a glue task |
+| a fresh list or map passed to Java code (a method that is not a task, a constructor of a class that is not a record) or held by a lambda (any lambda, `switchOn` arms too), but not to a log call, `String.join`, `copyOf` or a copy constructor | Java's from there: each later use is a glue task |
 | anything else (regex, parsing, streams, `String.format`, `==` on strings, long math...) | a glue task |
 | `return` | the output (`outputParameters`), or `TERMINATE(COMPLETED)` from inside an arm |
 | `throw` | `TERMINATE(FAILED)` with the native reason (`IllegalStateException: msg`) |
