@@ -441,6 +441,11 @@ class CompilerTest {
             return v instanceof String ? tasks.shout("text") : "other";
         }
 
+        @Workflow(name = "ct_out_double_equals")
+        public String comparesTwoDoublesWithEquals(@InputParam("x") Double x, @InputParam("y") Double y) {
+            return tasks.shout(java.util.Objects.equals(x, y) ? "same" : "other");
+        }
+
         @Workflow(name = "ct_out_long")
         public String computesWithALong(@InputParam("n") long n) {
             return tasks.take(n + 1);
@@ -524,6 +529,13 @@ class CompilerTest {
         @Workflow(name = "ct_in_divide")
         public String divides(@InputParam("a") int a, @InputParam("b") int b) {
             return tasks.take(a / b);
+        }
+
+        /** A division by a zero the compiler knows: a division like any other, which fails when the workflow reaches it. */
+        @Workflow(name = "ct_in_divide_by_constant_zero")
+        public String dividesByAConstantZero(@InputParam("a") int a) {
+            int none = 0;
+            return tasks.take(a + 5 / none);
         }
 
         /** A division after a decision: three lines below the method's first. */
@@ -893,8 +905,21 @@ class CompilerTest {
         assertRefused(Outside.class, "readsAListAtAnIndexKnownLater", "calls List.get in a form a compiled workflow does not have",
                 "it is admitted when the index is a constant, 0 or more");
         assertRefused(Outside.class, "comparesTextByIdentity", "compares two objects with ==", "use equals");
+        // Java's equals of two doubles is of their bits (NaN equals NaN, 0.0 is not -0.0): the server has their values
+        assertRefused(Outside.class, "comparesTwoDoublesWithEquals", "calls Objects.equals in a form a compiled workflow does not have",
+                "both values are text, ints, booleans, chars or plain enums");
         assertRefused(Outside.class, "throwsItsOwnException", "makes a new Unhappy, an exception class of your own");
         assertRefused(Outside.class, "readsARecordAnInterfaceAnnotates", "Tagged", "Jackson annotation");
+    }
+
+    @Test
+    void aDivisionByAConstantZeroFailsWhenTheWorkflowReachesIt() {
+        Compiler.Compiled c = compile(Inside.class, "dividesByAConstantZero");
+        String check = everyTask(c).stream().filter(e -> "SWITCH".equals(e.get("type"))).map(e -> String.valueOf(e.get("expression")))
+                .filter(script -> script.contains("J.idiv(5, 0)")).findFirst()
+                .orElseThrow(() -> new AssertionError("no check of the division: " + c.definition));
+        assertTrue(check.contains("ArithmeticException: / by zero"), check);
+        assertTrue(check.matches("(?s).*AT = 'CompilerTest\\$Inside\\.dividesByAConstantZero:\\d+'.*"), check);
     }
 
     @Test

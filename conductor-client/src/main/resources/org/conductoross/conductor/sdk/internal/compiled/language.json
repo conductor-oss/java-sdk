@@ -84,7 +84,6 @@
           "java": "`+ - * / %`, unary `-`, `& | ^ << >> >>>` on `int`; `& | ^` on `boolean`",
           "server": "JavaScript that gives Java's result: 32-bit, wrapping on overflow, `/` and `%` rounding toward zero.",
           "fails": "`/` or `%` by zero fails the workflow: `ArithmeticException: / by zero (<site>)`.",
-          "when": ["a constant is not divided by the constant zero: that always fails, and is refused"],
           "opcodes": ["IADD", "ISUB", "IMUL", "IDIV", "IREM", "INEG", "IAND", "IOR", "IXOR", "ISHL", "ISHR", "IUSHR"]
         },
         {
@@ -321,7 +320,7 @@
           "server": "JavaScript with Java's result for `equals`; a check that the value is not null for `requireNonNull`.",
           "fails": "`requireNonNull` on null: `NullPointerException`, with the message when one is given, and the site.",
           "when": [
-            "`equals`: both values are text, numbers, booleans or plain enums, each of a class known when the workflow is compiled",
+            "`equals`: both values are text, `int`s, booleans, `char`s or plain enums (or the boxes of these), each of a class known when the workflow is compiled",
             "`requireNonNull`: the message is a `String` constant"
           ],
           "on": "values",

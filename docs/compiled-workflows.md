@@ -336,7 +336,8 @@ method, step and type by name, with the conditions each is admitted under.
 - **Decisions**: `if`/`else`, `switch` on an `int`, a `char`, a `String` or an enum, `?:`, `&&`, `||`,
   `!`.
 - **Comparisons**: `==`, `!=`, `<`, `<=`, `>`, `>=` on `int`, `double` and `boolean`; `==` on enum
-  constants and with `null`; `equals` on strings and enums; `Objects.equals`.
+  constants and with `null`; `equals` on strings and enums; `Objects.equals` on strings, `int`s,
+  `boolean`s, `char`s and enums.
 - **Text**: `+` with strings, `int`s, `long`s, `boolean`s, `char`s and enums; `String.valueOf` of
   these; `isEmpty`, `length`, `startsWith`, `endsWith`, `contains`.
 - **Numbers**: `int` arithmetic, with Java's results (it wraps at 32 bits, `/` and `%` by zero

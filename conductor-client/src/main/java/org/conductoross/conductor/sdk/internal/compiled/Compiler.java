@@ -41,7 +41,7 @@ import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
 public final class Compiler {
 
     /** Changes when what the compiler writes changes: part of the code's hash. */
-    static final String VERSION = "3";
+    static final String VERSION = "4";
 
     private Compiler() {}
 

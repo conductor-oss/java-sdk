@@ -127,6 +127,8 @@ sealed interface JsNode {
         h.put("has", "function (s, p) { return J.nn(s).indexOf(J.nn(p)) >= 0; }");
         h.put("hash", "function (s) { s = J.nn(s); var h = 0; for (var i = 0; i < s.length; i++) { h = (31 * h + s.charCodeAt(i)) | 0; } return h; }");
         h.put("chr", "function (s) { return J.nn(s).charCodeAt(0); }");
+        // a boxed Character that is compared, not read: null stays null
+        h.put("chn", "function (s) { return s === null || s === undefined ? null : s.charCodeAt(0); }");
         h.put("imul", "function (a, b) { return Math.imul(a, b); }");
         h.put("idiv", "function (a, b) { if (b === 0) { throw new Fail('ArithmeticException: / by zero'); } return (a / b) | 0; }");
         h.put("irem", "function (a, b) { if (b === 0) { throw new Fail('ArithmeticException: / by zero'); } return (a % b) | 0; }");

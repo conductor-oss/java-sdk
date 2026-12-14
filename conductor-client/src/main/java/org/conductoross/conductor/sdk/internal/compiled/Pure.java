@@ -284,11 +284,16 @@ final class Pure {
                 if (a == null || b == null) {
                     return null; // a class known only at run time: Java tells
                 }
+                if (a == Double.class && b == Double.class) {
+                    // Java's equals of two doubles compares their bits: NaN equals NaN, and 0.0 is not -0.0.
+                    // The server compares their values, and JSON does not keep the sign of a zero
+                    return null;
+                }
                 if (a != b && a != Void.class && b != Void.class) {
                     // values of different classes are never equal: only two nulls are
-                    return ev.js(new JsNode.Call("bothnull", List.of(ev.jsOf(args[0]), ev.jsOf(args[1]))), boolean.class, args);
+                    return ev.js(new JsNode.Call("bothnull", List.of(whole(ev, args[0]), whole(ev, args[1]))), boolean.class, args);
                 }
-                return ev.js(new JsNode.Call("oeq", List.of(ev.jsOf(args[0]), ev.jsOf(args[1]))), boolean.class, args);
+                return ev.js(new JsNode.Call("oeq", List.of(whole(ev, args[0]), whole(ev, args[1]))), boolean.class, args);
             }
             if (mi.name.equals("requireNonNull") && args.length == 1) {
                 nn(ev, s, args[0]);
@@ -397,6 +402,12 @@ final class Pure {
         if (v instanceof Sym sym && sym.nullable()) {
             s.guards.add(ev.here(new JsNode.Call("nn", List.of(ev.jsOf(v)))));
         }
+    }
+
+    /** A value as {@code Objects.equals} reads it: null stays null, where reading a char's code would fail. */
+    private static JsNode whole(Evaluator ev, Value v) {
+        JsNode js = ev.jsOf(v);
+        return js instanceof JsNode.Call c && c.fn().equals("chr") ? new JsNode.Call("chn", c.args()) : js;
     }
 
     /**

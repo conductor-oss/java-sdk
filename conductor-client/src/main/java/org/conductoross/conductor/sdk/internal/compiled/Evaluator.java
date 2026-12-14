@@ -1048,7 +1048,7 @@ final class Evaluator {
 
     static boolean canFail(JsNode n) {
         return switch (n) {
-            case JsNode.Call c -> !Set.of("all", "eq", "oeq", "dcmpl", "dcmpg", "key", "str", "z", "zstr", "cstr", "bothnull", "num").contains(c.fn())
+            case JsNode.Call c -> !Set.of("all", "eq", "oeq", "dcmpl", "dcmpg", "key", "str", "z", "zstr", "cstr", "bothnull", "num", "chn").contains(c.fn())
                     || c.args().stream().anyMatch(Evaluator::canFail);
             case JsNode.Op o -> canFail(o.a()) || canFail(o.b());
             case JsNode.Not x -> canFail(x.a());
@@ -2660,12 +2660,12 @@ final class Evaluator {
     }
 
     private Value intArith(int op, Value a, Value b, String site) {
-        if (a instanceof Concrete ca && b instanceof Concrete cb) {
+        // constants are computed here, but for a division by zero: it has no result to write, and
+        // fails when the workflow reaches it, as any other division by zero does
+        boolean byZero = (op == Opcodes.IDIV || op == Opcodes.IREM) && b instanceof Concrete zero && intOf(zero.value()) == 0;
+        if (a instanceof Concrete ca && b instanceof Concrete cb && !byZero) {
             int x = intOf(ca.value());
             int y = intOf(cb.value());
-            if ((op == Opcodes.IDIV || op == Opcodes.IREM) && y == 0) {
-                throw new Refused(site, "divides by the constant zero, which always fails", "fix the divisor");
-            }
             return new Concrete(switch (op) {
                 case Opcodes.IADD -> x + y;
                 case Opcodes.ISUB -> x - y;

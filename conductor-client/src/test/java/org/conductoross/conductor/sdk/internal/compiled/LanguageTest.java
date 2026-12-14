@@ -243,12 +243,6 @@ class LanguageTest {
             return tasks.take(in.count() + 1L);
         }
 
-        @Workflow(name = "lt_zero", compiled = true)
-        public String aConstantDividedByZero(Loose in) {
-            int none = 0;
-            return tasks.take(in.name() + 5 / none);
-        }
-
         @Workflow(name = "lt_any", compiled = true)
         public String aValueOfAnyTypeRead(Loose in) {
             return tasks.greet("any " + in.any());
@@ -315,7 +309,6 @@ class LanguageTest {
         assertTrue(refusal(type, "aDurationKnownLater").contains("calls Duration.ofSeconds" + form + "the receiver and every argument are"
                 + " constants"), refusal(type, "aDurationKnownLater"));
         assertTrue(refusal(type, "aLongComputedLater").contains("computes with a long"), refusal(type, "aLongComputedLater"));
-        assertTrue(refusal(type, "aConstantDividedByZero").contains("divides by the constant zero"), refusal(type, "aConstantDividedByZero"));
         assertTrue(refusal(type, "aValueOfAnyTypeRead").contains("writes a Object into text"), refusal(type, "aValueOfAnyTypeRead"));
         assertTrue(refusal(type, "aListChosenByACondition").contains("a value chosen by a condition the server cannot compute"),
                 refusal(type, "aListChosenByACondition"));

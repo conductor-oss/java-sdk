@@ -124,8 +124,6 @@ The types a value that comes from outside the workflow may be declared with: the
 
 - **You write:** `+ - * / %`, unary `-`, `& | ^ << >> >>>` on `int`; `& | ^` on `boolean`
 - **On the server:** JavaScript that gives Java's result: 32-bit, wrapping on overflow, `/` and `%` rounding toward zero.
-- **Admitted when:**
-  - a constant is not divided by the constant zero: that always fails, and is refused
 - **Fails:** `/` or `%` by zero fails the workflow: `ArithmeticException: / by zero (<site>)`.
 - **Instructions:** `IADD`, `ISUB`, `IMUL`, `IDIV`, `IREM`, `INEG`, `IAND`, `IOR`, `IXOR`, `ISHL`, `ISHR`, `IUSHR`
 
@@ -330,7 +328,7 @@ A call is admitted when it is a task method, an accessor of a plain record, a me
 - **You write:** `Objects.equals(a, b)`, `Objects.requireNonNull(x)`, `Objects.requireNonNull(x, "message")`
 - **On the server:** JavaScript with Java's result for `equals`; a check that the value is not null for `requireNonNull`.
 - **Admitted when:**
-  - `equals`: both values are text, numbers, booleans or plain enums, each of a class known when the workflow is compiled
+  - `equals`: both values are text, `int`s, booleans, `char`s or plain enums (or the boxes of these), each of a class known when the workflow is compiled
   - `requireNonNull`: the message is a `String` constant
 - **Fails:** `requireNonNull` on null: `NullPointerException`, with the message when one is given, and the site.
 - **Methods, on run-time values and on constants:** `Objects.equals(Object, Object)`, `Objects.requireNonNull(Object)`, `Objects.requireNonNull(Object, String)`
