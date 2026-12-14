@@ -35,7 +35,7 @@ traced graph would be wrong without a sign. The compiler instead:
 | `int`/`double` arithmetic, comparisons, `equals` of values of one class, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `/ by zero`, `equals` false across classes) |
 | a field of the workflow class that the arms set differently | Java's: its next use is a glue task |
 | a fresh list or map passed to Java code (a method that is not a task, a constructor of a class that is not a record) or held by a lambda (any lambda, `switchOn` arms too), but not to a log call, `String.join`, `copyOf` or a copy constructor | Java's from there: each later use is a glue task |
-| a loop or a try block that calls no task | a glue task: the next call, decision, return or throw after it is Java's; every local and field it sets, and every fresh list or map made before it that nothing holds, is Java's from there |
+| a loop or a try block that calls no task | a glue task: the next call, decision, return or throw after it is Java's; every local it sets, and every field, and every fresh list or map made before it that nothing holds, is Java's from there |
 | anything else (regex, parsing, streams, `String.format`, `==` on strings, long math...) | a glue task |
 | `return` | the output (`outputParameters`), or `TERMINATE(COMPLETED)` from inside an arm |
 | `throw` | `TERMINATE(FAILED)` with the native reason (`IllegalStateException: msg`) |
@@ -100,7 +100,7 @@ answers with the output or the error.
 ## Not compiled yet (refused, with the line)
 
 Loops that call tasks; `forEach`, `repeatUntil`, `doWhile`; `async`, `join`, `fanOut`; try/catch or
-finally around calls; a call inside a catch block; a catch block that returns, jumps out of its
+finally around calls; a call inside a catch block or a finally block; a catch block that returns, jumps out of its
 try, or throws anything but the exception it caught; a loop or a try block that can reach a fresh list a record, a list or a map holds
 (it loads the list, a value that may hold it, or `this` while a field holds it); signals, updates, queries, `@Variable`, `awaitCondition`; `once`, `now`,
 `random`; human and external waits (their result is an `Optional`); helpers that call tasks; lambdas kept

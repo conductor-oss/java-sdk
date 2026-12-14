@@ -41,13 +41,16 @@ public class TryWithoutTask {
 
         @Workflow(name = "try_without_task", compiled = true)
         public String reserve(String item, String quantity) {
-            int count;
+            boolean exact = true;
             try {
-                count = Integer.parseInt(quantity);
+                Integer.parseInt(quantity);
             } catch (NumberFormatException e) {
-                count = 1;
+                exact = false;
             }
-            return tasks.reserve(item, count);
+            if (exact) {
+                return tasks.reserve(item, Integer.parseInt(quantity));
+            }
+            return tasks.reserve(item, 1);
         }
     }
 

@@ -1272,6 +1272,29 @@ class CompilerTest {
             return tasks.one("v" + v);
         }
 
+        @Workflow(name = "sk_finally_task")
+        public String finallyTask(@InputParam("s") String s) {
+            try {
+                Integer.parseInt(s);
+            } finally {
+                tasks.one("in the finally");
+            }
+            return tasks.two("after");
+        }
+
+        @Workflow(name = "sk_catch_finally_task")
+        public String catchFinallyTask(@InputParam("s") String s) {
+            int v;
+            try {
+                v = Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                v = -1;
+            } finally {
+                tasks.one("finally of the catch");
+            }
+            return tasks.two("v" + v);
+        }
+
         @Workflow(name = "sk_finally")
         public String withFinally(@InputParam("s") String s) {
             int v = 0;
@@ -1887,6 +1910,17 @@ class CompilerTest {
     }
 
     @Test
+    void aTaskCallInsideAFinallyIsRefused() {
+        CompileRefusal.Refusal r = skippedRefusal("sk_finally_task");
+        assertEquals("CompilerTest$Skipped.finallyTask:" + lineOf("tasks.one(\"in the finally\");"), r.site());
+        assertEquals("a finally block that calls a task or the server is not compiled yet", r.reason());
+        assertEquals("keep this workflow native", r.suggestion());
+        CompileRefusal.Refusal withCatch = skippedRefusal("sk_catch_finally_task");
+        assertEquals("CompilerTest$Skipped.catchFinallyTask:" + lineOf("tasks.one(\"finally of the catch\");"), withCatch.site());
+        assertEquals("a finally block that calls a task or the server is not compiled yet", withCatch.reason());
+    }
+
+    @Test
     void aCatchThatReturnsIsRefused() {
         CompileRefusal.Refusal r = skippedRefusal("sk_catch_returns");
         assertEquals("CompilerTest$Skipped.catchReturns:" + lineOf("return \"not a number\";"), r.site());
@@ -1895,7 +1929,7 @@ class CompilerTest {
     }
 
     @Test
-    void aCatchThatThrowsIsRefused() {
+    void aCatchThatThrowsANewExceptionIsRefused() {
         CompileRefusal.Refusal r = skippedRefusal("sk_catch_throws");
         assertEquals("CompilerTest$Skipped.catchThrows:" + lineOf("throw new IllegalStateException(\"not a number: \" + s);"), r.site());
         assertEquals("a catch block that returns or throws is not compiled yet", r.reason());
@@ -2127,7 +2161,7 @@ class CompilerTest {
     }
 
     @Test
-    void aTryThatEndsTheMethodIsRefusedWithItsOwnText() {
+    void aTryThatReturnsIsRefusedWithItsOwnText() {
         CompileRefusal.Refusal r = skippedRefusal("sk_try_returns");
         assertEquals("a try block that ends the method", r.reason());
         assertEquals("compute its value in a helper method", r.suggestion());

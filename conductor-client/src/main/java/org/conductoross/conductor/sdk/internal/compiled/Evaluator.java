@@ -1368,6 +1368,12 @@ final class Evaluator {
         }
         int stop = join == Flow.EXIT ? f.code.size() : join;
         refuseCallsBetween(f, pc, tryEnd, "a try block");
+        for (var tc : f.node.tryCatchBlocks) {
+            if (tc.type == null && f.code.indexOf(tc.start) <= pc && pc < f.code.indexOf(tc.end)) {
+                int handler = f.code.indexOf(tc.handler);
+                refuseCallsBetween(f, handler, finallyEnd(f, handler), "a finally block");
+            }
+        }
         if (join == Flow.EXIT) {
             throw refuse(f, pc, "a try block that ends the method", "compute its value in a helper method");
         }
@@ -1376,6 +1382,24 @@ final class Evaluator {
         taintStores(f, s, pc, stop, "computed in a try block");
         owe(s, "runs a try block at " + f.site(pc));
         return join;
+    }
+
+    private static int finallyEnd(Frame f, int handler) {
+        AbstractInsnNode first = f.code.get(handler);
+        while (first != null && first.getOpcode() < 0) {
+            first = first.getNext();
+        }
+        if (!(first instanceof VarInsnNode stored) || stored.getOpcode() != Opcodes.ASTORE) {
+            return f.code.size();
+        }
+        for (int i = handler; i < f.code.size(); i++) {
+            AbstractInsnNode insn = f.code.get(i);
+            if (insn.getOpcode() == Opcodes.ATHROW && previous(insn) instanceof VarInsnNode v && v.getOpcode() == Opcodes.ALOAD
+                    && v.var == stored.var) {
+                return i + 1;
+            }
+        }
+        return f.code.size();
     }
 
     private void taintStores(Frame f, State s, int from, int to, String why) {

@@ -38,6 +38,7 @@ They come in three packages:
 | [Record with a list](src/main/java/examples/RecordWithList.java) | a compiled workflow whose arms each add to a list and put it in a record, then change the list after the decision: the task gets the record with the change, as native |
 | [Field set in arms](src/main/java/examples/FieldSetInArms.java) | a compiled workflow whose arms set a field differently, with no task in them: the task gets the field the arm that ran set, as native |
 | [List filled by a helper](src/main/java/examples/ListFilledByHelper.java) | a compiled workflow that passes a list to a helper method that fills it and returns a value, then sends the list to two tasks: both get the filled list, as native |
+| [Try without a task](src/main/java/examples/TryWithoutTask.java) | a compiled workflow with a try block that calls no task and a flag set only in its catch block, then a decision on the flag: the arm Java takes runs, as native |
 
 ### Agentic
 
