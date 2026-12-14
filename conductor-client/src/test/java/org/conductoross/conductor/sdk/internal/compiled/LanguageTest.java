@@ -380,12 +380,12 @@ class LanguageTest {
         }
     }
 
-    /** {@code docs/compiled-workflows-spec.md} is the specification: {@code ./gradlew :conductor-client:compiledLanguageDoc} writes it. */
+    /** {@code docs/compiled-workflows-java.md} is the specification: {@code ./gradlew :conductor-client:compiledLanguageDoc} writes it. */
     @Test
     void thePageInTheDocsIsTheSpecification() throws Exception {
-        Path page = Path.of("..", "docs", "compiled-workflows-spec.md");
+        Path page = Path.of("..", "docs", "compiled-workflows-java.md");
         assertTrue(Files.exists(page), page.toAbsolutePath() + " is missing: run ./gradlew :conductor-client:compiledLanguageDoc");
         assertEquals(LANGUAGE.markdown(), Files.readString(page),
-                "docs/compiled-workflows-spec.md differs from language.json: run ./gradlew :conductor-client:compiledLanguageDoc");
+                "docs/compiled-workflows-java.md differs from language.json: run ./gradlew :conductor-client:compiledLanguageDoc");
     }
 }

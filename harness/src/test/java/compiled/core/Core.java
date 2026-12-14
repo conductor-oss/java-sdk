@@ -18,7 +18,7 @@ import java.util.Map;
 
 /**
  * The core language of a compiled workflow, as data: the structure of
- * {@code design/native-workflows/compiled-core.md}. It names no programming language and no
+ * {@code docs/compiled-workflows-spec.md}. It names no programming language and no
  * server: values are JSON, an expression is an operation on values, a step asks the world, and the
  * statements say in which order. {@link Check} holds the rules a program is valid by, {@link Run}
  * what a valid program means.
@@ -192,7 +192,7 @@ public final class Core {
 
     // ------------------------------------------------------------------ text form
 
-    /** The program in the notation of the design note. */
+    /** The program in the notation of the specification. */
     public static String print(Program p) {
         StringBuilder sb = new StringBuilder("workflow ").append(p.name()).append('(');
         boolean first = true;

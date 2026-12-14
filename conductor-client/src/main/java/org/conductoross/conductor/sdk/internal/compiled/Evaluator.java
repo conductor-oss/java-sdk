@@ -140,7 +140,7 @@ final class Evaluator {
     /** Of those, the JDK calls written for the server: made on run-time values, not computed here on constants. */
     final Set<String> translated = new java.util.TreeSet<>();
 
-    static final String NOT_IN_LANGUAGE = "docs/compiled-workflows-spec.md lists what a compiled workflow may contain: "
+    static final String NOT_IN_LANGUAGE = "docs/compiled-workflows-java.md lists what a compiled workflow may contain: "
             + "move it into a task, or keep this workflow native";
 
     /**

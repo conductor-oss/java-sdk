@@ -16,10 +16,11 @@ with the same inputs, the same result, the same failure. A method that breaks th
 when the host starts, with the line and the reason. It is never run differently from what it says.
 There are [three differences](#differences-from-a-native-run), all listed below.
 
-**The specification.** What a compiled workflow may contain is written down, entry by entry, in
-[The compiled workflow language](compiled-workflows-spec.md). The compiler reads that specification
-and accepts only what it lists: code it does not list is refused, not guessed at. This page is the
-guide; the specification is exact.
+**The specification.** [The compiled workflow language](compiled-workflows-spec.md) defines the
+language in no programming language: the rules that make a workflow deterministic, and what a
+program means. [Its Java binding](compiled-workflows-java.md) lists, entry by entry, the Java that
+is read as each construct. The compiler reads the binding and accepts only what it lists: code it
+does not list is refused, not guessed at. This page is the guide; the specification is exact.
 
 **Audience and prerequisites.** Java developers who write native workflows (a `@Workflow` method
 hosted with `Conductor.of(client).workflows(...)`); see the
@@ -326,7 +327,7 @@ public String terminate(Order order) {
 
 ## What you can write
 
-This is the summary. [The compiled workflow language](compiled-workflows-spec.md) lists every
+This is the summary. [The Java binding](compiled-workflows-java.md) lists every
 method, step and type by name, with the conditions each is admitted under.
 
 - **Steps**: a task method (`tasks.charge(order)`), `task("name")`, `http`, `llm`, `child`,
@@ -364,7 +365,7 @@ The host does not start. Each refusal names the workflow, the line, and what to 
 
 ```text
 workflow ship_order cannot be compiled:
-  Orders.ship:41: calls String.trim, which is not in the compiled workflow language (docs/compiled-workflows-spec.md lists what a compiled workflow may contain: move it into a task, or keep this workflow native)
+  Orders.ship:41: calls String.trim, which is not in the compiled workflow language (docs/compiled-workflows-java.md lists what a compiled workflow may contain: move it into a task, or keep this workflow native)
 ```
 
 | Refused | Do this instead |
@@ -382,7 +383,7 @@ workflow ship_order cannot be compiled:
 | A list, a map or a record written into text (`"items " + list`) | Build the text in a task |
 | A list or a map chosen by `?:`; a list or a map built from a value `?:` chose in the same expression | Assign the list in the arms of an `if`/`else`; give the chosen value a variable of its own first |
 | A record with logic or Jackson annotations, an enum with its own `toString`, a class that is not a record, your own exception classes | Use a plain record or enum; throw a JDK exception |
-| Anything else [the specification](compiled-workflows-spec.md) does not list | Move it into a task, or keep the workflow native |
+| Anything else [the Java binding](compiled-workflows-java.md) does not list | Move it into a task, or keep the workflow native |
 
 [Invoice matching](../native-examples/src/main/java/examples/deterministic/InvoiceMatching.java) shows
 the usual fix: its regular expression and `Integer.parseInt` live in a task (`read_invoice`), and the
@@ -462,7 +463,7 @@ Turn compiling off without changing the code with `conductor.workflow.<name>.com
 
 ## Limits of the Beta
 
-- The language is what [its specification](compiled-workflows-spec.md) lists, and it is small on
+- The language is what [its Java binding](compiled-workflows-java.md) lists, and it is small on
   purpose: each entry is there because a test runs it as native Java and as compiled, on a server,
   and compares the two. More is added the same way.
 - `for` and `while` loops over run-time data, `try`/`catch`, `repeatUntil`, `doWhile`, signal, update
@@ -484,6 +485,8 @@ secrets in workflow input or task results; provider credentials belong on the Co
 ## Next steps
 
 - [Native workflow examples](../native-examples/README.md): the compiled examples and their tests.
-- [The compiled workflow language](compiled-workflows-spec.md): the specification the compiler reads.
+- [The compiled workflow language](compiled-workflows-spec.md): the specification.
+- [Its Java binding](compiled-workflows-java.md), which the compiler reads, and
+  [its Conductor binding](compiled-workflows-conductor.md).
 - [How a method is compiled](../design/native-workflows/compiled.md): the definition each construct becomes.
 - [Workflow testing](workflow-testing.md) and [reliability](reliability.md).

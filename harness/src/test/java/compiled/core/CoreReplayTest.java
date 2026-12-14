@@ -62,7 +62,7 @@ class CoreReplayTest {
                 notes.add("  " + result.verdict() + " " + r.workflow() + " " + r.record().id() + ": " + result.detail());
             }
             if (result.verdict() != Replay.Verdict.DIFFERENT && result.verdict() != Replay.Verdict.NOT_COMPARED) {
-                // where the host departs from the language's rules, as the design note says it does
+                // where the host departs from the language's rules, as the Conductor binding says it does
                 Replay.Result byRules;
                 try {
                     byRules = Replay.check(r.program(), r.record(), !r.compiled(), Run.Variant.RULES, Run.Host.LANGUAGE);
@@ -82,7 +82,7 @@ class CoreReplayTest {
         evidence.notRead.forEach((why, n) -> summary.add("  not read: " + why + " " + n));
         summary.add("  compiled workflows whose definition on the server is not today's (not replayed): " + evidence.stale);
         verdicts.forEach((v, n) -> summary.add("  " + v + " " + n));
-        departs.forEach((host, n) -> summary.add("  runs in which " + host + " departs from the rules, as the design note says: " + n));
+        departs.forEach((host, n) -> summary.add("  runs in which " + host + " departs from the rules, as the bindings say: " + n));
         evidence.limited.forEach((w, l) -> summary.add("  valid, with what the translation does not do: " + w + ": " + l));
         different.forEach(d -> summary.add("  DIFFERENT " + d));
         Path out = Path.of("build/core-replay");

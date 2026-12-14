@@ -14,7 +14,8 @@ Build durable workflow workers and AI agents with Conductor. This repository doc
 
 - [Workflows](workflows.md) and [workflow lifecycle](workflow-lifecycle.md)
 - [Compiled workflows](compiled-workflows.md) (**Beta**): a workflow method the server runs on its own, and what you can write in one
-- [The compiled workflow language](compiled-workflows-spec.md) (**Beta**): the specification the compiler reads, entry by entry
+- [The compiled workflow language](compiled-workflows-spec.md) (**Beta**): the specification, in no programming language: the rules that make a workflow deterministic, and what a program means
+- [Its Java binding](compiled-workflows-java.md) and [its Conductor binding](compiled-workflows-conductor.md) (**Beta**): the Java a compiled workflow may contain, entry by entry, and how the server runs the language
 - [Workers](workers.md), [workflow testing](workflow-testing.md), [files](file-client.md), and [schemas](schema-client.md)
 - [Schedules and events](schedules-events.md)
 - [AI agents](agents/README.md), [tools](agents/concepts/tools.md), and [agent framework bridges](agents/README.md#framework-bridges)

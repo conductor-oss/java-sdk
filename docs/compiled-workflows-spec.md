@@ -1,456 +1,255 @@
-# The compiled workflow language (Beta)
-
-<!-- Generated from conductor-client/src/main/resources/org/conductoross/conductor/sdk/internal/compiled/language.json. Edit that file, then run: ./gradlew :conductor-client:compiledLanguageDoc -->
-
-Specification version 1. The guide to compiled workflows is [Compiled workflows](compiled-workflows.md).
-
-This is the specification of the code a compiled workflow (`@Workflow(compiled = true)`, Beta) may contain. The compiler reads it from `language.json`, the file this page is generated from, and accepts nothing else: an instruction, a call, a type or a step that no rule below admits is refused when the host starts, with the line it is on.
-
-The compiler reads a workflow method from its class file, so each rule names what it admits as the class file has it: JVM instructions, the methods that are called, the classes that are made. Each rule also shows the Java that produces it, what it becomes on the server, the conditions it is admitted under, and how it fails when the workflow runs.
-
-A rule admits a construct; its conditions narrow it. A construct that meets a rule but not its conditions is refused too. Nothing is run as Java to make up for a missing rule.
-
-## Terms
-
-- **constant**: A value the compiler knows when it compiles: a literal, an enum constant, or the result of a rule applied to constants only. The compiler computes with constants itself, as the JVM would.
-- **run-time value**: A value known only when the workflow runs: the workflow's input, the result of a step, or the result of a rule applied to at least one run-time value. It lives on the server; the compiler writes where it is read from.
-- **plain record**: A record that holds exactly what it is given: the compiler-made constructor and accessors, no other method named like a getter, and no Jackson annotation on it, its components or what it implements.
-- **plain enum**: An enum whose text is its name: no `toString` of its own, on the enum or on a constant, and no Jackson annotation.
-- **task method**: A method annotated `@WorkerTask`, called through a task stub: the object `Conductor.tasks(...)` returns, held in a field of the workflow object.
-- **step**: A call that becomes a task of the workflow's definition: a task method, or one of the SDK calls of the Steps section.
-- **site**: The class, method and line of the code a rule was applied to, written `Class.method:line`. Refusals and run-time failures name it.
-
-## 1. The workflow
-
-### `program.method`
-
-- **You write:** `@Workflow(name = "...", compiled = true)` on a method
-- **On the server:** One workflow definition, registered when the host starts. Its `metadata.compiled` holds this specification's version and a hash of the code.
-- **Admitted when:**
-  - the class has no signal, update or query handler and no `@Variable` field
-  - the method contains no `try` block (`try`, `catch`, `finally`, try-with-resources)
-  - every instruction of the method, and of each lambda it gives to a step, is admitted by a rule of this specification
-  - a step is called from the method itself or from such a lambda, not from another method of the class
-
-## 2. Value types
-
-The types a value that comes from outside the workflow may be declared with: the workflow's input, a step's result, and each part of them. The server checks every such value against its declared type where it arrives and fails the workflow there when it does not fit: `<where>: expected <type>, got <kind> (<site>)`.
-
-### `type.text`
-
-- **You write:** `String`
-- **On the server:** A JSON string.
-- **Types:** `java.lang.String`
-
-### `type.number`
-
-- **You write:** `int`, `long`, `double` and their boxes
-- **On the server:** A JSON number: whole and in range for `int` and `long`.
-- **Types:** `int`, `long`, `double`, `java.lang.Integer`, `java.lang.Long`, `java.lang.Double`
-
-### `type.boolean`
-
-- **You write:** `boolean`, `Boolean`
-- **On the server:** A JSON boolean.
-- **Types:** `boolean`, `java.lang.Boolean`
-
-### `type.char`
-
-- **You write:** `char`, `Character`
-- **On the server:** A JSON string of one character.
-- **Types:** `char`, `java.lang.Character`
-
-### `type.enum`
-
-- **You write:** an enum
-- **On the server:** A JSON string that is the name of one of its constants.
-- **Admitted when:**
-  - the enum is a plain enum
-
-### `type.record`
-
-- **You write:** a record
-- **On the server:** A JSON object with the record's components.
-- **Admitted when:**
-  - the record is a plain record
-  - each component has a value type
-
-### `type.list`
-
-- **You write:** `List<T>`
-- **On the server:** A JSON array whose elements are checked as `T`.
-- **Types:** `java.util.List`
-
-### `type.map`
-
-- **You write:** `Map<String, T>`
-- **On the server:** A JSON object whose values are checked as `T`.
-- **Admitted when:**
-  - the keys are `String`
-- **Types:** `java.util.Map`
-
-### `type.any`
-
-- **You write:** `Object`, a type variable, a wildcard
-- **On the server:** Any JSON value, not checked.
-- **Admitted when:**
-  - the value is passed along to a step, returned, compared with `null`, or cast by `cast.checked`; any other rule that reads it is refused
-- **Types:** `java.lang.Object`
-
-## 3. Literals and local variables
-
-### `value.literal`
-
-- **You write:** a literal: `42`, `7L`, `1.5`, `"text"`, `'c'`, `true`, `null`, `Order.class`
-- **On the server:** A constant.
-- **Instructions:** `ACONST_NULL`, `ICONST_M1`, `ICONST_0`, `ICONST_1`, `ICONST_2`, `ICONST_3`, `ICONST_4`, `ICONST_5`, `LCONST_0`, `LCONST_1`, `DCONST_0`, `DCONST_1`, `BIPUSH`, `SIPUSH`, `LDC`
-- **Constants:** `String`, `int`, `long`, `double`, `class`
-
-### `value.local`
-
-- **You write:** a parameter or a local variable, read and assigned; `i++`, `i += 2`
-- **On the server:** Nothing of its own: the compiler follows the value to where it is used.
-- **Instructions:** `ILOAD`, `LLOAD`, `DLOAD`, `ALOAD`, `ISTORE`, `LSTORE`, `DSTORE`, `ASTORE`, `IINC`
-
-### `value.stack`
-
-- **You write:** nothing of its own: javac writes these for `new`, for a result that is not used, and for `a = b = c`
-- **On the server:** Nothing.
-- **Instructions:** `POP`, `POP2`, `DUP`, `DUP2`
-
-## 4. Numbers
-
-### `number.int`
-
-- **You write:** `+ - * / %`, unary `-`, `& | ^ << >> >>>` on `int`; `& | ^` on `boolean`
-- **On the server:** JavaScript that gives Java's result: 32-bit, wrapping on overflow, `/` and `%` rounding toward zero.
-- **Fails:** `/` or `%` by zero fails the workflow: `ArithmeticException: / by zero (<site>)`.
-- **Instructions:** `IADD`, `ISUB`, `IMUL`, `IDIV`, `IREM`, `INEG`, `IAND`, `IOR`, `IXOR`, `ISHL`, `ISHR`, `IUSHR`
-
-### `number.double`
-
-- **You write:** `+ - * / %`, unary `-` on `double`; an `int` used as a `double`; `< <= > >= == !=` on `double`
-- **On the server:** JavaScript numbers, which are Java's doubles.
-- **Admitted when:**
-  - a `double` computed from run-time values is only compared: it is not given to a step, returned, or written into text
-- **Instructions:** `DADD`, `DSUB`, `DMUL`, `DDIV`, `DREM`, `DNEG`, `I2D`, `DCMPL`, `DCMPG`
-
-### `number.constant`
-
-- **You write:** `+ - * / %`, unary `-` and comparisons on `long`; the casts `(long)`, `(int)`, `(char)`, `(double)` between `int`, `long`, `char` and `double`
-- **On the server:** A constant: the compiler computes it.
-- **Admitted when:**
-  - every operand is a constant
-- **Instructions:** `LADD`, `LSUB`, `LMUL`, `LDIV`, `LREM`, `LNEG`, `LCMP`, `I2L`, `L2I`, `I2C`, `L2D`, `D2I`, `D2L`
-
-## 5. Decisions, loops and ends
-
-### `flow.branch`
-
-- **You write:** `if`/`else`, `?:`, `&&`, `||`, `!`; `switch` on an `int`, a `String` or an enum; `== != < <= > >=` on `int`; `==` and `!=` with `null` and between enum constants; `for`, `while`, `do`
-- **On the server:** A decision on constants is taken by the compiler. A decision on run-time values that only chooses a value is computed in JavaScript, in an `INLINE` task. One whose arms call steps, return or throw is a `SWITCH` whose JavaScript gives the arm, with the code of each arm in its case.
-- **Admitted when:**
-  - a loop decides on constants only, its end and every decision inside it: each turn is decided when the workflow is compiled, and the loop's body is written once per turn
-  - a loop's body calls no step and no lambda that calls one (`forEach` and `fanOut` are the loops over steps)
-  - the values of a `switch` are an `int`, a `char`, a `String` or a plain enum
-  - a value that `?:`, `&&` or `||` chooses, with no step in its arms, is text, a number, a boolean, a `char` or a plain enum. A list or a map is not chosen that way (assign it in the arms of an `if`), nor built in the same expression from a value chosen that way (give that value a variable of its own first)
-- **Instructions:** `IFEQ`, `IFNE`, `IFLT`, `IFGE`, `IFGT`, `IFLE`, `IF_ICMPEQ`, `IF_ICMPNE`, `IF_ICMPLT`, `IF_ICMPGE`, `IF_ICMPGT`, `IF_ICMPLE`, `IF_ACMPEQ`, `IF_ACMPNE`, `IFNULL`, `IFNONNULL`, `GOTO`, `TABLESWITCH`, `LOOKUPSWITCH`
-
-### `flow.return`
-
-- **You write:** `return value`
-- **On the server:** The workflow's output. A `return` inside a decision is a `TERMINATE` with status `COMPLETED` and that output.
-- **Admitted when:**
-  - the workflow method returns a value: it is not `void`
-  - the value returned has a form on the server: a constant, a run-time value, or a record, list or map of them
-- **Instructions:** `IRETURN`, `LRETURN`, `DRETURN`, `ARETURN`
-
-### `flow.throw`
-
-- **You write:** `throw new IllegalStateException("why")`, with one of the exception classes below
-- **On the server:** A `TERMINATE` with status `FAILED`. The reason is `<class name>: <message>`, as a native run gives it; for `WorkflowFailedException` it is the message alone.
-- **Admitted when:**
-  - the exception is made with `new` by the workflow method, with a message that is text: a constant, a run-time value, or text built by the Text rules
-- **Instructions:** `ATHROW`
-- **Constructors:** `new IllegalStateException(String)`, `new IllegalArgumentException(String)`, `new RuntimeException(String)`, `new UnsupportedOperationException(String)`, `new WorkflowFailedException(String)`, `new MatchException(String, Throwable)`
-
-## 6. Fields, casts and objects
-
-An instruction that names a class, a field, a method or a call site is admitted only when a rule admits what it names.
-
-### `member.instruction`
-
-- **You write:** a call, `new`, a field read, a cast, a lambda, `+` on text
-- **On the server:** What the rule for the named class, field, method or call site says.
-- **Admitted when:**
-  - a rule of this specification admits what the instruction names
-- **Instructions:** `INVOKEVIRTUAL`, `INVOKESTATIC`, `INVOKEINTERFACE`, `INVOKESPECIAL`, `INVOKEDYNAMIC`, `NEW`, `GETFIELD`, `GETSTATIC`, `CHECKCAST`, `ANEWARRAY`, `AASTORE`, `IALOAD`
-
-### `field.stub`
-
-- **You write:** `tasks`, a field of the workflow object that holds a task stub
-- **On the server:** Nothing: it names the tasks that are called.
-- **Admitted when:**
-  - the field holds a task stub; no other field of the workflow object, and no field of another object, is read
-  - no field is assigned
-
-### `field.enum`
-
-- **You write:** `Tier.GOLD`, an enum constant
-- **On the server:** A constant: its name.
-
-### `field.switch-table`
-
-- **You write:** nothing of its own: the table javac makes for a `switch` on an enum
-- **On the server:** A constant.
-
-### `cast.known`
-
-- **You write:** a cast javac writes around a generic call, or one to the type the value already has
-- **On the server:** Nothing.
-- **Admitted when:**
-  - the value is a constant, or its declared type already is the type cast to
-
-### `cast.checked`
-
-- **You write:** `(String) value`, `(Boolean) value`
-- **On the server:** A check on the server that the value is a string, or a boolean.
-- **Admitted when:**
-  - the cast is to `String` or `Boolean`
-- **Fails:** A value of another kind fails the workflow: `ClassCastException: not a String (<site>)`.
-
-### `new.record`
-
-- **You write:** `new Receipt(order.id(), total)`
-- **On the server:** A JSON object with the record's components. A component that is null is left out, as the SDK writes a record.
-- **Admitted when:**
-  - the record is a plain record
-  - each argument has a form on the server
-
-## 7. Calls
-
-A call is admitted when it is a task method, an accessor of a plain record, a method of a plain enum named below, a lambda or a branch the code made, one of the JDK methods listed here, or a step of the next section. A call of any other method, the workflow class's own methods included, is refused.
-
-### `call.task`
-
-- **You write:** `tasks.charge(order)`
-- **On the server:** A `SIMPLE` task named as the `@WorkerTask`, its input the arguments by parameter name, its options those of `@Task`. The result is read from the task's output.
-- **Admitted when:**
-  - the method is a task method
-  - each argument has a form on the server
-- **Fails:** A task that fails, after its retries, fails the workflow with the task's reason.
-
-### `call.record`
-
-- **You write:** `order.id()`
-- **On the server:** The component, read where the record is on the server.
-- **Admitted when:**
-  - the record is a plain record
-- **Fails:** Reading a component of a record that is null fails the workflow: `NullPointerException: <where> is null (<site>)`.
-
-### `call.enum.constant`
-
-- **You write:** `Tier.GOLD.name()`, `.toString()`, `.ordinal()`
-- **On the server:** A constant.
-- **Admitted when:**
-  - the enum is a plain enum
-
-### `call.enum.value`
-
-- **You write:** `tier.name()`, `.toString()`, `.ordinal()` on a run-time value
-- **On the server:** The value itself for `name()` and `toString()`; its position among the enum's constants for `ordinal()`.
-- **Admitted when:**
-  - the enum is a plain enum
-- **Fails:** On null: `NullPointerException` with the site.
-
-### `call.enum.equals`
-
-- **You write:** `tier.equals(Tier.GOLD)`
-- **On the server:** `===` on the names; `false` for a value that is not of this enum.
-- **Admitted when:**
-  - the enum is a plain enum
-  - the class of the argument is known when the workflow is compiled
-- **Fails:** On a null receiver: `NullPointerException` with the site.
-
-### `call.lambda`
-
-- **You write:** `body.get()` on a lambda the workflow method made
-- **On the server:** The lambda's code, compiled where it is called.
-- **Admitted when:**
-  - the lambda was made by the workflow method
-
-### `call.branch`
-
-- **You write:** `branch.resultNow()` on a branch `async` started
-- **On the server:** The value the branch's code ended with.
-- **Admitted when:**
-  - `join` has waited for the branch
-
-### `call.text`
-
-- **You write:** `s.isEmpty()`, `s.length()`, `s.equals(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, `String.valueOf(x)`; `s.hashCode()` (javac writes it for a `switch` on a `String`)
-- **On the server:** JavaScript with Java's result: `length` counts UTF-16 units, `hashCode` is Java's.
-- **Admitted when:**
-  - `equals`: the class of the argument is known when the workflow is compiled; text is equal only to text
-  - `String.valueOf(Object)`: the value is one that may be written into text (see `text.concat`)
-- **Fails:** On a null receiver or a null argument where Java throws: `NullPointerException` with the site.
-- **Methods, on run-time values and on constants:** `String.isEmpty()`, `String.length()`, `String.equals(Object)`, `String.startsWith(String)`, `String.endsWith(String)`, `String.contains(CharSequence)`, `String.hashCode()`, `String.valueOf(int)`, `String.valueOf(boolean)`, `String.valueOf(char)`, `String.valueOf(Object)`
-
-### `call.box`
-
-- **You write:** nothing of its own: javac writes these where a primitive is used as its box, or a box as its primitive
-- **On the server:** The same value.
-- **Fails:** Unboxing null: `NullPointerException` with the site.
-- **Methods, on run-time values and on constants:** `Integer.valueOf(int)`, `Integer.intValue()`, `Long.valueOf(long)`, `Long.longValue()`, `Double.valueOf(double)`, `Double.doubleValue()`, `Boolean.valueOf(boolean)`, `Boolean.booleanValue()`, `Character.valueOf(char)`, `Character.charValue()`
-
-### `call.list`
-
-- **You write:** `List.of(a, b)`, `list.size()`, `list.isEmpty()`, `list.get(0)`
-- **On the server:** A JSON array for `List.of`; the array's length; the element at the index.
-- **Admitted when:**
-  - `get`: the index is a constant, 0 or more
-  - `List.of`: the fixed-argument forms, not the one that takes an array
-- **Fails:** On a null list: `NullPointerException`. An index past the end: `IndexOutOfBoundsException: index <i>, size <n>`. `List.of` with a null element: `NullPointerException`. Each with the site.
-- **Methods, on run-time values and on constants:** `List.of(*)`, `List.size()`, `List.isEmpty()`, `List.get(int)`
-
-### `call.map`
-
-- **You write:** `Map.of("key", value)`, `map.get("key")`
-- **On the server:** A JSON object for `Map.of`; the value at the key, null when the map has no such key.
-- **Admitted when:**
-  - the keys are `String` constants, each once
-  - `Map.of`: the fixed-argument forms
-- **Fails:** On a null map, or `Map.of` with a null value: `NullPointerException` with the site.
-- **Methods, on run-time values and on constants:** `Map.of(*)`, `Map.get(Object)`
-
-### `call.objects`
-
-- **You write:** `Objects.equals(a, b)`, `Objects.requireNonNull(x)`, `Objects.requireNonNull(x, "message")`
-- **On the server:** JavaScript with Java's result for `equals`; a check that the value is not null for `requireNonNull`.
-- **Admitted when:**
-  - `equals`: both values are text, `int`s, booleans, `char`s or plain enums (or the boxes of these), each of a class known when the workflow is compiled
-  - `requireNonNull`: the message is a `String` constant
-- **Fails:** `requireNonNull` on null: `NullPointerException`, with the message when one is given, and the site.
-- **Methods, on run-time values and on constants:** `Objects.equals(Object, Object)`, `Objects.requireNonNull(Object)`, `Objects.requireNonNull(Object, String)`
-
-### `call.constant`
-
-- **You write:** `Duration.ofSeconds(30)`, `Set.of("a", "b").contains("a")`, `String.join(",", List.of("a", "b"))`
-- **On the server:** A constant: the compiler calls the JDK's method. Each gives the same result on every JVM.
-- **Admitted when:**
-  - the receiver and every argument are constants
-  - the result does not depend on the order a `Set` or a `Map` iterates in
-- **Methods, on constants only:** `Duration.ofMillis(long)`, `Duration.ofSeconds(long)`, `Duration.ofMinutes(long)`, `Duration.ofHours(long)`, `Duration.ofDays(long)`, `Set.of(*)`, `Set.contains(Object)`, `String.join(CharSequence, Iterable)`
-
-## 8. Text and lambdas
-
-### `text.concat`
-
-- **You write:** `"order " + order.id() + " x" + count`
-- **On the server:** Text with the values in their places, written as Java writes them; a part that is null is written as `null`. Text with a run-time value in it is a template the server fills in, or is built in JavaScript in an `INLINE` task where a template would not write it as Java does.
-- **Admitted when:**
-  - each part is text, an `int`, a `long`, a `boolean`, a `char` or a plain enum
-  - a `double`, a list, a map, a record and a value of type `Object` are not written into text: the server does not write them as Java does
-- **Call sites:** `StringConcatFactory.makeConcatWithConstants`
-
-### `lambda`
-
-- **You write:** `() -> tasks.audit(order)`, `tasks::pack`, `Billing::charge`
-- **On the server:** Nothing of its own: the step it is given to says what its code becomes.
-- **Admitted when:**
-  - it is a case of `switchOn`, a branch of `async`, the body of `fanOut`, the task of `forEach`, or the workflow method that `child` or `startWorkflow` names
-  - it is not given to any other method, and not called by code that is not the workflow method's
-- **Call sites:** `LambdaMetafactory.metafactory`, `LambdaMetafactory.altMetafactory`
-
-## 9. Steps
-
-The SDK calls that become tasks. A builder's methods run when the workflow is compiled; the call that ends the builder becomes the task.
-
-### `step.task`
-
-- **You write:** `task("name").input("key", value).as(Result.class)`
-- **On the server:** A `SIMPLE` task with that name; a `DYNAMIC` task when the name is built from run-time values.
-- **Fails:** A task that fails, after its retries, fails the workflow with the task's reason.
-- **SDK methods:** `Conductor.task(String)`, `TaskCall.input(String, Object)`, `TaskCall.ref(String)`, `TaskCall.as(Class)`, `TaskCall.asMap()`
-
-### `step.http`
-
-- **You write:** `http("ref").get(url).header("k", "v").as(Reply.class)`
-- **On the server:** An `HTTP` task. The result is the response's body.
-- **Fails:** A response that is not a success, after the retries, fails the workflow.
-- **SDK methods:** `Conductor.http(String)`, `HttpCall.get(String)`, `HttpCall.post(String)`, `HttpCall.header(String, String)`, `HttpCall.body(Object)`, `HttpCall.retries(int, Duration)`, `HttpCall.as(Class)`, `HttpCall.asJson()`
-
-### `step.llm`
-
-- **You write:** `llm("ref").model("provider:model").system(text).prompt(text).as(Reply.class)`
-- **On the server:** An `LLM_CHAT_COMPLETE` task.
-- **SDK methods:** `Conductor.llm(String)`, `LlmCall.model(String)`, `LlmCall.system(String)`, `LlmCall.prompt(String)`, `LlmCall.retries(int, Duration)`, `LlmCall.as(Class)`
-
-### `step.child`
-
-- **You write:** `child(Billing::charge, order)`
-- **On the server:** A `SUB_WORKFLOW` task that runs the named workflow and gives its output.
-- **Admitted when:**
-  - the workflow is named by a method reference to its workflow method, with one argument
-- **Fails:** A child that fails fails the workflow.
-- **SDK methods:** `Conductor.child(Functions.Fn1, Object)`
-
-### `step.start`
-
-- **You write:** `startWorkflow(Audit::record, entry)`, `startWorkflow("name", 1, Map.of(...))`
-- **On the server:** A `START_WORKFLOW` task: the workflow is started and not waited for.
-- **SDK methods:** `Conductor.startWorkflow(Functions.Fn1, Object)`, `Conductor.startWorkflow(String, int, Map)`
-
-### `step.sleep`
-
-- **You write:** `sleep(Duration.ofMinutes(5))`
-- **On the server:** A `WAIT` task with that duration.
-- **Admitted when:**
-  - the duration is a constant
-- **SDK methods:** `Conductor.sleep(Duration)`
-
-### `step.switch`
-
-- **You write:** `switchOn("route", order.tier()).when(Tier.GOLD, () -> ...).otherwise(() -> ...).get()`
-- **On the server:** A `SWITCH` task on the value, with a case per `when` and the default case for `otherwise`.
-- **Admitted when:**
-  - each case is a lambda or a method reference written there
-  - the value is text, an `int`, a `boolean`, a `char` or a plain enum
-- **SDK methods:** `Conductor.switchOn(String, Object)`, `Conductor.SwitchStart.when(Object, Functions.CaseBody)`, `Conductor.Switch.when(Object, Functions.CaseBody)`, `Conductor.Switch.otherwise(Functions.CaseBody)`, `Conductor.Switch.get()`
-
-### `step.fork`
-
-- **You write:** `var a = async(() -> tasks.x(o)); var b = async(() -> tasks.y(o)); join(a, b); a.resultNow()`
-- **On the server:** A `FORK_JOIN` with a lane per branch, then a `JOIN` on the last task of each lane.
-- **Admitted when:**
-  - `join` names exactly the branches `async` started since the last `join`, and nothing else happens between the first `async` and its `join`
-  - a branch is read with `resultNow()` after `join`, and is not passed on
-  - a branch does not always end the workflow
-- **Fails:** A task that fails in a branch ends the workflow at once, with that task's reason; a native run waits for the other branches first.
-- **SDK methods:** `Conductor.async(Supplier)`, `Conductor.join(Future[])`
-
-### `step.fanout`
-
-- **You write:** `fanOut(order.skus(), sku -> tasks.reserve(sku))`
-- **On the server:** A `FORK_JOIN_DYNAMIC` with one task per item, then a `JOIN`. The result is the list of the tasks' results, in the items' order.
-- **Admitted when:**
-  - the body is a lambda or a method reference written there
-  - the body is one call of a task method, given the item as it is, and returns that call's result
-- **Fails:** On a null list: `NullPointerException` with the site. A task that fails ends the workflow at once; a native run waits for the other items first.
-- **SDK methods:** `Conductor.fanOut(List, Function)`, `Conductor.fanOut(String, List, Function)`
-
-### `step.foreach`
-
-- **You write:** `forEach(order.skus(), tasks::pack)`
-- **On the server:** A `DO_WHILE` that runs the task once per item, in turn. The result is the list of the task's results, in the items' order.
-- **Admitted when:**
-  - the task is a method reference to a task method with one parameter
-- **Fails:** On a null list: `NullPointerException` with the site. A task that fails ends the workflow at once; a native run finishes the loop first.
-- **SDK methods:** `Conductor.forEach(List, Functions.TaskOf)`, `Conductor.forEach(String, List, Functions.TaskOf)`
-
-### `step.workflow-id`
-
-- **You write:** `workflowId()`
-- **On the server:** The id of the running workflow.
-- **SDK methods:** `Conductor.workflowId()`
-
+# The compiled workflow language: specification (Beta)
+
+This is the specification of the language of compiled workflows. It names no programming language
+and no runtime. It gives the rules that make a workflow deterministic, the language those rules
+leave, and what a program of it means.
+
+A **binding** says how one programming language or one runtime relates to this language:
+
+- [The Java binding](compiled-workflows-java.md): the Java that is read as each construct.
+- [The Conductor binding](compiled-workflows-conductor.md): how the server runs a program, and where
+  it departs from section 4.
+
+## 1. What deterministic means
+
+A workflow asks the world to do things and reads the answers.
+
+- A **step** is one request: run a task, run a child workflow, start a workflow, wait, call an HTTP
+  API, ask a model.
+- The world **answers** a step with a value, or with a failure and its reason.
+- A **run** of a program on an input is the steps it asked for, each with its input, and how it
+  ended: completed with an output, or failed with a reason.
+
+> **Deterministic:** the run is a function of the program, the input and the answer to each step.
+> Of nothing else.
+
+"Nothing else" is: which machine ran it, when, which runtime evaluated it, how many times it was
+evaluated to get there, in which order the answers arrived, and how a value was spelled.
+
+A workflow is evaluated again and again: after each answer, after a restart, on another machine, by
+another runtime. If a run could depend on anything but the three things above, those evaluations
+would not be one workflow.
+
+## 2. The rules
+
+A run is made by reading values, applying operations to them, choosing what comes next and asking
+steps. Each rule closes one place where something else could get in.
+
+| # | Rule | Without it |
+|---|---|---|
+| 1 | **One program.** A run is of one program, fixed when the run starts. | A program changed while a run waits changes what its remaining steps are. |
+| 2 | **Closed.** The program reads its input and the answers to its steps. | The time, a random number, a global, an environment variable, the order of a hash set: each differs between two evaluations. |
+| 3 | **Effects are steps.** The only thing the program does to the world is ask a step. | A log line or a call made between steps happens once per evaluation, not once per run. |
+| 4 | **Values are data.** A value is what it holds. It has no identity and never changes. A number is its value however it is written (`3` and `3.0`), and a key that is null is a key that is absent. | "Are these the same object" has a different answer on every runtime, and a list changed after it was handed on is two lists. |
+| 5 | **Operations are functions.** An operation has one result for given operands, written in this specification. Where it has none, the run fails there, in a way this specification also writes. | The text of 10¹⁰ as a double is `1.0E10` on one runtime and `10000000000` on another. A division by zero is an error, an infinity or `0`. |
+| 6 | **The boundary is checked.** A value from outside (the input, an answer) is checked against its declared type where it arrives. A check never changes the value. | `"7"` arrives for an `int`: one runtime converts it, another fails three steps later. |
+| 7 | **Order is written.** Operands are evaluated and steps asked in the order written. Things done at once do not see each other, and their results and failures are taken in the order written. | Two operands that both fail, or two branches that both fail, give a different reason on each runtime. |
+| 8 | **Work is bounded.** Between two steps the program applies a number of operations fixed by its text. Repetition is over a list, one step per item. | Whether a loop ends before a runtime's time or memory limit is not a function of the program and its input. |
+
+Rules 2 and 6 fix what is read, 4 what a value is, 5 what an operation gives, 7 what comes next, 3
+what is asked, 8 that it ends, and 1 that the program is one. Section 4 uses exactly these to show
+that a run is a function.
+
+**No rule names a particular operation.** Division by zero is not a rule: it is rule 5, applied to
+one row of the table in section 3. Six rows of that table have no result for some operands, and all
+six fail the same way.
+
+## 3. The language
+
+### Values and types
+
+A value is JSON: null, a boolean, a number, text, a list or an object.
+
+| Type | Its values |
+|---|---|
+| `text` | text |
+| `int` | a whole number from −2³¹ to 2³¹−1, however spelled (`3`, `3.0`, `3e0`) |
+| `long` | a whole number from −2⁶³ to 2⁶³−1. It is passed on and written into text, and not computed with |
+| `double` | an IEEE 754 binary64 number. JSON has no number for three of them, which are the texts `"NaN"`, `"Infinity"`, `"-Infinity"` |
+| `bool` | `true` or `false` |
+| `char` | text of one UTF-16 unit |
+| `enum E` | text that is one of the names of `E` |
+| record `R` | an object whose fields are of the types `R` declares. Other keys are let through |
+| `list<T>` | a list of values of `T` |
+| `map<T>` | an object whose values are of `T` |
+| `any` | any value |
+| `T?` | a value of `T`, or null |
+
+### Expressions
+
+| Expression | Value |
+|---|---|
+| `42`, `"EU"`, `true`, `null` | a constant |
+| `x` | a variable |
+| `r.f` | the field `f` of a record |
+| `op(e, ...)` | an operation of the table below |
+| `(c ? a : b)` | one of two: only the one chosen is evaluated |
+| `R{f: e, ...}`, `[e, ...]`, `{k: e, ...}` | a record, a list, a map, made once |
+| `text(e, ...)` | text made of parts |
+| `run.id` | the id of the run, given with its input |
+
+"And" and "or" that skip their second operand are choices: `a && b` is `(a ? b : false)`.
+
+### Operations
+
+An operand is never null unless the row says so: the checker asks for `need` first.
+
+| Operation | Operands and result | No result when |
+|---|---|---|
+| `isnull(v)` | any value, null too → `bool` | |
+| `need(v)` | `T?` → `T` | `v` is null |
+| `int.add` `int.sub` `int.mul` | `int`, `int` → `int`, kept to 32 bits (two's complement) | |
+| `int.div` `int.rem` | `int`, `int` → `int`. The quotient is rounded toward zero, and the remainder has the sign of the dividend. −2³¹ divided by −1 is −2³¹ | the divisor is 0 |
+| `int.neg` | `int` → `int`, kept to 32 bits | |
+| `int.and` `int.or` `int.xor` | `int`, `int` → `int`, bit by bit | |
+| `int.shl` `int.shr` `int.ushr` | `int`, `int` → `int`: shift left, right keeping the sign, right with zeros. The count is its low 5 bits | |
+| `int.lt` `int.le` `int.gt` `int.ge` | `int`, `int` → `bool` | |
+| `int.toDouble` | `int` → `double` | |
+| `double.add` `sub` `mul` `div` `rem` `neg` | `double` → `double`, as IEEE 754 has them (`rem` truncates the quotient). A division by zero is an infinity or NaN | |
+| `double.lt` `le` `gt` `ge` `eq` | `double`, `double` → `bool`, as IEEE 754 has them. NaN is equal to nothing | |
+| `bool.not` `bool.and` `bool.or` `bool.xor` | `bool` → `bool` | |
+| `eq.int` `eq.bool` `eq.char` `eq.text` `eq.enum` | `T?`, `T?` → `bool`. Null is equal to null alone | |
+| `char.code` | `char` → `int`, its UTF-16 unit | |
+| `text.isEmpty` `text.length` | `text` → `bool`, `int`. The length is in UTF-16 units | |
+| `text.startsWith` `text.endsWith` `text.contains` | `text`, `text` → `bool`, unit by unit | |
+| `text.hash` | `text` → `int`: the sum of unit *i* × 31^(length − 1 − *i*), kept to 32 bits | |
+| `enum.name` `enum.ordinal` | `enum E` → `text`, `int`: the name, and its place among the names of `E` from 0 | |
+| `list.size` `list.isEmpty` | `list<T>` → `int`, `bool` | |
+| `list.at(l, i)` | `list<T>`, `int` → `T` | `i` is not from 0 to the size − 1 |
+| `map.get(m, k)` | `map<T>`, a key written in the program → `T?` | |
+| `as.text(v)` `as.bool(v)` | `any` → `text?`, `bool?` | `v` is not text (not a boolean) and not null |
+
+`text(...)` writes text, a char and an enum name as they are, an `int` and a `long` in decimal, a
+`bool` as `true` or `false`, and null as `null`.
+
+What the table leaves out, it leaves out by a rule:
+
+- **The text of a double** the program reads when it runs. Runtimes write it differently (rule 5). A
+  double written in the program has its text fixed when the program is made.
+- **Equality of two doubles other than `double.eq`.** Equality of their bits says NaN equals NaN and
+  `0.0` is not `-0.0`, and JSON does not keep the sign of a zero (rule 4).
+- **Computing with a `long`**, and its equality: not every runtime has 64-bit whole numbers, and a
+  binary64 number is exact only to 2⁵³ (rule 5).
+- **Conversions between number types** when the program runs: runtimes round, wrap or saturate
+  (rule 5).
+- **"The same object"** (rule 4), and anything that reads a clock, a random number, a global or a
+  set's order (rule 2).
+
+### Statements
+
+| Statement | Does |
+|---|---|
+| `let x: T = e`, `x = e` | gives a variable a value |
+| `t = <step>` | asks a step, and names its answer |
+| `if e { ... } else { ... }` | runs one of two |
+| `switch e { case k, ... { ... } default { ... } }` | runs the case whose constant `e` equals. `e` is an `int`, a `char`, `text`, a `bool` or an enum |
+| `fork { a = branch { ...; e } b = branch { ...; e } }` | runs the branches at once, and gives each variable its branch's result |
+| `xs = each item in list: <task>` | asks the task for each item, in turn |
+| `xs = all item in list: <task>` | asks the task for each item, at once |
+| `return e` | ends the run: completed, with `e` as its output |
+| `fail kind: e` | ends the run: failed, of the kind named, with the text `e` as its reason |
+
+There is no loop and no call. The only repetition is `each` and `all` (rule 8).
+
+### Steps
+
+| Step | Asks the world to | Its answer |
+|---|---|---|
+| `task name(k: e, ...) : T` | have a worker run the task | the task's result |
+| `child W(e) : T` | run workflow `W` to its end | its output |
+| `start W(e)` | start workflow `W` | nothing |
+| `sleep d` | wait | nothing |
+| `http {method, uri, headers, body} : T` | make the HTTP request | the response's body |
+| `llm {model, system, prompt} : T` | ask the model | its answer |
+
+How long the world tries before it answers (retries, timeouts) is the world's, and no part of the
+request.
+
+### A valid program
+
+A program is valid when all of these hold. A valid program never applies an operation outside its
+row.
+
+| Check | Holds when |
+|---|---|
+| variables | each is declared once, and read only where every path has given it a value |
+| types | each expression has one type, and a value is used only as a type that holds all its values |
+| operations | each is a row of the table, given operands of the row's types. A value that may be null is not given to a row that has no result for null |
+| order | nothing is written after the run has ended, and a `switch` names a constant once |
+| branches | a branch reads the variables around it and sets none, ends with its result, and does not return from the workflow |
+| return | every path ends in `return` or `fail` |
+
+### An example
+
+```text
+workflow core_constant_zero(text: text?, divide: bool) : text? {
+  let none: int = 0
+  t1 = task core_echo(text: text) : text?
+  let first: text? = t1
+  let n: int = (divide ? int.div(5, none) : 5)
+  t2 = task core_echo(text: text(first, " ", n)) : text?
+  return t2
+}
+```
+
+With `divide` false the run asks `core_echo` twice and completes. With `divide` true it asks
+`core_echo` once and fails with a zero-divisor fault: `int.div(5, none)` is a valid expression,
+which has no result.
+
+## 4. What a program means
+
+A run starts with the input, and runs the statements in order.
+
+1. **The input** is checked against its declared types. A value that is not of its type ends the
+   run: failed, with a *mismatch*.
+2. **An expression** is evaluated operand by operand in the order written, then its operation is
+   applied. An operation with no result for its operands ends the run: failed, with a *fault*. The
+   five faults are `null`, `zero-divisor`, `out-of-range`, `not-text` and `not-a-boolean`.
+3. **A step** evaluates its input, asks, and waits for the answer. A failure ends the run: failed,
+   with the step's reason. A value is checked against the step's type, as the input is.
+4. **`each`** asks item by item. A failure ends the run there: the items after it are not asked.
+5. **`fork` and `all`** start every branch (every item) from the variables as they were. Each runs
+   to its own end. Then, if any failed, the run fails with the failure of the one written first.
+   If none did, the results are joined in the order written.
+6. **`return`** ends the run with its output: the record returned, or an object that holds any
+   other value as `result`. **`fail`** ends it with its reason.
+
+```text
+fork {
+  t1 = branch { text("a", int.div(10, zero)) }
+  t2 = branch { text("b", text.length(need(name))) }
+}
+```
+
+With `zero` 0 and `name` null both branches fail. The run fails with the zero-divisor fault: `t1` is
+written first.
+
+A run therefore ends in one of five ways: completed, or failed by a mismatch, a fault, a step or a
+`fail`. A failure's reason is its kind and where in the program it happened; a binding gives the
+words.
+
+**The run is a function.** For a valid program, an input and an answer for each step, there is
+exactly one run:
+
+- Each statement and each expression has one case above, so what happens next is never a choice
+  (rule 7).
+- An operation's result is its row of the table, and a valid program applies no row outside its
+  types (rule 5). The input and every answer are of their types before they are used (rule 6).
+- A value is JSON, so two values that hold the same are the same (rule 4).
+- Nothing is read but the input and the answers, and nothing is done but ask steps (rules 2 and 3).
+- A program has no loop, and `each` and `all` end with their list (rule 8).
+
+The answers are looked up by the step that asked, not by when they came. So the order in which the
+world answered is not part of the run.
+
+## 5. Conformance
+
+- **A front end** (a programming language's binding) reads source code as programs of this language.
+  It reads a piece of code only as the construct whose meaning is that code's meaning, and refuses
+  code that is no valid program. It may compute what depends on constants alone before the run
+  (partial evaluation), and then leaves in the program any operation with no result, to fail when
+  the run reaches it.
+- **A host** (a runtime) runs a program as section 4 says. A host's binding lists every place where
+  it does not, and a host departs nowhere else.
+- **A translation** to a host may refuse a valid program it cannot express. It never runs one
+  differently from section 4, except where the host's binding says.

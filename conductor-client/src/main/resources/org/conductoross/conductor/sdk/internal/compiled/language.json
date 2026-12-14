@@ -1,10 +1,11 @@
 {
-  "title": "The compiled workflow language",
+  "title": "The compiled workflow language: the Java binding",
   "version": "1",
   "summary": [
-    "This is the specification of the code a compiled workflow (`@Workflow(compiled = true)`, Beta) may contain. The compiler reads it from `language.json`, the file this page is generated from, and accepts nothing else: an instruction, a call, a type or a step that no rule below admits is refused when the host starts, with the line it is on.",
+    "The language itself is defined without Java in [the specification](compiled-workflows-spec.md). This page is its Java binding: the Java a compiled workflow (`@Workflow(compiled = true)`, Beta) may contain, and what each is. The compiler reads it from `language.json`, the file this page is generated from, and accepts nothing else: an instruction, a call, a type or a step that no rule below admits is refused when the host starts, with the line it is on.",
     "The compiler reads a workflow method from its class file, so each rule names what it admits as the class file has it: JVM instructions, the methods that are called, the classes that are made. Each rule also shows the Java that produces it, what it becomes on the server, the conditions it is admitted under, and how it fails when the workflow runs.",
-    "A rule admits a construct; its conditions narrow it. A construct that meets a rule but not its conditions is refused too. Nothing is run as Java to make up for a missing rule."
+    "A rule admits a construct; its conditions narrow it. A construct that meets a rule but not its conditions is refused too. Nothing is run as Java to make up for a missing rule.",
+    "What Java computes from constants alone (a local variable set to a constant, arithmetic on constants, an `if` on a constant, a loop that ends on constants, a lambda called where it is written) is computed when the workflow is compiled, and what is left is the program. A division of constants by zero is left in the program, and fails when the run reaches it. Beside the limits of [the Conductor binding](compiled-workflows-conductor.md), the Java binding does not translate: a loop on constants whose body calls a step; the task of `forEach` given as a lambda, not a reference to a task method; and an operation on constants other than a division that has no result."
   ],
   "terms": [
     {"term": "constant", "means": "A value the compiler knows when it compiles: a literal, an enum constant, or the result of a rule applied to constants only. The compiler computes with constants itself, as the JVM would."},

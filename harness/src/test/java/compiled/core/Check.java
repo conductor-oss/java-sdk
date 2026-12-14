@@ -36,7 +36,7 @@ import compiled.core.Core.Type;
  * The rules a program of the core language is valid by. A valid program applies every operation
  * to operands it is defined on, reads a variable only after it has a value, and lets no branch
  * change what another reads: with that, what a run does is a function of its input and of the
- * answers to its steps (the design note gives the argument).
+ * answers to its steps (the specification, docs/compiled-workflows-spec.md, gives the argument).
  */
 public final class Check {
 

@@ -32,7 +32,7 @@ import org.objectweb.asm.Type;
  * The specification of the compiled workflow language, read from {@code language.json}: every
  * instruction, constant, call, step, construction and type a compiled workflow may contain. The
  * compiler asks it for the entry that admits each thing it reads and refuses what has none, so
- * the language is what the file lists and nothing else. {@code docs/compiled-workflows-spec.md}
+ * the language is what the file lists and nothing else. {@code docs/compiled-workflows-java.md}
  * is {@link #markdown()} of the same file.
  */
 public final class Language {
@@ -385,13 +385,13 @@ public final class Language {
         java.nio.file.Files.writeString(java.nio.file.Path.of(args[0]), get().markdown());
     }
 
-    /** The specification as Markdown: {@code docs/compiled-workflows-spec.md}. */
+    /** The specification as Markdown: {@code docs/compiled-workflows-java.md}. */
     public String markdown() {
         StringBuilder md = new StringBuilder();
         md.append("# ").append(title).append(" (Beta)\n\n");
         md.append("<!-- Generated from conductor-client/src/main/resources/org/conductoross/conductor/sdk/internal/compiled/")
                 .append(RESOURCE).append(". Edit that file, then run: ./gradlew :conductor-client:compiledLanguageDoc -->\n\n");
-        md.append("Specification version ").append(version).append(". ");
+        md.append("Binding version ").append(version).append(". ");
         md.append("The guide to compiled workflows is [Compiled workflows](compiled-workflows.md).\n\n");
         for (String paragraph : summary) {
             md.append(paragraph).append("\n\n");

@@ -33,7 +33,7 @@ import compiled.core.Core.Type;
  * What a program of the core language means: the reference interpreter. A run is a function of
  * the program, its input and the answers the {@link World} gives to its steps, and of nothing
  * else: this class reads no clock, no random number and no state of its own, and holds values as
- * the JSON they are. It is written from the design note's rules, not from the compiler.
+ * the JSON they are. It is written from the specification's rules, not from the compiler.
  */
 public final class Run {
 
@@ -112,8 +112,8 @@ public final class Run {
     }
 
     /**
-     * Who runs the program. {@code LANGUAGE}: the rules, as the design note gives them. The two
-     * hosts keep them but for what the note names: the server ends a run at the first failure
+     * Who runs the program. {@code LANGUAGE}: the rules, as the specification gives them. The two
+     * hosts keep them but for what their bindings name: the server ends a run at the first failure
      * among things done at once, in the order they happened, and finds what a branch computes
      * after its last step once the branches are joined; Java asks for the items after one that
      * failed in turn (and converts a value its type does not admit, which is not modelled here).

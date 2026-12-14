@@ -55,14 +55,14 @@ test {
     maxParallelForks = 1
 }
 
-// docs/compiled-workflows-spec.md is written from the specification of the compiled workflow
+// docs/compiled-workflows-java.md is written from the specification of the compiled workflow
 // language (src/main/resources/.../compiled/language.json); a test fails when the two differ.
 tasks.register('compiledLanguageDoc', JavaExec) {
     group = 'documentation'
-    description = 'Writes docs/compiled-workflows-spec.md from the specification of the compiled workflow language.'
+    description = 'Writes docs/compiled-workflows-java.md from the specification of the compiled workflow language.'
     classpath = sourceSets.main.runtimeClasspath + configurations.bundled
     mainClass = 'org.conductoross.conductor.sdk.internal.compiled.Language'
-    args rootProject.file('docs/compiled-workflows-spec.md').absolutePath
+    args rootProject.file('docs/compiled-workflows-java.md').absolutePath
 }
 
 def relocateBundled = { task ->

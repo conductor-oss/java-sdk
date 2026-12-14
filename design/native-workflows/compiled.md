@@ -7,8 +7,9 @@ is registered, every execution of it runs that graph, and code changed later doe
 execution already running.
 
 What a user may write is in [docs/compiled-workflows.md](../../docs/compiled-workflows.md). This note
-says how it is compiled and why. [compiled-core.md](compiled-core.md) defines the language itself,
-without Java: the rules that make a workflow deterministic, and what a program means.
+says how it is compiled and why. [The specification](../../docs/compiled-workflows-spec.md) defines
+the language itself, in no programming language: the rules that make a workflow deterministic, and
+what a program means.
 
 ## A closed language
 
@@ -30,8 +31,9 @@ passes values along; everything else belongs in a task.
 
 ## The specification drives the compiler
 
-The language is written down in one file, `language.json` (in `conductor-client`, beside the
-compiler), and [docs/compiled-workflows-spec.md](../../docs/compiled-workflows-spec.md) is generated
+The language is defined in no programming language in
+[docs/compiled-workflows-spec.md](../../docs/compiled-workflows-spec.md). Its Java binding is written
+down in one file, `language.json` (in `conductor-client`, beside the compiler), and [docs/compiled-workflows-java.md](../../docs/compiled-workflows-java.md) is generated
 from it. Each rule says what is written in Java, what it becomes on the server, the conditions it is
 admitted under and how it fails, and lists what it admits as the class file has it:
 
@@ -66,7 +68,7 @@ Three tests hold the specification, the compiler and the checks together, with n
   (`SpecCoverageTest`). A JDK call admitted on run-time values must be used on run-time values. An
   entry with no such workflow fails the build: it gets a pair in `harness/.../compiled/Conformance`,
   or it leaves the language.
-- **The page is the file.** `docs/compiled-workflows-spec.md` must equal what `Language` renders
+- **The page is the file.** `docs/compiled-workflows-java.md` must equal what `Language` renders
   (`LanguageTest`; `./gradlew :conductor-client:compiledLanguageDoc` writes it).
 
 The entries are what the compiler reads. A rule's conditions (`the index is a constant`, `the keys
@@ -256,15 +258,49 @@ and a `fanOut` body of several steps (a sub-workflow per item).
   (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing,
   lambdas, static state); each matches native, or is refused at start.
 
-- `compiled.core` (harness): the language of [compiled-core.md](compiled-core.md) as code (its
-  operations table, its checker, an interpreter, and a reader of Java source), and three tests.
-  `CoreAgreementTest`: the compiler compiles a workflow exactly when its source reads into a valid
-  program the translation does. `CoreReplayTest` and `CoreCounterfactualTest` (a real server): each
-  recorded run is what the interpreter says, and each row of the operations table and each case of
-  the meaning is told apart by a compiled run.
+- `compiled.core` (harness): [the specification](../../docs/compiled-workflows-spec.md) as code,
+  written from it and not from the compiler, and three tests. See below.
 
 `compiled.Outcomes` (harness) is the comparison `CompiledFidelityTest`, `CompiledFuzzTest` and
 `AdversarialTest` share: the same outcome, but for the two specified differences in how a run ends
 (the compiler's reason where the JVM throws; a value its type does not admit). The third, a failure
 in a loop or a fork ending the run at once, does not change the outcome:
 `CompiledFidelityTest.aFailedItemEndsACompiledLoopThere` holds it.
+
+## The specification as code
+
+`harness/src/test/java/compiled/core`:
+
+| File | Is |
+|---|---|
+| `Core.java` | the language of the specification, as data |
+| `Ops.java` | its operations table |
+| `Check.java` | its validity checks |
+| `Run.java` | what a program means, and the departures the two bindings list: an interpreter that reads no clock and keeps no state |
+| `JavaReader.java` | the Java binding: reads the Java source of a `@Workflow` method into the language, or says which rule excludes it, or that the language has no word for it |
+| `CoreRows.java` | workflows, each native and compiled, that between them apply every row of the operations table and meet every case of what a program means |
+
+- **`CoreAgreementTest`.** For every workflow of the suites and of the compiler's unit tests (and of
+  the fuzz rounds in `build/fuzz`): the compiler compiles it exactly when its source reads into a
+  valid program that neither binding lists as not translated. A workflow the compiler compiles and
+  the language has no word for fails the test.
+- **`CoreReplayTest`** (a real server). Runs the workflows of `CoreRows` and replays each recorded
+  run through the interpreter as its host: given the run's input and the answers its steps got, the
+  interpreter must ask the same steps with the same inputs and end the same way. It also counts the
+  runs in which a host departs from the specification, which are those the Conductor binding names.
+- **`CoreCounterfactualTest`** (a real server). For each case of what a program means and each row
+  of the operations table, a reading that differs there (the case not kept, the row with another
+  result, the row given a result where it has none) must be told apart from the specification by a
+  compiled run of `CoreRows`. A row no run tells apart is a row nothing checks.
+
+On a server that is given (`-PconductorServerUrl`), the last two also read the runs the other suites
+left there (`CompiledFidelityTest`, `DeterministicExamplesServerTest`, `AdversarialTest`,
+`CompiledFuzzTest`): run those first.
+
+```shell
+./gradlew :harness:test --tests 'compiled.core.*'
+./gradlew :harness:serverTest --tests 'compiled.core.*'
+```
+
+The reports are in `harness/build/core-agreement` (with the program of every workflow read, in
+`programs.txt`) and `harness/build/core-replay`.
