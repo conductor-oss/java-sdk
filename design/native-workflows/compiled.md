@@ -34,6 +34,7 @@ traced graph would be wrong without a sign. The compiler instead:
 | a list a record, a list or a map holds, that the arms change differently | Java's where the arms meet, with every value the arms set differently: each later use is a glue task |
 | `int`/`double` arithmetic, comparisons, `equals` of values of one class, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `/ by zero`, `equals` false across classes) |
 | a field of the workflow class that the arms set differently | Java's: its next use is a glue task |
+| a fresh list or map passed to Java code (a method that is not a task, a lambda, a constructor of a class that is not a record), but not to a log call, `String.join`, `copyOf` or a copy constructor | Java's from there: each later use is a glue task |
 | anything else (regex, parsing, streams, `String.format`, `==` on strings, long math...) | a glue task |
 | `return` | the output (`outputParameters`), or `TERMINATE(COMPLETED)` from inside an arm |
 | `throw` | `TERMINATE(FAILED)` with the native reason (`IllegalStateException: msg`) |
@@ -103,8 +104,10 @@ finally around calls; signals, updates, queries, `@Variable`, `awaitCondition`; 
 as data and called later, or run by Java code (`Optional.map(n -> tasks.x(n))`, `Function f = tasks::x`);
 two calls of one method on one line that Java chooses between (a glue task tells calls apart by line and
 method); a call made a different number of times on the paths that meet before it; a list changed after
-a record, a list or a map holds it, with or without a decision before the change; `switchOn` arms that
-return a list a record holds, a different one on each arm; a call inside a lambda right after a decision only Java
+a record, a list or a map holds it, with or without a decision before the change; a list passed to Java
+code (a method, a lambda Java runs, a constructor) after a record, a list or a map holds it, or inside a
+list or map passed to Java while a record or another collection also holds it; `switchOn` arms that return a list a
+record holds, a different one on each arm; a call inside a lambda right after a decision only Java
 makes. Of the 46 example workflows, 16 compile today (`CompileReportTest` prints the list and every
 refusal).
 
@@ -130,6 +133,6 @@ glue that runs only its own region instead of the method from the top.
   returns, throws), each run native and compiled with typed inputs and with raw JSON from another
   client, compared on the outcome and on every task's input as its worker decodes it. Each seed's
   sources, compiled definitions and report are in `build/fuzz/seed-<seed>`.
-- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 53 cases written to break the compiler
+- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 57 cases written to break the compiler
   (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing, lambdas,
   static state, crashes); each matches native, or is refused at start.

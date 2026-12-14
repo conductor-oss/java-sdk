@@ -716,6 +716,268 @@ class CompilerTest {
         }
     }
 
+    public static class Filler {
+        public Filler(List<String> out) {
+            out.add("a");
+        }
+    }
+
+    public static class Escapes {
+        private final HeldTasks tasks;
+
+        public Escapes(HeldTasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "es_call")
+        public String call(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            boolean changed = java.util.Collections.addAll(tags, "a", name);
+            tasks.tags(tags);
+            tasks.tags(tags);
+            return "changed " + changed;
+        }
+
+        @Workflow(name = "es_lambda")
+        public String lambda(@InputParam("name") String name) {
+            List<String> out = new ArrayList<>();
+            List.of("a", name).forEach(x -> out.add(x));
+            tasks.tags(out);
+            tasks.tags(out);
+            return out.isEmpty() ? "none" : "some";
+        }
+
+        @Workflow(name = "es_constructor")
+        public String constructor(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            new Filler(tags);
+            tasks.tags(tags);
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "es_only_added")
+        public String onlyAdded(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            tags.add(name);
+            tasks.tags(tags);
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "es_held_call")
+        public String heldCall(@InputParam("name") String name) {
+            List<String> heldTags = new ArrayList<>();
+            heldTags.add("a");
+            Box box = new Box("x1", heldTags);
+            java.util.Collections.addAll(heldTags, name);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_held_lambda")
+        public String heldLambda(@InputParam("name") String name) {
+            List<String> lambdaTags = new ArrayList<>();
+            Box box = new Box("x1", lambdaTags);
+            List.of("a", name).forEach(x -> lambdaTags.add(x));
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_held_constructor")
+        public String heldConstructor(@InputParam("name") String name) {
+            List<String> filledTags = new ArrayList<>();
+            Box box = new Box("x1", filledTags);
+            new Filler(filledTags);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_nested_held")
+        public String nestedHeld(@InputParam("name") String name) {
+            List<String> inner = new ArrayList<>();
+            inner.add("a");
+            Box box = new Box("x1", inner);
+            List<List<String>> outer = new ArrayList<>();
+            outer.add(inner);
+            grow(outer, name);
+            tasks.one(name);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_two_lists_hold")
+        public String twoListsHold(@InputParam("name") String name) {
+            List<String> inner = new ArrayList<>();
+            inner.add("a");
+            List<List<String>> holder = new ArrayList<>();
+            holder.add(inner);
+            List<List<String>> other = new ArrayList<>();
+            other.add(inner);
+            grow(holder, name);
+            tasks.one(name);
+            return tasks.lists(other);
+        }
+
+        @Workflow(name = "es_one_list_holds")
+        public String oneListHolds(@InputParam("name") String name) {
+            List<String> inner = new ArrayList<>();
+            inner.add("a");
+            List<List<String>> single = new ArrayList<>();
+            single.add(inner);
+            grow(single, name);
+            tasks.tags(inner);
+            return tasks.tags(inner);
+        }
+
+        @Workflow(name = "es_switch_held")
+        public String switchHeld(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            Box box = new Box("x1", tags);
+            switchOn("pick", name).when("a", () -> tasks.tags(tags)).otherwise(() -> tasks.one("y")).get();
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_called_lambda_held")
+        public String calledLambdaHeld(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            Box box = new Box("x1", tags);
+            java.util.function.Supplier<Integer> size = () -> tags.size();
+            tasks.one("n" + size.get());
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_async_held")
+        public String asyncHeld(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            Box box = new Box("x1", tags);
+            Conductor.async(() -> tasks.tags(tags));
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_logged_held")
+        public String loggedHeld(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            Box box = new Box("x1", tags);
+            System.out.println(tags);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_read_only_held")
+        public String readOnlyHeld(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            Box box = new Box("x1", tags);
+            tasks.one(String.join(",", tags));
+            tasks.tags(List.copyOf(tags));
+            tasks.tags(new ArrayList<>(tags));
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_add_all_then_fill")
+        public String addAllThenFill(@InputParam("name") String name) {
+            List<String> extra = new ArrayList<>();
+            extra.add("a");
+            List<String> all = new ArrayList<>();
+            all.addAll(extra);
+            fill(extra, name);
+            tasks.tags(extra);
+            return tasks.tags(extra);
+        }
+
+        @Workflow(name = "es_count_after_decision")
+        public String countAfterDecision(@InputParam("n") int n) {
+            List<String> countedTags = new ArrayList<>();
+            countedTags.add("a");
+            Box box = new Box("x1", countedTags);
+            if (n > 0) {
+                tasks.one("c" + count(countedTags));
+            }
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "es_called_lambda_changes")
+        public String calledLambdaChanges(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            tags.add(name);
+            Runnable drop = () -> tags.remove(0);
+            drop.run();
+            tasks.tags(tags);
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "es_switch_lambda_changes")
+        public String switchLambdaChanges(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            tags.add(name);
+            switchOn("pick", name).when("a", () -> tags.remove(0)).otherwise(() -> tasks.one("y")).get();
+            tasks.tags(tags);
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "es_switch_lambda_adds")
+        public String switchLambdaAdds(@InputParam("name") String name) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            switchOn("pick", name).when("a", () -> tags.add("z")).otherwise(() -> tasks.one("y")).get();
+            tasks.tags(tags);
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "es_switch_held_adds")
+        public String switchHeldAdds(@InputParam("name") String name) {
+            List<String> caseTags = new ArrayList<>();
+            caseTags.add("a");
+            Box box = new Box("x1", caseTags);
+            switchOn("pick", name).when("a", () -> caseTags.add("z")).otherwise(() -> tasks.one("y")).get();
+            return tasks.box(box);
+        }
+
+        static void grow(List<List<String>> outer, String name) {
+            outer.get(0).add(name);
+        }
+
+        static void fill(List<String> list, String name) {
+            list.add(name);
+        }
+
+        static int count(List<String> list) {
+            return list.size();
+        }
+    }
+
+    private static Compiler.Compiled escapes(String workflow) {
+        return Compiler.compile(WorkflowSpec.of(Escapes.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow());
+    }
+
+    private static List<Object> tagInputs(Compiler.Compiled c) {
+        List<Object> inputs = new ArrayList<>();
+        Entries.forEachEntry(tasks(c), e -> {
+            if ("hd_tags".equals(e.get("name"))) {
+                inputs.add(((Map<?, ?>) e.get("inputParameters")).get("tags"));
+            }
+        });
+        return inputs;
+    }
+
+    private static void assertBothTagInputsComeFromGlue(String workflow) {
+        List<Object> inputs = tagInputs(escapes(workflow));
+        assertEquals(2, inputs.size(), String.valueOf(inputs));
+        for (Object input : inputs) {
+            assertTrue(String.valueOf(input).matches("\\$\\{glue_\\d+\\.output\\.input\\.tags}"), String.valueOf(inputs));
+        }
+        assertEquals(2, new HashSet<>(inputs).size(), String.valueOf(inputs));
+    }
+
+    private static void assertRefusedAtTheEscape(String workflow, String method, String escape) {
+        WorkflowSpec spec = WorkflowSpec.of(Escapes.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow();
+        CompileRefusal.Refusal r = assertThrows(CompileRefusal.class, () -> Compiler.compile(spec), workflow).refusals().get(0);
+        assertEquals("CompilerTest$Escapes." + method + ":" + lineOf(escape), r.site());
+        assertEquals("passes a list or map to Java code after putting it in a record or another collection", r.reason());
+        assertEquals("finish the list before you make the record", r.suggestion());
+    }
+
     public static class FieldListSame {
         private static final Pattern CODE = Pattern.compile("\\[(\\w+)\\]");
         private final HeldTasks tasks;
@@ -1170,6 +1432,39 @@ class CompilerTest {
     }
 
     @Test
+    void aListPassedToACallThatReturnsAValueIsJavasFromThere() {
+        assertBothTagInputsComeFromGlue("es_call");
+    }
+
+    @Test
+    void aListALambdaHoldsIsJavasFromThere() {
+        assertBothTagInputsComeFromGlue("es_lambda");
+        Compiler.Compiled c = escapes("es_lambda");
+        assertFalse(String.valueOf(c.definition.get("outputParameters")).contains("none"), String.valueOf(c.definition));
+        assertTrue(c.gluePoints.values().stream().anyMatch(p -> p.mayReturn), String.valueOf(c.definition));
+    }
+
+    @Test
+    void aListPassedToAConstructorIsJavasFromThere() {
+        assertBothTagInputsComeFromGlue("es_constructor");
+    }
+
+    @Test
+    void aListOnlyAddedToStaysInTheDefinition() {
+        Compiler.Compiled c = escapes("es_only_added");
+        List<String> tags = List.of("a", "${check_input.output.value.name}");
+        assertEquals(List.of(tags, tags), tagInputs(c));
+        assertNull(c.gluePoints.values().stream().filter(p -> !p.frontiers.isEmpty()).findFirst().orElse(null));
+    }
+
+    @Test
+    void aListPassedToJavaAfterARecordHoldsItIsRefused() {
+        assertRefusedAtTheEscape("es_held_call", "heldCall", "java.util.Collections.addAll(heldTags, name);");
+        assertRefusedAtTheEscape("es_held_lambda", "heldLambda", "List.of(\"a\", name).forEach(x -> lambdaTags.add(x));");
+        assertRefusedAtTheEscape("es_held_constructor", "heldConstructor", "new Filler(filledTags);");
+    }
+
+    @Test
     void aListOnlyOneArmPutsInARecordStillCompiles() {
         List<Object> tags = new ArrayList<>();
         Entries.forEachEntry(tasks(held("hd_one_arm_holds")), e -> {
@@ -1234,5 +1529,75 @@ class CompilerTest {
             List<Map<String, Object>> tasks = tasks(fieldListSame(workflow));
             assertEquals(List.of(Map.of("tags", List.of("a"))), tagsInputs(tasks), workflow + " " + tasks);
         }
+    }
+
+    private static List<Object> inputsOf(Compiler.Compiled c, String task, String key) {
+        List<Object> inputs = new ArrayList<>();
+        Entries.forEachEntry(tasks(c), e -> {
+            if (task.equals(e.get("name"))) {
+                inputs.add(((Map<?, ?>) e.get("inputParameters")).get(key));
+            }
+        });
+        return inputs;
+    }
+
+    @Test
+    void aListInAnotherListPassedToJavaAfterARecordHoldsItIsRefused() {
+        assertRefusedAtTheEscape("es_nested_held", "nestedHeld", "grow(outer, name);");
+    }
+
+    @Test
+    void aListTwoListsHoldPassedToJavaInOneIsRefused() {
+        assertRefusedAtTheEscape("es_two_lists_hold", "twoListsHold", "grow(holder, name);");
+        assertBothTagInputsComeFromGlue("es_one_list_holds");
+    }
+
+    @Test
+    void aHeldListALambdaTheSdkOrTheMethodRunsHoldsStillCompiles() {
+        Compiler.Compiled switched = escapes("es_switch_held");
+        assertEquals(List.of(List.of("a")), inputsOf(switched, "hd_tags", "tags"));
+        assertEquals(List.of(Map.of("id", "x1", "tags", List.of("a"))), inputsOf(switched, "hd_box", "box"));
+        Compiler.Compiled called = escapes("es_called_lambda_held");
+        assertEquals(List.of("n1"), inputsOf(called, "hd_one", "x"));
+        assertEquals(List.of(Map.of("id", "x1", "tags", List.of("a"))), inputsOf(called, "hd_box", "box"));
+    }
+
+    @Test
+    void aListALambdaTheCompilerRunsChangesIsReadThroughJava() {
+        assertBothTagInputsComeFromGlue("es_called_lambda_changes");
+        assertBothTagInputsComeFromGlue("es_switch_lambda_changes");
+        assertBothTagInputsComeFromGlue("es_switch_lambda_adds");
+    }
+
+    @Test
+    void aHeldListALambdaTheCompilerRunsChangesIsRefusedAtTheChange() {
+        WorkflowSpec spec = WorkflowSpec.of(Escapes.class).stream().filter(s -> s.name.equals("es_switch_held_adds")).findFirst().orElseThrow();
+        CompileRefusal.Refusal r = assertThrows(CompileRefusal.class, () -> Compiler.compile(spec)).refusals().get(0);
+        assertEquals("changes a list or map after putting it in a record or another collection", r.reason());
+    }
+
+    @Test
+    void aHeldListALambdaHoldsForAsyncIsRefusedAsAsync() {
+        WorkflowSpec spec = WorkflowSpec.of(Escapes.class).stream().filter(s -> s.name.equals("es_async_held")).findFirst().orElseThrow();
+        CompileRefusal.Refusal r = assertThrows(CompileRefusal.class, () -> Compiler.compile(spec)).refusals().get(0);
+        assertEquals("async is not compiled yet", r.reason());
+    }
+
+    @Test
+    void aHeldListLoggedOrReadByTheJdkStillCompiles() {
+        assertEquals(List.of(Map.of("id", "x1", "tags", List.of("a"))), inputsOf(escapes("es_logged_held"), "hd_box", "box"));
+        Compiler.Compiled c = escapes("es_read_only_held");
+        assertEquals(List.of(Map.of("id", "x1", "tags", List.of("a"))), inputsOf(c, "hd_box", "box"));
+        assertEquals(2, inputsOf(c, "hd_tags", "tags").size());
+    }
+
+    @Test
+    void aListAnotherListOnlyCopiedFromIsNotHeld() {
+        assertBothTagInputsComeFromGlue("es_add_all_then_fill");
+    }
+
+    @Test
+    void aHeldListPassedToJavaRightAfterADecisionIsRefusedWithItsText() {
+        assertRefusedAtTheEscape("es_count_after_decision", "countAfterDecision", "tasks.one(\"c\" + count(countedTags));");
     }
 }

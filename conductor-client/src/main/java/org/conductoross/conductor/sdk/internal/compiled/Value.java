@@ -50,6 +50,7 @@ sealed interface Value {
         final Class<?> javaType;
         /** Held by a record or another collection: its contents were taken as they were then. */
         boolean held;
+        int holders;
 
         Fresh(boolean map, Class<?> javaType) {
             this.map = map;

@@ -80,9 +80,15 @@ class AdversarialTest {
         AdversarialFixtures.HeldListReadAfterAnIf.class, AdversarialFixtures.HeldListChangedAfterADecision.class,
         AdversarialFixtures.HeldInOneArm.class, AdversarialFixtures.HeldListArmsChangeThenRead.class,
         AdversarialFixtures.HeldListArmsChangeThenChange.class,
+        AdversarialFixtures.NestedHeldGrown.class, AdversarialFixtures.HeldReadInACase.class,
+        AdversarialFixtures.HeldLoggedAndRead.class, AdversarialFixtures.CopiedFromThenFilled.class,
         AdversarialFixtures.FieldArms.class, AdversarialFixtures.FieldSwitch.class, AdversarialFixtures.FieldGlueMerge.class,
         AdversarialFixtures.FieldLaterArm.class, AdversarialFixtures.FieldList.class, AdversarialFixtures.FieldAliasAfterSilent.class,
         AdversarialFixtures.FieldAliasAfterCalls.class,
+        AdversarialFixtures.ListAddAll.class, AdversarialFixtures.ListHelper.class, AdversarialFixtures.ListLambda.class,
+        AdversarialFixtures.ListReplaceAll.class, AdversarialFixtures.ListConstructor.class, AdversarialFixtures.ListLambdaArg.class,
+        AdversarialFixtures.ListReadOnly.class, AdversarialFixtures.ListInsideAList.class, AdversarialFixtures.MapHelper.class,
+        AdversarialFixtures.ListHeldEscape.class,
     };
 
     /**
@@ -653,6 +659,49 @@ class AdversarialTest {
     }
 
     @Test
+    void listPassedToJava() {
+        Pairs p = new Pairs("ListPassedToJava");
+        p.same("addAll bob", () -> conductor.start(AdversarialFixtures.ListAddAll::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.ListAddAll::compiledRun, "bob"));
+        p.same("helper bob", () -> conductor.start(AdversarialFixtures.ListHelper::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.ListHelper::compiledRun, "bob"));
+        for (int n : new int[] {2, 0}) {
+            p.same("lambda " + n, () -> conductor.start(AdversarialFixtures.ListLambda::nativeRun, n),
+                    () -> conductor.start(AdversarialFixtures.ListLambda::compiledRun, n));
+        }
+        for (String name : new String[] {"bob", "a"}) {
+            p.same("replaceAll " + name, () -> conductor.start(AdversarialFixtures.ListReplaceAll::nativeRun, name),
+                    () -> conductor.start(AdversarialFixtures.ListReplaceAll::compiledRun, name));
+        }
+        p.same("constructor bob", () -> conductor.start(AdversarialFixtures.ListConstructor::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.ListConstructor::compiledRun, "bob"));
+        p.same("lambda argument bob", () -> conductor.start(AdversarialFixtures.ListLambdaArg::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.ListLambdaArg::compiledRun, "bob"));
+        p.same("read only bob", () -> conductor.start(AdversarialFixtures.ListReadOnly::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.ListReadOnly::compiledRun, "bob"));
+        p.same("list inside a list bob", () -> conductor.start(AdversarialFixtures.ListInsideAList::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.ListInsideAList::compiledRun, "bob"));
+        p.same("map helper bob", () -> conductor.start(AdversarialFixtures.MapHelper::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.MapHelper::compiledRun, "bob"));
+        for (String fixture : List.of("ListAddAll", "ListHelper", "ListLambda", "ListReplaceAll", "ListConstructor", "ListLambdaArg",
+                "ListReadOnly", "ListInsideAList", "MapHelper")) {
+            assertEquals(null, REFUSED.get(fixture));
+        }
+        p.check();
+    }
+
+    @Test
+    void listHeldEscape() {
+        Pairs p = new Pairs("ListHeldEscape");
+        p.same("bob", () -> conductor.start(AdversarialFixtures.ListHeldEscape::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.ListHeldEscape::compiledRun, "bob"));
+        p.check();
+        String refusal = String.valueOf(REFUSED.get("ListHeldEscape"));
+        assertEquals(true, refusal.endsWith(": passes a list or map to Java code after putting it in a record or another collection"
+                + " (finish the list before you make the record)"), refusal);
+    }
+
+    @Test
     void heldInOneArm() {
         Pairs p = new Pairs("HeldInOneArm");
         for (int n : new int[] {5, 1}) {
@@ -660,6 +709,34 @@ class AdversarialTest {
                     () -> conductor.start(AdversarialFixtures.HeldInOneArm::compiledRun, n));
         }
         assertEquals(null, REFUSED.get("HeldInOneArm"));
+        p.check();
+    }
+
+    @Test
+    void nestedHeldGrown() {
+        Pairs p = new Pairs("NestedHeldGrown");
+        p.same("bob", () -> conductor.start(AdversarialFixtures.NestedHeldGrown::nativeRun, "bob"),
+                () -> conductor.start(AdversarialFixtures.NestedHeldGrown::compiledRun, "bob"));
+        p.check();
+        String refusal = String.valueOf(REFUSED.get("NestedHeldGrown"));
+        assertEquals(true, refusal.endsWith(": passes a list or map to Java code after putting it in a record or another collection"
+                + " (finish the list before you make the record)"), refusal);
+    }
+
+    @Test
+    void heldListsReadWithoutAChange() {
+        Pairs p = new Pairs("HeldListsReadWithoutAChange");
+        for (String fixture : List.of("HeldReadInACase", "HeldLoggedAndRead", "CopiedFromThenFilled")) {
+            assertEquals(null, REFUSED.get(fixture));
+        }
+        for (String name : new String[] {"bob", "eve"}) {
+            p.same("case " + name, () -> conductor.start(AdversarialFixtures.HeldReadInACase::nativeRun, name),
+                    () -> conductor.start(AdversarialFixtures.HeldReadInACase::compiledRun, name));
+            p.same("logged " + name, () -> conductor.start(AdversarialFixtures.HeldLoggedAndRead::nativeRun, name),
+                    () -> conductor.start(AdversarialFixtures.HeldLoggedAndRead::compiledRun, name));
+            p.same("copied " + name, () -> conductor.start(AdversarialFixtures.CopiedFromThenFilled::nativeRun, name),
+                    () -> conductor.start(AdversarialFixtures.CopiedFromThenFilled::compiledRun, name));
+        }
         p.check();
     }
 

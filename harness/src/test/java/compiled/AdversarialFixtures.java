@@ -953,6 +953,243 @@ public final class AdversarialFixtures {
         }
     }
 
+    public static class ListAddAll {
+        @Workflow(name = "adv_list_add_all_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            boolean changed = java.util.Collections.addAll(items, "a", name);
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return "changed " + changed;
+        }
+
+        @Workflow(name = "adv_list_add_all", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            boolean changed = java.util.Collections.addAll(items, "a", name);
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return "changed " + changed;
+        }
+    }
+
+    public static class ListHelper {
+        static boolean fill(List<String> out, String name) {
+            out.add("a");
+            out.add(name);
+            return true;
+        }
+
+        @Workflow(name = "adv_list_helper_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            boolean ok = fill(items, name);
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return "ok " + ok;
+        }
+
+        @Workflow(name = "adv_list_helper", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            boolean ok = fill(items, name);
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return "ok " + ok;
+        }
+    }
+
+    public static class ListLambda {
+        @Workflow(name = "adv_list_lambda_native")
+        public String nativeRun(@InputParam("n") int n) {
+            List<String> items = new java.util.ArrayList<>();
+            java.util.Collections.nCopies(n, "x").forEach(x -> items.add(x));
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return items.isEmpty() ? "none" : "some";
+        }
+
+        @Workflow(name = "adv_list_lambda", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            List<String> items = new java.util.ArrayList<>();
+            java.util.Collections.nCopies(n, "x").forEach(x -> items.add(x));
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return items.isEmpty() ? "none" : "some";
+        }
+    }
+
+    public static class ListReplaceAll {
+        @Workflow(name = "adv_list_replace_all_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            items.add(name);
+            boolean replaced = java.util.Collections.replaceAll(items, "a", "z");
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return "replaced " + replaced;
+        }
+
+        @Workflow(name = "adv_list_replace_all", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            items.add(name);
+            boolean replaced = java.util.Collections.replaceAll(items, "a", "z");
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return "replaced " + replaced;
+        }
+    }
+
+    public static class ListConstructor {
+        public static class Filler {
+            public Filler(List<String> out, String name) {
+                out.add("a");
+                out.add(name);
+            }
+        }
+
+        @Workflow(name = "adv_list_constructor_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            new Filler(items, name);
+            task("adv_names").input("names", items).as(String.class);
+            return task("adv_names").input("names", items).as(String.class);
+        }
+
+        @Workflow(name = "adv_list_constructor", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            new Filler(items, name);
+            task("adv_names").input("names", items).as(String.class);
+            return task("adv_names").input("names", items).as(String.class);
+        }
+    }
+
+    public static class ListLambdaArg {
+        @Workflow(name = "adv_list_lambda_arg_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            items.add(name);
+            java.util.function.Consumer<List<String>> clear = l -> l.clear();
+            clear.accept(items);
+            task("adv_names").input("names", items).as(String.class);
+            return task("adv_names").input("names", items).as(String.class);
+        }
+
+        @Workflow(name = "adv_list_lambda_arg", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            items.add(name);
+            java.util.function.Consumer<List<String>> clear = l -> l.clear();
+            clear.accept(items);
+            task("adv_names").input("names", items).as(String.class);
+            return task("adv_names").input("names", items).as(String.class);
+        }
+    }
+
+    public static class ListReadOnly {
+        @Workflow(name = "adv_list_read_only_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            items.add(name);
+            String joined = String.join(",", items);
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_echo").input("text", joined).as(String.class);
+            return task("adv_names").input("names", items).as(String.class);
+        }
+
+        @Workflow(name = "adv_list_read_only", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            items.add(name);
+            String joined = String.join(",", items);
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_echo").input("text", joined).as(String.class);
+            return task("adv_names").input("names", items).as(String.class);
+        }
+    }
+
+    public static class ListInsideAList {
+        static boolean grow(List<List<String>> lists, String name) {
+            return lists.get(0).add(name);
+        }
+
+        @Workflow(name = "adv_list_inside_a_list_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            List<List<String>> lists = new java.util.ArrayList<>();
+            lists.add(items);
+            boolean grown = grow(lists, name);
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return "grown " + grown;
+        }
+
+        @Workflow(name = "adv_list_inside_a_list", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            List<List<String>> lists = new java.util.ArrayList<>();
+            lists.add(items);
+            boolean grown = grow(lists, name);
+            task("adv_names").input("names", items).as(String.class);
+            task("adv_names").input("names", items).as(String.class);
+            return "grown " + grown;
+        }
+    }
+
+    public static class MapHelper {
+        static boolean fill(Map<String, Object> out, String name) {
+            return out.put("name", name) == null;
+        }
+
+        @Workflow(name = "adv_map_helper_native")
+        public String nativeRun(@InputParam("name") String name) {
+            Map<String, Object> m = new java.util.LinkedHashMap<>();
+            boolean added = fill(m, name);
+            task("adv_show").input("v", m).as(String.class);
+            task("adv_show").input("v", m).as(String.class);
+            return "added " + added;
+        }
+
+        @Workflow(name = "adv_map_helper", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            Map<String, Object> m = new java.util.LinkedHashMap<>();
+            boolean added = fill(m, name);
+            task("adv_show").input("v", m).as(String.class);
+            task("adv_show").input("v", m).as(String.class);
+            return "added " + added;
+        }
+    }
+
+    public static class ListHeldEscape {
+        @Workflow(name = "adv_list_held_escape_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            Basket basket = new Basket("ana", items);
+            java.util.Collections.addAll(items, name);
+            return task("adv_show").input("v", basket).as(String.class);
+        }
+
+        @Workflow(name = "adv_list_held_escape", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            Basket basket = new Basket("ana", items);
+            java.util.Collections.addAll(items, name);
+            return task("adv_show").input("v", basket).as(String.class);
+        }
+    }
+
     public static class HeldInOneArm {
         @Workflow(name = "adv_held_in_one_arm_native")
         public String nativeRun(@InputParam("n") int n) {
@@ -977,6 +1214,106 @@ public final class AdversarialFixtures {
             }
             return task("adv_names").input("names", items).as(String.class);
         }
+    }
+
+    public static class NestedHeldGrown {
+        @Workflow(name = "adv_nested_held_grown_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> inner = new java.util.ArrayList<>();
+            inner.add("a");
+            Basket basket = new Basket("ana", inner);
+            List<List<String>> outer = new java.util.ArrayList<>();
+            outer.add(inner);
+            grow(outer, name);
+            task("adv_echo").input("text", name).as(String.class);
+            return task("adv_show").input("v", basket).as(String.class);
+        }
+
+        @Workflow(name = "adv_nested_held_grown", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> inner = new java.util.ArrayList<>();
+            inner.add("a");
+            Basket basket = new Basket("ana", inner);
+            List<List<String>> outer = new java.util.ArrayList<>();
+            outer.add(inner);
+            grow(outer, name);
+            task("adv_echo").input("text", name).as(String.class);
+            return task("adv_show").input("v", basket).as(String.class);
+        }
+    }
+
+    public static class HeldReadInACase {
+        @Workflow(name = "adv_held_read_in_a_case_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            Basket basket = new Basket("ana", items);
+            String picked = switchOn("pick", name).when("bob", () -> task("adv_names").input("names", items).as(String.class))
+                    .otherwise(() -> task("adv_echo").input("text", "other").as(String.class)).get();
+            return picked + task("adv_show").input("v", basket).as(String.class);
+        }
+
+        @Workflow(name = "adv_held_read_in_a_case", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            Basket basket = new Basket("ana", items);
+            String picked = switchOn("pick", name).when("bob", () -> task("adv_names").input("names", items).as(String.class))
+                    .otherwise(() -> task("adv_echo").input("text", "other").as(String.class)).get();
+            return picked + task("adv_show").input("v", basket).as(String.class);
+        }
+    }
+
+    public static class HeldLoggedAndRead {
+        @Workflow(name = "adv_held_logged_and_read_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            items.add(name);
+            Basket basket = new Basket("ana", items);
+            System.out.println(items);
+            String joined = task("adv_echo").input("text", String.join(",", items)).as(String.class);
+            String copied = task("adv_names").input("names", new java.util.ArrayList<>(items)).as(String.class);
+            return joined + copied + task("adv_show").input("v", basket).as(String.class);
+        }
+
+        @Workflow(name = "adv_held_logged_and_read", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> items = new java.util.ArrayList<>();
+            items.add("a");
+            items.add(name);
+            Basket basket = new Basket("ana", items);
+            System.out.println(items);
+            String joined = task("adv_echo").input("text", String.join(",", items)).as(String.class);
+            String copied = task("adv_names").input("names", new java.util.ArrayList<>(items)).as(String.class);
+            return joined + copied + task("adv_show").input("v", basket).as(String.class);
+        }
+    }
+
+    public static class CopiedFromThenFilled {
+        @Workflow(name = "adv_copied_from_then_filled_native")
+        public String nativeRun(@InputParam("name") String name) {
+            List<String> extra = new java.util.ArrayList<>();
+            extra.add("a");
+            List<String> all = new java.util.ArrayList<>();
+            all.addAll(extra);
+            grow(List.of(extra), name);
+            return task("adv_names").input("names", extra).as(String.class) + all.size();
+        }
+
+        @Workflow(name = "adv_copied_from_then_filled", compiled = true)
+        public String compiledRun(@InputParam("name") String name) {
+            List<String> extra = new java.util.ArrayList<>();
+            extra.add("a");
+            List<String> all = new java.util.ArrayList<>();
+            all.addAll(extra);
+            grow(List.of(extra), name);
+            return task("adv_names").input("names", extra).as(String.class) + all.size();
+        }
+    }
+
+    static void grow(List<List<String>> outer, String name) {
+        outer.get(0).add(name);
     }
 
     public static class HeldListArmsChangeThenRead {

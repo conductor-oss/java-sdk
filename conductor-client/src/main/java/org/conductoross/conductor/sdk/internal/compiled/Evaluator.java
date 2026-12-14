@@ -245,6 +245,7 @@ final class Evaluator {
             }
             Fresh c = new Fresh(f.map, f.javaType);
             c.held = f.held;
+            c.holders = f.holders;
             copies.put(f, c);
             f.items.forEach(x -> c.items.add(copyOf(x, copies)));
             f.entries.forEach((k, x) -> c.entries.put(k, copyOf(x, copies)));
@@ -902,10 +903,11 @@ final class Evaluator {
             if (f.flow.guarded(pc) || !pureStep(f, s, insn)) {
                 return new Leaf(pc, s, new int[] {leaves[0]++});
             }
+            State before = s.copy();
             try {
                 step(f, s, pc, insn, true);
             } catch (Refused | NeedsJava e) {
-                return new Leaf(pc, s, new int[] {leaves[0]++});
+                return new Leaf(pc, before, new int[] {leaves[0]++});
             }
             pc++;
         }
@@ -1272,6 +1274,7 @@ final class Evaluator {
         if (values.stream().anyMatch(v -> ((Fresh) v).held)) {
             ((Fresh) merged).held = true;
         }
+        ((Fresh) merged).holders = values.stream().mapToInt(v -> ((Fresh) v).holders).max().orElse(0);
         return true;
     }
 
@@ -2936,6 +2939,7 @@ final class Evaluator {
             if (testing) {
                 throw new NeedsJava("calls a lambda in a condition", site);
             }
+            escapeUnheld(s, args, "a list or map passed to a lambda", site);
             Object[] real = new Object[args.length];
             for (int i = 0; i < args.length; i++) {
                 real[i] = markers.objectOf(args[i]);
@@ -3021,15 +3025,13 @@ final class Evaluator {
         }
         if (!logs(mi.owner)) {
             owe(s, "calls " + simple(mi.owner) + "." + mi.name + " at " + site);
+            if (!READS_ONLY.contains(mi.owner + "." + mi.name)) {
+                escapeAll(s, args, "a list or map passed to " + mi.name, site);
+            }
         }
         if (ret.getSort() == Type.VOID) {
             notes.add(site + ": calls " + simple(mi.owner) + "." + mi.name
                     + ", which runs only when a glue task runs the code");
-            for (Value a : args) {
-                if (a instanceof Fresh fr) {
-                    s.replace(fr, new Sym(new Expr.Tainted("a list or map passed to " + mi.name, site), fr.javaType, true));
-                }
-            }
             return null;
         }
         Expr.Tainted why = new Expr.Tainted("calls " + simple(mi.owner) + "." + mi.name, site);
@@ -3038,6 +3040,66 @@ final class Evaluator {
             s.replace(recv, new Sym(why, typeOf(recv), true));
         }
         return new Sym(why, typeOf(ret.getDescriptor()), true);
+    }
+
+    private static final Set<String> READS_ONLY = Set.of("java/lang/String.join", "java/lang/String.valueOf",
+            "java/util/List.copyOf", "java/util/Set.copyOf", "java/util/Map.copyOf", "java/util/Objects.toString",
+            "java/util/Objects.equals", "java/util/Objects.hashCode");
+
+    private void escapeAll(State s, Value[] args, String why, String site) {
+        for (int i = 0; i < args.length; i++) {
+            if (args[i] instanceof Fresh fr) {
+                args[i] = own(s, fr, why, site);
+            } else if (args[i] instanceof Closure c) {
+                escapeCaptured(s, c, why, site);
+            }
+        }
+    }
+
+    private void escapeUnheld(State s, Value[] args, String why, String site) {
+        for (int i = 0; i < args.length; i++) {
+            if (args[i] instanceof Fresh fr && !fr.held) {
+                args[i] = own(s, fr, why, site);
+            }
+        }
+    }
+
+    private void escapeCaptured(State s, Closure c, String why, String site) {
+        c.captured().forEach(x -> {
+            if (x instanceof Fresh in) {
+                own(s, in, why, site);
+            } else if (x instanceof Closure inner) {
+                escapeCaptured(s, inner, why, site);
+            }
+        });
+    }
+
+    private Sym own(State s, Fresh fr, String why, String site) {
+        if (fr.held) {
+            throw heldEscapes(site);
+        }
+        return ownWithin(s, fr, why, site);
+    }
+
+    private static Refused heldEscapes(String site) {
+        return new Refused(site, "passes a list or map to Java code after putting it in a record or another collection",
+                "finish the list before you make the record");
+    }
+
+    private Sym ownWithin(State s, Fresh fr, String why, String site) {
+        (fr.map ? fr.entries.values() : fr.items).forEach(x -> {
+            if (x instanceof Fresh in) {
+                if (in.holders > 1) {
+                    throw heldEscapes(site);
+                }
+                ownWithin(s, in, why, site);
+            } else if (x instanceof Closure c) {
+                escapeCaptured(s, c, why, site);
+            }
+        });
+        Sym java = new Sym(new Expr.Tainted(why, site), fr.javaType, true);
+        s.replace(fr, java);
+        return java;
     }
 
     /** A record's component read through its accessor: a path, when the record holds what it was given. */
@@ -3064,14 +3126,19 @@ final class Evaluator {
         return null;
     }
 
+    private static final Set<String> STORES = Set.of("add", "addFirst", "addLast", "push", "offer", "put", "putIfAbsent", "set");
+
     private Value fresh(Fresh fr, MethodInsnNode mi, Value[] args, State s, String site) {
         if (fr.held && !Set.of("size", "isEmpty", "get", "contains", "containsKey").contains(mi.name)) {
             throw new Refused(site, "changes a list or map after putting it in a record or another collection",
                     "finish the list before you make the record");
         }
-        for (Value a : args) {
-            if (a instanceof Fresh inner) {
-                inner.held = true;
+        if (STORES.contains(mi.name)) {
+            for (Value a : args) {
+                if (a instanceof Fresh inner) {
+                    inner.held = true;
+                    inner.holders++;
+                }
             }
         }
         switch (mi.name) {
@@ -3121,6 +3188,7 @@ final class Evaluator {
         Class<?> type = loadOrNull(u.internalName());
         Value made;
         if (type == null) {
+            escapeAll(s, args, "a list or map passed to new " + simple(u.internalName()), site);
             made = owed(s, new Sym(new Expr.Tainted("makes a " + simple(u.internalName()), site), Object.class, false), site);
         } else if (args.length == 0 && (type == ArrayList.class || type == java.util.LinkedList.class)) {
             made = new Fresh(false, type);
@@ -3141,15 +3209,24 @@ final class Evaluator {
                     }
                     if (a instanceof Fresh held) {
                         held.held = true; // the record holds the list itself: what is added later is in it too
+                        held.holders++;
                     }
                     fields.put(MethodRefs.propertyName(rcs[i].getAccessor()), exprOf(a, rcs[i].getGenericType(), site));
                 }
                 made = new Sym(new Expr.Obj(fields), type, false);
             }
         } else {
+            if (!copies(type, args)) {
+                escapeAll(s, args, "a list or map passed to new " + simple(u.internalName()), site);
+            }
             made = owed(s, new Sym(new Expr.Tainted("makes a " + type.getSimpleName(), site), type, false), site);
         }
         s.replace(u, made);
+    }
+
+    private static boolean copies(Class<?> type, Value[] args) {
+        return args.length == 1 && type.getName().startsWith("java.util.")
+                && (java.util.Collection.class.isAssignableFrom(type) || Map.class.isAssignableFrom(type));
     }
 
     private Value newReal(Class<?> type, MethodInsnNode mi, Value[] args, String site) {
@@ -3340,6 +3417,7 @@ final class Evaluator {
         if (bsm.equals("java/lang/invoke/LambdaMetafactory")) {
             Handle impl = (Handle) indy.bsmArgs[1];
             Class<?> iface = loadOrNull(Type.getReturnType(indy.desc).getInternalName());
+            escapeUnheld(s, args, "a list or map a lambda holds", site);
             if (impl.getName().startsWith("lambda$")) {
                 s.push(new Closure(impl, List.of(args), iface, indy.name));
                 return;
