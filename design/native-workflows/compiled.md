@@ -7,7 +7,8 @@ is registered, every execution of it runs that graph, and code changed later doe
 execution already running.
 
 What a user may write is in [docs/compiled-workflows.md](../../docs/compiled-workflows.md). This note
-says how it is compiled and why.
+says how it is compiled and why. [compiled-core.md](compiled-core.md) defines the language itself,
+without Java: the rules that make a workflow deterministic, and what a program means.
 
 ## A closed language
 
@@ -255,7 +256,15 @@ and a `fanOut` body of several steps (a sub-workflow per item).
   (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing,
   lambdas, static state); each matches native, or is refused at start.
 
-`compiled.Outcomes` (harness) is the comparison all three server suites share: the same outcome, but
-for the two specified differences in how a run ends (the compiler's reason where the JVM throws; a
-value its type does not admit). The third, a failure in a loop or a fork ending the run at once,
-does not change the outcome: `CompiledFidelityTest.aFailedItemEndsACompiledLoopThere` holds it.
+- `compiled.core` (harness): the language of [compiled-core.md](compiled-core.md) as code (its
+  operations table, its checker, an interpreter, and a reader of Java source), and three tests.
+  `CoreAgreementTest`: the compiler compiles a workflow exactly when its source reads into a valid
+  program the translation does. `CoreReplayTest` and `CoreCounterfactualTest` (a real server): each
+  recorded run is what the interpreter says, and each row of the operations table and each case of
+  the meaning is told apart by a compiled run.
+
+`compiled.Outcomes` (harness) is the comparison `CompiledFidelityTest`, `CompiledFuzzTest` and
+`AdversarialTest` share: the same outcome, but for the two specified differences in how a run ends
+(the compiler's reason where the JVM throws; a value its type does not admit). The third, a failure
+in a loop or a fork ending the run at once, does not change the outcome:
+`CompiledFidelityTest.aFailedItemEndsACompiledLoopThere` holds it.

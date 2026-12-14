@@ -444,7 +444,8 @@ task pack_each_task FAILED: no stock for tea
 ```
 
 When more than one branch fails, a native run reports the first one given to `join`, and a compiled
-run reports the one that failed first.
+run reports the first one the server sees. An error in what a branch computes after its last task is
+seen when the branches are joined.
 
 ## Common failure modes
 
