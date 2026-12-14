@@ -244,6 +244,7 @@ final class Evaluator {
                 return known;
             }
             Fresh c = new Fresh(f.map, f.javaType);
+            c.held = f.held;
             copies.put(f, c);
             f.items.forEach(x -> c.items.add(copyOf(x, copies)));
             f.entries.forEach((k, x) -> c.entries.put(k, copyOf(x, copies)));
@@ -1185,14 +1186,16 @@ final class Evaluator {
                 continue;
             }
             int slot = i;
-            if (states.stream().allMatch(x -> Value.same(x.locals[slot], states.get(0).locals[slot]))) {
+            if (states.stream().allMatch(x -> Value.same(x.locals[slot], states.get(0).locals[slot]))
+                    || sameHeld(states.stream().map(x -> x.locals[slot]).toList(), merged.locals[slot], site)) {
                 continue;
             }
             merged.locals[i] = phiValue(states.stream().map(x -> x.locals[slot]).toList(), seqs, sets, f, site);
         }
         for (int i = 0; i < merged.stack.size(); i++) {
             int slot = i;
-            if (states.stream().allMatch(x -> Value.same(x.stack.get(slot), states.get(0).stack.get(slot)))) {
+            if (states.stream().allMatch(x -> Value.same(x.stack.get(slot), states.get(0).stack.get(slot)))
+                    || sameHeld(states.stream().map(x -> x.stack.get(slot)).toList(), merged.stack.get(slot), site)) {
                 continue;
             }
             merged.stack.set(i, phiValue(states.stream().map(x -> x.stack.get(slot)).toList(), seqs, sets, f, site));
@@ -1215,6 +1218,23 @@ final class Evaluator {
         return merged;
     }
 
+    private boolean sameHeld(List<Value> values, Value merged, String site) {
+        if (!values.stream().allMatch(v -> v instanceof Fresh) || values.stream().noneMatch(v -> ((Fresh) v).held)) {
+            return false;
+        }
+        Expr first = exprOf(values.get(0), Object.class, site);
+        if (!values.stream().allMatch(v -> exprOf(v, Object.class, site).equals(first))) {
+            return false;
+        }
+        ((Fresh) merged).held = true;
+        return true;
+    }
+
+    private static Refused heldDiffers(String site) {
+        return new Refused(site, "a list or map held by a record or another collection differs between the arms",
+                "make the record after the decision");
+    }
+
     private Value phiValue(List<Value> values, List<List<Map<String, Object>>> seqs, List<Map<String, Object>> sets,
             Frame f, String site) {
         java.lang.reflect.Type type = null;
@@ -1225,6 +1245,9 @@ final class Evaluator {
             }
             if (v instanceof Closure || v instanceof Uninit) {
                 throw new Refused(site, "a lambda or an object under construction differs between the arms", null);
+            }
+            if (v instanceof Fresh fr && fr.held) {
+                throw heldDiffers(site);
             }
             type = type == null ? typeOf(v) : common(type, typeOf(v));
             nullable |= !(v instanceof Concrete c && c.value() != null) && !(v instanceof Sym s && !s.nullable());
@@ -1623,7 +1646,7 @@ final class Evaluator {
                 }
                 State st = fr.state;
                 for (Frontier other : e.getValue()) {
-                    st = mergeTainted(st, other.state, site);
+                    st = mergeTainted(st, other.state, live(f, fr.pc), site);
                 }
                 // the glue ran the Java of the way here: what it dereferenced or may have thrown
                 // on, it checked on the path Java took
@@ -1809,13 +1832,19 @@ final class Evaluator {
         }
     }
 
-    private State mergeTainted(State a, State b, String site) {
+    private State mergeTainted(State a, State b, BitSet live, String site) {
         if (a == b) {
             return a;
         }
         State m = a.copy();
         for (int i = 0; i < m.locals.length; i++) {
             if (!Value.same(a.locals[i], b.locals[i])) {
+                if (sameHeld(Arrays.asList(a.locals[i], b.locals[i]), m.locals[i], site)) {
+                    continue;
+                }
+                if (live.get(i) && (a.locals[i] instanceof Fresh x && x.held || b.locals[i] instanceof Fresh y && y.held)) {
+                    throw heldDiffers(site);
+                }
                 m.locals[i] = new Sym(new Expr.Tainted("computed by Java on more than one path", site), Object.class, true);
             }
         }

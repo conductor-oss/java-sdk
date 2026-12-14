@@ -101,9 +101,10 @@ finally around calls; signals, updates, queries, `@Variable`, `awaitCondition`; 
 as data and called later, or run by Java code (`Optional.map(n -> tasks.x(n))`, `Function f = tasks::x`);
 two calls of one method on one line that Java chooses between (a glue task tells calls apart by line and
 method); a call made a different number of times on the paths that meet before it; a list changed after
-a record holds it; a call inside a lambda right after a decision only Java makes. Of the 32 example
-workflows, 8 compile today (`CompileReportTest` prints
-the list and every refusal).
+a record, a list or a map holds it, with or without a decision before the change; a record that holds
+a different list on each arm of a decision; a call inside a lambda right after a decision only Java
+makes. Of the 32 example workflows, 8 compile today (`CompileReportTest` prints the list and every
+refusal).
 
 Next, in order of what the examples need: loops (DO_WHILE, with loop state held as paths like the
 variables above), try/catch (an optional task and a SWITCH on its status), `async`/`fanOut` (FORK), and
@@ -127,6 +128,6 @@ glue that runs only its own region instead of the method from the top.
   returns, throws), each run native and compiled with typed inputs and with raw JSON from another
   client, compared on the outcome and on every task's input as its worker decodes it. Each seed's
   sources, compiled definitions and report are in `build/fuzz/seed-<seed>`.
-- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 46 cases written to break the compiler
+- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 49 cases written to break the compiler
   (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing, lambdas,
   static state, crashes); each matches native, or is refused at start.

@@ -35,6 +35,7 @@ import static org.conductoross.conductor.sdk.Conductor.sleep;
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -317,6 +318,311 @@ class CompilerTest {
         }
     }
 
+    public record Box(String id, List<String> tags) {}
+
+    public record Outer(String name, Box box) {}
+
+    public static class HeldTasks {
+        @WorkerTask("hd_box")
+        public String box(@InputParam("box") Box box) {
+            return "ok";
+        }
+
+        @WorkerTask("hd_outer")
+        public String outer(@InputParam("outer") Outer outer) {
+            return "ok";
+        }
+
+        @WorkerTask("hd_lists")
+        public String lists(@InputParam("outer") List<List<String>> outer) {
+            return "ok";
+        }
+
+        @WorkerTask("hd_map")
+        public String map(@InputParam("m") Map<String, Object> m) {
+            return "ok";
+        }
+
+        @WorkerTask("hd_tags")
+        public String tags(@InputParam("tags") List<String> tags) {
+            return "ok";
+        }
+
+        @WorkerTask("hd_one")
+        public String one(@InputParam("x") String x) {
+            return "ok";
+        }
+
+        @WorkerTask("hd_two")
+        public String two(@InputParam("x") String x) {
+            return "ok";
+        }
+    }
+
+    public static class Held {
+        private static final Pattern CODE = Pattern.compile("\\[(\\w+)\\]");
+        private final HeldTasks tasks;
+
+        public Held(HeldTasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "hd_ternary")
+        public String ternary(@InputParam("n") int n) {
+            List<String> ternaryTags = new ArrayList<>();
+            ternaryTags.add("a");
+            Box box = new Box("x1", ternaryTags);
+            String label = n > 3 ? "big" : "small";
+            ternaryTags.add(label);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "hd_no_decision")
+        public String noDecision(@InputParam("n") int n) {
+            List<String> plainTags = new ArrayList<>();
+            plainTags.add("a");
+            Box box = new Box("x1", plainTags);
+            plainTags.add("big");
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "hd_list_in_list")
+        public String listInList(@InputParam("n") int n) {
+            List<String> innerTags = new ArrayList<>();
+            innerTags.add("a");
+            List<List<String>> outer = new ArrayList<>();
+            outer.add(innerTags);
+            String label = n > 3 ? "big" : "small";
+            innerTags.add(label);
+            return tasks.lists(outer);
+        }
+
+        @Workflow(name = "hd_map")
+        public String map(@InputParam("n") int n) {
+            List<String> mapTags = new ArrayList<>();
+            mapTags.add("a");
+            Map<String, Object> m = new java.util.HashMap<>();
+            m.put("tags", mapTags);
+            String label = n > 3 ? "big" : "small";
+            mapTags.add(label);
+            return tasks.map(m);
+        }
+
+        @Workflow(name = "hd_nested")
+        public String nested(@InputParam("n") int n) {
+            List<String> nestedTags = new ArrayList<>();
+            nestedTags.add("a");
+            Outer outer = new Outer("o1", new Box("x1", nestedTags));
+            String label = n > 3 ? "big" : "small";
+            nestedTags.add(label);
+            return tasks.outer(outer);
+        }
+
+        @Workflow(name = "hd_if_with_calls")
+        public String ifWithCalls(@InputParam("n") int n) {
+            List<String> ifTags = new ArrayList<>();
+            ifTags.add("a");
+            Box box = new Box("x1", ifTags);
+            if (n > 3) {
+                tasks.one("x");
+            } else {
+                tasks.two("y");
+            }
+            ifTags.add("b");
+            tasks.box(box);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "hd_read_after_calls")
+        public String readAfterCalls(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            Box box = new Box("x1", tags);
+            if (n > 3) {
+                tasks.one("x");
+            } else {
+                tasks.two("y");
+            }
+            tasks.tags(tags);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "hd_not_held")
+        public String notHeld(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            String label = n > 3 ? "big" : "small";
+            tags.add(label);
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "hd_not_held_if_with_calls")
+        public String notHeldIfWithCalls(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            if (n > 3) {
+                tasks.one("x");
+            } else {
+                tasks.two("y");
+            }
+            tags.add("b");
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "hd_arms_hold_different_lists")
+        public String armsHoldDifferentLists(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            Box box;
+            if (n > 3) {
+                tags.add("a");
+                box = new Box("x1", tags);
+                tasks.one("x");
+            } else {
+                tags.add("b");
+                box = new Box("x2", tags);
+                tasks.two("y");
+            }
+            tags.add("c");
+            tasks.box(box);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "hd_java_decision")
+        public String javaDecision(@InputParam("text") String text) {
+            List<String> javaTags = new ArrayList<>();
+            javaTags.add("a");
+            Box box = new Box("x1", javaTags);
+            String reply = tasks.one(text);
+            Matcher m = CODE.matcher(reply);
+            String found = "none";
+            if (m.find()) {
+                found = m.group(1);
+            }
+            tasks.two(found);
+            javaTags.add("b");
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "hd_java_arm_holds")
+        public String javaArmHolds(@InputParam("text") String text) {
+            String reply = tasks.one(text);
+            Matcher m = CODE.matcher(reply);
+            String found = "none";
+            if (m.find()) {
+                List<String> tags = new ArrayList<>();
+                tags.add("a");
+                found = new Box(m.group(1), tags).id();
+            }
+            return tasks.two(found);
+        }
+
+        @Workflow(name = "hd_java_arms_hold_different_lists")
+        public String javaArmsHoldDifferentLists(@InputParam("text") String text) {
+            String reply = tasks.one(text);
+            Matcher m = CODE.matcher(reply);
+            List<String> tags = new ArrayList<>();
+            Box box;
+            if (m.find()) {
+                tags.add("a");
+                box = new Box("x1", tags);
+            } else {
+                box = new Box("x2", tags);
+            }
+            tasks.two(reply);
+            tags.add("c");
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "hd_one_arm_holds")
+        public String oneArmHolds(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            if (n > 3) {
+                tasks.box(new Box("x", tags));
+            } else {
+                tasks.one("y");
+            }
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "hd_one_arm_holds_then_changed")
+        public String oneArmHoldsThenChanged(@InputParam("n") int n) {
+            List<String> oneArmTags = new ArrayList<>();
+            oneArmTags.add("a");
+            Box box = null;
+            if (n > 3) {
+                box = new Box("x", oneArmTags);
+                tasks.one("x");
+            } else {
+                tasks.one("y");
+            }
+            oneArmTags.add("b");
+            tasks.tags(oneArmTags);
+            return tasks.box(box);
+        }
+
+        @Workflow(name = "hd_java_one_arm_holds")
+        public String javaOneArmHolds(@InputParam("text") String text) {
+            String reply = tasks.one(text);
+            Matcher m = CODE.matcher(reply);
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            String found = "none";
+            if (m.find()) {
+                found = new Box(m.group(1), tags).id();
+            }
+            tasks.two(found);
+            return tasks.tags(tags);
+        }
+
+        @Workflow(name = "hd_one_arm_holds_other_arm_shares")
+        public String oneArmHoldsOtherArmShares(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            tags.add("a");
+            List<String> other = new ArrayList<>();
+            other.add("a");
+            if (n > 3) {
+                tasks.box(new Box("x", tags));
+            } else {
+                other = tags;
+                tasks.one("y");
+            }
+            other.add("z");
+            return tasks.tags(tags);
+        }
+    }
+
+    private static CompileRefusal.Refusal heldRefusal(String workflow) {
+        WorkflowSpec spec = WorkflowSpec.of(Held.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow();
+        return assertThrows(CompileRefusal.class, () -> Compiler.compile(spec), workflow).refusals().get(0);
+    }
+
+    private static Compiler.Compiled held(String workflow) {
+        return Compiler.compile(WorkflowSpec.of(Held.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow());
+    }
+
+    private static int lineOf(String code) {
+        try {
+            List<String> source = java.nio.file.Files.readAllLines(java.nio.file.Path.of(
+                    "src/test/java/org/conductoross/conductor/sdk/internal/compiled/CompilerTest.java"));
+            for (int i = 0; i < source.size(); i++) {
+                if (source.get(i).trim().equals(code)) {
+                    return i + 1;
+                }
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+        throw new AssertionError(code);
+    }
+
+    private static void assertRefusedAtTheChange(String workflow, String method, String change) {
+        CompileRefusal.Refusal r = heldRefusal(workflow);
+        assertEquals("CompilerTest$Held." + method + ":" + lineOf(change), r.site());
+        assertEquals("changes a list or map after putting it in a record or another collection", r.reason());
+        assertEquals("finish the list before you make the record", r.suggestion());
+    }
+
     private static Compiler.Compiled compile(Class<?> type) {
         return Compiler.compile(WorkflowSpec.of(type).get(0));
     }
@@ -515,5 +821,110 @@ class CompilerTest {
     @Test
     void aMethodWithNoTaskTheServerCannotRunStillHasNoGlue() {
         assertNull(compile(Hello.class).gluePoints.values().stream().filter(p -> !p.frontiers.isEmpty()).findFirst().orElse(null));
+    }
+
+    @Test
+    void aListChangedAfterARecordHoldsItIsRefusedAfterADecisionToo() {
+        assertRefusedAtTheChange("hd_ternary", "ternary", "ternaryTags.add(label);");
+        assertRefusedAtTheChange("hd_no_decision", "noDecision", "plainTags.add(\"big\");");
+        assertRefusedAtTheChange("hd_nested", "nested", "nestedTags.add(label);");
+    }
+
+    @Test
+    void aListChangedAfterAListOrMapHoldsItIsRefusedAfterADecision() {
+        assertRefusedAtTheChange("hd_list_in_list", "listInList", "innerTags.add(label);");
+        assertRefusedAtTheChange("hd_map", "map", "mapTags.add(label);");
+    }
+
+    @Test
+    void aListChangedAfterAnIfWithCallsIsRefusedAtTheChange() {
+        assertRefusedAtTheChange("hd_if_with_calls", "ifWithCalls", "ifTags.add(\"b\");");
+    }
+
+    @Test
+    void aListChangedAfterADecisionOnlyJavaMakesIsRefusedAtTheChange() {
+        assertRefusedAtTheChange("hd_java_decision", "javaDecision", "javaTags.add(\"b\");");
+    }
+
+    @Test
+    void armsThatHoldDifferentListsAreRefusedAtTheDecision() {
+        CompileRefusal.Refusal r = heldRefusal("hd_arms_hold_different_lists");
+        assertTrue(r.site().startsWith("CompilerTest$Held.armsHoldDifferentLists:"), r.toString());
+        assertEquals("a list or map held by a record or another collection differs between the arms", r.reason());
+        assertEquals("make the record after the decision", r.suggestion());
+    }
+
+    @Test
+    void javaArmsThatHoldDifferentListsAreRefusedAtTheDecision() {
+        CompileRefusal.Refusal r = heldRefusal("hd_java_arms_hold_different_lists");
+        assertTrue(r.site().startsWith("CompilerTest$Held.javaArmsHoldDifferentLists:"), r.toString());
+        assertEquals("a list or map held by a record or another collection differs between the arms", r.reason());
+        assertEquals("make the record after the decision", r.suggestion());
+    }
+
+    @Test
+    void aListAJavaArmMakesAndDropsStillCompiles() {
+        assertFalse(tasks(held("hd_java_arm_holds")).isEmpty());
+    }
+
+    @Test
+    void aHeldListReadAfterAnIfWithCallsIsAConstant() {
+        List<Map<String, Object>> tasks = tasks(held("hd_read_after_calls"));
+        List<Object> tags = new ArrayList<>();
+        List<Object> boxes = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        Entries.forEachEntry(tasks, e -> {
+            names.add(String.valueOf(e.get("name")));
+            if ("hd_tags".equals(e.get("name"))) {
+                tags.add(e.get("inputParameters"));
+            }
+            if ("hd_box".equals(e.get("name"))) {
+                boxes.add(e.get("inputParameters"));
+            }
+        });
+        assertEquals(List.of(Map.of("tags", List.of("a"))), tags);
+        assertEquals(List.of(Map.of("box", Map.of("id", "x1", "tags", List.of("a")))), boxes);
+        assertFalse(String.valueOf(tasks).contains("set_paths"), String.valueOf(tasks));
+        assertTrue(names.containsAll(List.of("hd_one", "hd_two")), names.toString());
+    }
+
+    @Test
+    void aListNoRecordHoldsStillCompilesAfterADecision() {
+        assertFalse(tasks(held("hd_not_held")).isEmpty());
+        assertFalse(tasks(held("hd_not_held_if_with_calls")).isEmpty());
+    }
+
+    @Test
+    void aListOnlyOneArmPutsInARecordStillCompiles() {
+        List<Object> tags = new ArrayList<>();
+        Entries.forEachEntry(tasks(held("hd_one_arm_holds")), e -> {
+            if ("hd_tags".equals(e.get("name"))) {
+                tags.add(e.get("inputParameters"));
+            }
+        });
+        assertEquals(List.of(Map.of("tags", List.of("a"))), tags);
+        assertFalse(tasks(held("hd_java_one_arm_holds")).isEmpty());
+    }
+
+    @Test
+    void aListOnlyOneArmPutsInARecordAndTheOtherArmSharesIsNotAConstant() {
+        Compiler.Compiled c;
+        try {
+            c = held("hd_one_arm_holds_other_arm_shares");
+        } catch (CompileRefusal r) {
+            return;
+        }
+        List<Object> tags = new ArrayList<>();
+        Entries.forEachEntry(tasks(c), e -> {
+            if ("hd_tags".equals(e.get("name"))) {
+                tags.add(e.get("inputParameters"));
+            }
+        });
+        assertNotEquals(List.of(Map.of("tags", List.of("a"))), tags);
+    }
+
+    @Test
+    void aListOnlyOneArmPutsInARecordIsRefusedWhenChangedLater() {
+        assertRefusedAtTheChange("hd_one_arm_holds_then_changed", "oneArmHoldsThenChanged", "oneArmTags.add(\"b\");");
     }
 }

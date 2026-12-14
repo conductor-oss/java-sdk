@@ -76,6 +76,8 @@ class AdversarialTest {
         AdversarialFixtures.GlueThenLambda.class, AdversarialFixtures.LambdaSiteCount.class, AdversarialFixtures.VoidValidator.class,
         AdversarialFixtures.UnusedParse.class, AdversarialFixtures.LateThrow.class, AdversarialFixtures.StaticConfig.class,
         AdversarialFixtures.NullConcat.class, AdversarialFixtures.CustomExceptions.class, AdversarialFixtures.SealedSwitch.class,
+        AdversarialFixtures.HeldListReadAfterAnIf.class, AdversarialFixtures.HeldListChangedAfterADecision.class,
+        AdversarialFixtures.HeldInOneArm.class,
     };
 
     /**
@@ -555,6 +557,39 @@ class AdversarialTest {
         Pairs p = new Pairs("RecordAlias");
         p.same("x", () -> conductor.start(AdversarialFixtures.RecordAlias::nativeRun, "x"),
                 () -> conductor.start(AdversarialFixtures.RecordAlias::compiledRun, "x"));
+        p.check();
+    }
+
+    @Test
+    void heldListReadAfterAnIf() {
+        Pairs p = new Pairs("HeldListReadAfterAnIf");
+        for (int n : new int[] {5, 1}) {
+            p.same(String.valueOf(n), () -> conductor.start(AdversarialFixtures.HeldListReadAfterAnIf::nativeRun, n),
+                    () -> conductor.start(AdversarialFixtures.HeldListReadAfterAnIf::compiledRun, n));
+        }
+        assertEquals(null, REFUSED.get("HeldListReadAfterAnIf"));
+        p.check();
+    }
+
+    @Test
+    void heldListChangedAfterADecision() {
+        Pairs p = new Pairs("HeldListChangedAfterADecision");
+        p.same("5", () -> conductor.start(AdversarialFixtures.HeldListChangedAfterADecision::nativeRun, 5),
+                () -> conductor.start(AdversarialFixtures.HeldListChangedAfterADecision::compiledRun, 5));
+        p.check();
+        String refusal = String.valueOf(REFUSED.get("HeldListChangedAfterADecision"));
+        assertEquals(true, refusal.endsWith(": changes a list or map after putting it in a record or another collection"
+                + " (finish the list before you make the record)"), refusal);
+    }
+
+    @Test
+    void heldInOneArm() {
+        Pairs p = new Pairs("HeldInOneArm");
+        for (int n : new int[] {5, 1}) {
+            p.same(String.valueOf(n), () -> conductor.start(AdversarialFixtures.HeldInOneArm::nativeRun, n),
+                    () -> conductor.start(AdversarialFixtures.HeldInOneArm::compiledRun, n));
+        }
+        assertEquals(null, REFUSED.get("HeldInOneArm"));
         p.check();
     }
 
