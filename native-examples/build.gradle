@@ -45,6 +45,7 @@ jar {
     'deterministic.CustomerOnboarding',
     'RecordWithList',
     'FieldSetInArms',
+    'ListFilledByHelper',
 ].each { className ->
     def simple = className.substring(className.lastIndexOf('.') + 1)
     tasks.register(simple.substring(0, 1).toLowerCase() + simple.substring(1), JavaExec) {
