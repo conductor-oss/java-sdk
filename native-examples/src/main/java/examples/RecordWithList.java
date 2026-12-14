@@ -40,6 +40,11 @@ public class RecordWithList {
             return id + " approved";
         }
 
+        @WorkerTask("order_pack")
+        public String pack(@InputParam("tags") List<String> tags) {
+            return "packed " + tags;
+        }
+
         @WorkerTask("order_ship")
         public String ship(@InputParam("order") Order order) {
             return order.id() + " shipped with " + order.tags();
@@ -57,14 +62,18 @@ public class RecordWithList {
         @Workflow(name = "record_with_list", compiled = true)
         public String handle(String id, int total) {
             List<String> tags = new ArrayList<>();
-            tags.add("new");
-            tags.add(id);
-            Order order = new Order(id, tags);
+            Order order;
             if (total > 100) {
+                tags.add("large");
+                order = new Order(id, tags);
                 tasks.review(id);
             } else {
+                tags.add("small");
+                order = new Order(id, tags);
                 tasks.approve(id);
             }
+            tags.add("checked");
+            tasks.pack(tags);
             return tasks.ship(order);
         }
     }

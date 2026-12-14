@@ -767,6 +767,80 @@ public final class AdversarialFixtures {
         }
     }
 
+    public static class HeldListArmsChangeThenRead {
+        @Workflow(name = "adv_held_arms_read_native")
+        public String nativeRun(@InputParam("n") int n) {
+            List<String> items = new java.util.ArrayList<>();
+            Basket basket;
+            if (n > 3) {
+                items.add("big");
+                basket = new Basket("ana", items);
+                task("adv_echo").input("text", "x").as(String.class);
+            } else {
+                items.add("small");
+                basket = new Basket("bob", items);
+                task("adv_count").input("text", "y").as(Integer.class);
+            }
+            task("adv_names").input("names", items).as(String.class);
+            return task("adv_show").input("v", basket).as(String.class);
+        }
+
+        @Workflow(name = "adv_held_arms_read", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            List<String> items = new java.util.ArrayList<>();
+            Basket basket;
+            if (n > 3) {
+                items.add("big");
+                basket = new Basket("ana", items);
+                task("adv_echo").input("text", "x").as(String.class);
+            } else {
+                items.add("small");
+                basket = new Basket("bob", items);
+                task("adv_count").input("text", "y").as(Integer.class);
+            }
+            task("adv_names").input("names", items).as(String.class);
+            return task("adv_show").input("v", basket).as(String.class);
+        }
+    }
+
+    public static class HeldListArmsChangeThenChange {
+        @Workflow(name = "adv_held_arms_change_native")
+        public String nativeRun(@InputParam("n") int n) {
+            List<String> items = new java.util.ArrayList<>();
+            Basket basket;
+            if (n > 3) {
+                items.add("big");
+                basket = new Basket("ana", items);
+                task("adv_echo").input("text", "x").as(String.class);
+            } else {
+                items.add("small");
+                basket = new Basket("bob", items);
+                task("adv_count").input("text", "y").as(Integer.class);
+            }
+            items.add("z");
+            task("adv_names").input("names", items).as(String.class);
+            return task("adv_show").input("v", basket).as(String.class);
+        }
+
+        @Workflow(name = "adv_held_arms_change", compiled = true)
+        public String compiledRun(@InputParam("n") int n) {
+            List<String> items = new java.util.ArrayList<>();
+            Basket basket;
+            if (n > 3) {
+                items.add("big");
+                basket = new Basket("ana", items);
+                task("adv_echo").input("text", "x").as(String.class);
+            } else {
+                items.add("small");
+                basket = new Basket("bob", items);
+                task("adv_count").input("text", "y").as(Integer.class);
+            }
+            items.add("z");
+            task("adv_names").input("names", items).as(String.class);
+            return task("adv_show").input("v", basket).as(String.class);
+        }
+    }
+
     /** A task whose name has a dot, as namespaced task names do. */
     public static class DottedTask {
         private final DotTasks tasks;

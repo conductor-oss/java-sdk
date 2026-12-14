@@ -35,7 +35,6 @@ import static org.conductoross.conductor.sdk.Conductor.sleep;
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -487,6 +486,23 @@ class CompilerTest {
             return tasks.box(box);
         }
 
+        @Workflow(name = "hd_arms_change_then_read")
+        public String armsChangeThenRead(@InputParam("n") int n) {
+            List<String> tags = new ArrayList<>();
+            Box box;
+            if (n > 3) {
+                tags.add("a");
+                box = new Box("x1", tags);
+                tasks.one("x");
+            } else {
+                tags.add("b");
+                box = new Box("x2", tags);
+                tasks.two("y");
+            }
+            tasks.tags(tags);
+            return tasks.box(box);
+        }
+
         @Workflow(name = "hd_java_decision")
         public String javaDecision(@InputParam("text") String text) {
             List<String> javaTags = new ArrayList<>();
@@ -599,6 +615,16 @@ class CompilerTest {
 
     private static Compiler.Compiled held(String workflow) {
         return Compiler.compile(WorkflowSpec.of(Held.class).stream().filter(s -> s.name.equals(workflow)).findFirst().orElseThrow());
+    }
+
+    private static List<Object> inputs(String workflow, String task) {
+        List<Object> out = new ArrayList<>();
+        Entries.forEachEntry(tasks(held(workflow)), e -> {
+            if (task.equals(e.get("name"))) {
+                out.add(e.get("inputParameters"));
+            }
+        });
+        return out;
     }
 
     private static int lineOf(String code) {
@@ -847,19 +873,15 @@ class CompilerTest {
     }
 
     @Test
-    void armsThatHoldDifferentListsAreRefusedAtTheDecision() {
-        CompileRefusal.Refusal r = heldRefusal("hd_arms_hold_different_lists");
-        assertTrue(r.site().startsWith("CompilerTest$Held.armsHoldDifferentLists:"), r.toString());
-        assertEquals("a list or map held by a record or another collection differs between the arms", r.reason());
-        assertEquals("make the record after the decision", r.suggestion());
-    }
-
-    @Test
-    void javaArmsThatHoldDifferentListsAreRefusedAtTheDecision() {
-        CompileRefusal.Refusal r = heldRefusal("hd_java_arms_hold_different_lists");
-        assertTrue(r.site().startsWith("CompilerTest$Held.javaArmsHoldDifferentLists:"), r.toString());
-        assertEquals("a list or map held by a record or another collection differs between the arms", r.reason());
-        assertEquals("make the record after the decision", r.suggestion());
+    void armsThatChangeAHeldListDifferentlyAreReadThroughJava() {
+        for (String workflow : List.of("hd_arms_hold_different_lists", "hd_arms_change_then_read", "hd_java_arms_hold_different_lists")) {
+            List<Object> boxes = inputs(workflow, "hd_box");
+            assertFalse(boxes.isEmpty(), workflow);
+            boxes.forEach(b -> assertTrue(String.valueOf(((Map<?, ?>) b).get("box")).startsWith("${glue_"), workflow + ": " + boxes));
+        }
+        List<Object> tags = inputs("hd_arms_change_then_read", "hd_tags");
+        assertEquals(1, tags.size(), tags.toString());
+        assertTrue(String.valueOf(((Map<?, ?>) tags.get(0)).get("tags")).startsWith("${glue_"), tags.toString());
     }
 
     @Test
@@ -907,20 +929,10 @@ class CompilerTest {
     }
 
     @Test
-    void aListOnlyOneArmPutsInARecordAndTheOtherArmSharesIsNotAConstant() {
-        Compiler.Compiled c;
-        try {
-            c = held("hd_one_arm_holds_other_arm_shares");
-        } catch (CompileRefusal r) {
-            return;
-        }
-        List<Object> tags = new ArrayList<>();
-        Entries.forEachEntry(tasks(c), e -> {
-            if ("hd_tags".equals(e.get("name"))) {
-                tags.add(e.get("inputParameters"));
-            }
-        });
-        assertNotEquals(List.of(Map.of("tags", List.of("a"))), tags);
+    void aListOnlyOneArmPutsInARecordAndTheOtherArmSharesIsReadThroughJava() {
+        List<Object> tags = inputs("hd_one_arm_holds_other_arm_shares", "hd_tags");
+        assertEquals(1, tags.size(), tags.toString());
+        assertTrue(String.valueOf(((Map<?, ?>) tags.get(0)).get("tags")).startsWith("${glue_"), tags.toString());
     }
 
     @Test

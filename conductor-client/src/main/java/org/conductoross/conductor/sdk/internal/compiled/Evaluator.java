@@ -1180,25 +1180,33 @@ final class Evaluator {
         BitSet live = live(f, join);
         List<Map<String, Object>> sets = new ArrayList<>();
         states.forEach(x -> sets.add(new LinkedHashMap<>()));
+        List<Integer> locals = new ArrayList<>();
         for (int i = 0; i < merged.locals.length; i++) {
             if (!live.get(i)) {
                 merged.locals[i] = null;
                 continue;
             }
             int slot = i;
-            if (states.stream().allMatch(x -> Value.same(x.locals[slot], states.get(0).locals[slot]))
-                    || sameHeld(states.stream().map(x -> x.locals[slot]).toList(), merged.locals[slot], site)) {
-                continue;
+            if (!states.stream().allMatch(x -> Value.same(x.locals[slot], states.get(0).locals[slot]))
+                    && !keepHeld(states.stream().map(x -> x.locals[slot]).toList(), merged.locals[slot], site)) {
+                locals.add(i);
             }
-            merged.locals[i] = phiValue(states.stream().map(x -> x.locals[slot]).toList(), seqs, sets, f, site);
         }
+        List<Integer> stack = new ArrayList<>();
         for (int i = 0; i < merged.stack.size(); i++) {
             int slot = i;
-            if (states.stream().allMatch(x -> Value.same(x.stack.get(slot), states.get(0).stack.get(slot)))
-                    || sameHeld(states.stream().map(x -> x.stack.get(slot)).toList(), merged.stack.get(slot), site)) {
-                continue;
+            if (!states.stream().allMatch(x -> Value.same(x.stack.get(slot), states.get(0).stack.get(slot)))
+                    && !keepHeld(states.stream().map(x -> x.stack.get(slot)).toList(), merged.stack.get(slot), site)) {
+                stack.add(i);
             }
-            merged.stack.set(i, phiValue(states.stream().map(x -> x.stack.get(slot)).toList(), seqs, sets, f, site));
+        }
+        boolean javaHolds = java.util.stream.Stream.concat(locals.stream().flatMap(i -> states.stream().map(x -> x.locals[i])),
+                stack.stream().flatMap(i -> states.stream().map(x -> x.stack.get(i)))).anyMatch(v -> v instanceof Fresh fr && fr.held);
+        for (int i : locals) {
+            merged.locals[i] = phiValue(states.stream().map(x -> x.locals[i]).toList(), seqs, sets, javaHolds, site);
+        }
+        for (int i : stack) {
+            merged.stack.set(i, phiValue(states.stream().map(x -> x.stack.get(i)).toList(), seqs, sets, javaHolds, site));
         }
         for (String field : merged.fields.keySet()) {
             if (!states.stream().allMatch(x -> Value.same(x.fields.get(field), states.get(0).fields.get(field)))) {
@@ -1218,7 +1226,7 @@ final class Evaluator {
         return merged;
     }
 
-    private boolean sameHeld(List<Value> values, Value merged, String site) {
+    private boolean keepHeld(List<Value> values, Value merged, String site) {
         if (!values.stream().allMatch(v -> v instanceof Fresh) || values.stream().noneMatch(v -> ((Fresh) v).held)) {
             return false;
         }
@@ -1230,13 +1238,8 @@ final class Evaluator {
         return true;
     }
 
-    private static Refused heldDiffers(String site) {
-        return new Refused(site, "a list or map held by a record or another collection differs between the arms",
-                "make the record after the decision");
-    }
-
     private Value phiValue(List<Value> values, List<List<Map<String, Object>>> seqs, List<Map<String, Object>> sets,
-            Frame f, String site) {
+            boolean javaHolds, String site) {
         java.lang.reflect.Type type = null;
         boolean nullable = false;
         for (Value v : values) {
@@ -1246,11 +1249,12 @@ final class Evaluator {
             if (v instanceof Closure || v instanceof Uninit) {
                 throw new Refused(site, "a lambda or an object under construction differs between the arms", null);
             }
-            if (v instanceof Fresh fr && fr.held) {
-                throw heldDiffers(site);
-            }
             type = type == null ? typeOf(v) : common(type, typeOf(v));
             nullable |= !(v instanceof Concrete c && c.value() != null) && !(v instanceof Sym s && !s.nullable());
+        }
+        if (javaHolds) {
+            return new Sym(new Expr.Tainted("a list or map held by a record or another collection differs between the arms", site),
+                    Object.class, true);
         }
         String var = "phi_" + (++phis);
         for (int k = 0; k < values.size(); k++) {
@@ -1646,7 +1650,7 @@ final class Evaluator {
                 }
                 State st = fr.state;
                 for (Frontier other : e.getValue()) {
-                    st = mergeTainted(st, other.state, live(f, fr.pc), site);
+                    st = mergeTainted(st, other.state, site);
                 }
                 // the glue ran the Java of the way here: what it dereferenced or may have thrown
                 // on, it checked on the path Java took
@@ -1832,18 +1836,15 @@ final class Evaluator {
         }
     }
 
-    private State mergeTainted(State a, State b, BitSet live, String site) {
+    private State mergeTainted(State a, State b, String site) {
         if (a == b) {
             return a;
         }
         State m = a.copy();
         for (int i = 0; i < m.locals.length; i++) {
             if (!Value.same(a.locals[i], b.locals[i])) {
-                if (sameHeld(Arrays.asList(a.locals[i], b.locals[i]), m.locals[i], site)) {
+                if (keepHeld(Arrays.asList(a.locals[i], b.locals[i]), m.locals[i], site)) {
                     continue;
-                }
-                if (live.get(i) && (a.locals[i] instanceof Fresh x && x.held || b.locals[i] instanceof Fresh y && y.held)) {
-                    throw heldDiffers(site);
                 }
                 m.locals[i] = new Sym(new Expr.Tainted("computed by Java on more than one path", site), Object.class, true);
             }
@@ -2254,7 +2255,11 @@ final class Evaluator {
         }
         List<Map<String, Object>> sets = new ArrayList<>();
         values.forEach(x -> sets.add(new LinkedHashMap<>()));
-        Value merged = phiValue(values, reachedSeqs, sets, f, site);
+        if (values.stream().anyMatch(x -> x instanceof Fresh fr && fr.held)) {
+            throw new Refused(site, "a list or map held by a record or another collection differs between the arms",
+                    "make the record after the decision");
+        }
+        Value merged = phiValue(values, reachedSeqs, sets, false, site);
         for (int k = 0; k < values.size(); k++) {
             if (!sets.get(k).isEmpty()) {
                 reachedSeqs.get(k).add(graph.setVariable(graph.alloc("set_paths"), sets.get(k), site));

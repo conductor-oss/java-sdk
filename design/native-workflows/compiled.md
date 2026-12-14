@@ -31,6 +31,7 @@ traced graph would be wrong without a sign. The compiler instead:
 | `new Record(...)`, `List.of`, `Map.of`, a fresh list or map | an object or list of values |
 | `if`, `switch`, `?:`, `&&`, `||`, `switchOn` | a SWITCH (graaljs), one case per arm; arms that call nothing fold into the value |
 | a value that differs where arms meet | a workflow variable holding *where* it is: `${${workflow.variables.phi_1}}` |
+| a list a record, a list or a map holds, that the arms change differently | Java's where the arms meet, with every value the arms set differently: each later use is a glue task |
 | `int`/`double` arithmetic, comparisons, `equals` of values of one class, `isEmpty`, `length`, `startsWith`... | JavaScript, with Java's semantics (32-bit wraparound, `/ by zero`, `equals` false across classes) |
 | anything else (regex, parsing, streams, `String.format`, `==` on strings, long math...) | a glue task |
 | `return` | the output (`outputParameters`), or `TERMINATE(COMPLETED)` from inside an arm |
@@ -101,8 +102,8 @@ finally around calls; signals, updates, queries, `@Variable`, `awaitCondition`; 
 as data and called later, or run by Java code (`Optional.map(n -> tasks.x(n))`, `Function f = tasks::x`);
 two calls of one method on one line that Java chooses between (a glue task tells calls apart by line and
 method); a call made a different number of times on the paths that meet before it; a list changed after
-a record, a list or a map holds it, with or without a decision before the change; a record that holds
-a different list on each arm of a decision; a call inside a lambda right after a decision only Java
+a record, a list or a map holds it, with or without a decision before the change; `switchOn` arms that
+return a list a record holds, a different one on each arm; a call inside a lambda right after a decision only Java
 makes. Of the 45 example workflows, 15 compile today (`CompileReportTest` prints the list and every
 refusal).
 
@@ -128,6 +129,6 @@ glue that runs only its own region instead of the method from the top.
   returns, throws), each run native and compiled with typed inputs and with raw JSON from another
   client, compared on the outcome and on every task's input as its worker decodes it. Each seed's
   sources, compiled definitions and report are in `build/fuzz/seed-<seed>`.
-- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 49 cases written to break the compiler
+- `compiled.AdversarialTest` (harness, `:harness:compiledFuzz`): 51 cases written to break the compiler
   (short-circuits, `$` in text, number forms, equality across classes, casts, names, aliasing, lambdas,
   static state, crashes); each matches native, or is refused at start.

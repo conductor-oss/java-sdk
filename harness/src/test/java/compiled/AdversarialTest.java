@@ -41,6 +41,7 @@ import servertest.LiveServer;
 import tools.jackson.core.type.TypeReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Adversarial pairs: each fixture runs as a native workflow and as a compiled one with the same
@@ -77,7 +78,8 @@ class AdversarialTest {
         AdversarialFixtures.UnusedParse.class, AdversarialFixtures.LateThrow.class, AdversarialFixtures.StaticConfig.class,
         AdversarialFixtures.NullConcat.class, AdversarialFixtures.CustomExceptions.class, AdversarialFixtures.SealedSwitch.class,
         AdversarialFixtures.HeldListReadAfterAnIf.class, AdversarialFixtures.HeldListChangedAfterADecision.class,
-        AdversarialFixtures.HeldInOneArm.class,
+        AdversarialFixtures.HeldInOneArm.class, AdversarialFixtures.HeldListArmsChangeThenRead.class,
+        AdversarialFixtures.HeldListArmsChangeThenChange.class,
     };
 
     /**
@@ -573,13 +575,31 @@ class AdversarialTest {
 
     @Test
     void heldListChangedAfterADecision() {
-        Pairs p = new Pairs("HeldListChangedAfterADecision");
-        p.same("5", () -> conductor.start(AdversarialFixtures.HeldListChangedAfterADecision::nativeRun, 5),
-                () -> conductor.start(AdversarialFixtures.HeldListChangedAfterADecision::compiledRun, 5));
-        p.check();
         String refusal = String.valueOf(REFUSED.get("HeldListChangedAfterADecision"));
-        assertEquals(true, refusal.endsWith(": changes a list or map after putting it in a record or another collection"
+        assertTrue(refusal.endsWith(": changes a list or map after putting it in a record or another collection"
                 + " (finish the list before you make the record)"), refusal);
+    }
+
+    @Test
+    void heldListArmsChangeThenRead() {
+        Pairs p = new Pairs("HeldListArmsChangeThenRead");
+        for (int n : new int[] {5, 1}) {
+            p.same(String.valueOf(n), () -> conductor.start(AdversarialFixtures.HeldListArmsChangeThenRead::nativeRun, n),
+                    () -> conductor.start(AdversarialFixtures.HeldListArmsChangeThenRead::compiledRun, n));
+        }
+        assertEquals(null, REFUSED.get("HeldListArmsChangeThenRead"));
+        p.check();
+    }
+
+    @Test
+    void heldListArmsChangeThenChange() {
+        Pairs p = new Pairs("HeldListArmsChangeThenChange");
+        for (int n : new int[] {5, 1}) {
+            p.same(String.valueOf(n), () -> conductor.start(AdversarialFixtures.HeldListArmsChangeThenChange::nativeRun, n),
+                    () -> conductor.start(AdversarialFixtures.HeldListArmsChangeThenChange::compiledRun, n));
+        }
+        assertEquals(null, REFUSED.get("HeldListArmsChangeThenChange"));
+        p.check();
     }
 
     @Test
