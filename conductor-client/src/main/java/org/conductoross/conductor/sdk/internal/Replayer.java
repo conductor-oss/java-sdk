@@ -771,6 +771,13 @@ public final class Replayer {
             thread = Thread.ofVirtual().name("conductor-lane-" + id).start(this::run);
         }
 
+        String startedAt;
+
+        private String site() {
+            String here = Entries.site();
+            return here != null ? here : startedAt;
+        }
+
         /** The Java loops around the code that started this lane, which its stack cannot show. */
         List<String> startedInLoops = List.of();
         /** The pass of each of those loops the lane was started in. */
@@ -863,6 +870,12 @@ public final class Replayer {
                     }
                     loops.add(loop);
                     passes.add(pass);
+                }
+            }
+            for (String name : CodeLoops.frameless()) {
+                if (!loops.contains(name)) {
+                    loops.add(name);
+                    passes.add(1);
                 }
             }
             for (int i = 0; i < loops.size(); i++) {
@@ -1072,7 +1085,7 @@ public final class Replayer {
                                     + (recorded == null ? "no further call" : recorded)
                                     + " there. Deploy a compatible build to continue.");
                 }
-                Map<String, Object> entry = emit(Entries.of(cmd, ref, id));
+                Map<String, Object> entry = emit(Entries.of(cmd, ref, id, site()));
                 if (cmd.blocking()) {
                     Entries.continuation(entry, counter + 1);
                 }
@@ -1198,6 +1211,7 @@ public final class Replayer {
 
         private Lane spawn(Group g, Supplier<?> laneBody) {
             Lane child = new Lane("fork_" + g.index + "." + g.members.size(), false, laneBody);
+            child.startedAt = site();
             child.startedInLoops = loopsHere();
             child.startedInPasses = passesFor(child.startedInLoops);
             g.members.add(child);
@@ -1412,7 +1426,7 @@ public final class Replayer {
             // loop's passes by call site and name, so a name numbered like the ref never repeats
             Command wait = new Command(Command.Kind.WAIT, "condition");
             wait.input.put("duration", Entries.duration(timeout));
-            emit(Entries.continuation(Entries.of(wait, ref, id), counter + 1));
+            emit(Entries.continuation(Entries.of(wait, ref, id, site()), counter + 1));
             // (pendingConditions is for a replay that runs no continuation: not this one)
             pause(this);
             // a lane kept parked continues here once the wait ended, as a replay of it would
@@ -1441,7 +1455,7 @@ public final class Replayer {
             if (body == null) {
                 if (mode == Mode.ACTIVE && entry == null) {
                     // the decision is still drawn, with what every case would call
-                    Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), Entries.site());
+                    Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), site());
                     drawUntaken(sw, key, cases, null);
                     emit(sw);
                 }
@@ -1454,7 +1468,7 @@ public final class Replayer {
                 if (mode != Mode.ACTIVE) {
                     throw diverged("the code switches as " + ref + " (" + Entries.site() + ") but the recorded execution has no such switch");
                 }
-                Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), Entries.site());
+                Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), site());
                 Map<String, List<Map<String, Object>>> decisionCases = (Map<String, List<Map<String, Object>>>) sw.get("decisionCases");
                 List<Map<String, Object>> defaultCase = (List<Map<String, Object>>) sw.get("defaultCase");
                 emit(sw);
@@ -2035,7 +2049,7 @@ public final class Replayer {
                 if (mode != Mode.ACTIVE) {
                     throw diverged("the code iterates " + task.name + " as " + loopRef + " but the recorded execution has no such loop");
                 }
-                Map<String, Object> each = Entries.of(task, taskRef, id);
+                Map<String, Object> each = Entries.of(task, taskRef, id, site());
                 // each iteration's task reads its item from the loop: an expression for the server
                 // to evaluate, so placed as it is, not escaped as data is
                 @SuppressWarnings("unchecked")
@@ -2098,7 +2112,7 @@ public final class Replayer {
             waitTask.put("type", "WAIT");
             waitTask.put("inputParameters", Map.of("duration", "${" + loopRef + "_backoff.output.result}"));
             waitTask.put("metadata", Entries.metadata(id));
-            Map<String, Object> checkTask = Entries.of(check, checkRef, id);
+            Map<String, Object> checkTask = Entries.of(check, checkRef, id, site());
             Map<String, Object> loop = new LinkedHashMap<>();
             loop.put("name", loopRef);
             loop.put("taskReferenceName", loopRef);
