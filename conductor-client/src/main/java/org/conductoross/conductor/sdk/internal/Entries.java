@@ -27,6 +27,14 @@ public final class Entries {
     /** Output key of a human task its condition closed, and its value; namespaced, as conductor.failedStatus is, so no answer collides with it. */
     public static final String ENDED_BY = "conductor.endedBy";
     public static final String ENDED_BY_CONDITION = "condition";
+    /**
+     * Metadata key, and its value, on a compiled workflow's call: like a native call, it sends each
+     * argument under its parameter's name, so the worker binds each parameter from that key, never
+     * from the whole input. A native call says the same with its {@code lane}, which a compiled
+     * definition must not carry (the server reads a lane as native code).
+     */
+    public static final String ARGUMENTS = "arguments";
+    public static final String BY_NAME = "byName";
 
     private static final StackWalker WALKER = StackWalker.getInstance();
 

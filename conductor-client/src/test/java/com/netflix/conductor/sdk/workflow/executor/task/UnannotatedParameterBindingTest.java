@@ -114,6 +114,18 @@ class UnannotatedParameterBindingTest {
         return task;
     }
 
+    /**
+     * A task as a compiled workflow schedules it: its entry carries no lane, since the server reads a
+     * lane as native code, but says that each argument is sent under its parameter's name.
+     */
+    private static Task compiledTask(Map<String, Object> input) {
+        Task task = task(input);
+        WorkflowTask entry = new WorkflowTask();
+        entry.setMetadata(new HashMap<>(Map.of("site", "Orders.java:12", "arguments", "byName")));
+        task.setWorkflowTask(entry);
+        return task;
+    }
+
     @Test
     void anObjectParameterStillBindsTheWholeInputWhenAFieldHasTheParametersName() {
         assertEquals(true, method("notify").getParameters()[0].isNamePresent(), "compiled with -parameters");
@@ -180,5 +192,38 @@ class UnannotatedParameterBindingTest {
         AnnotatedWorker tally = new AnnotatedWorker("tally", method("tally"), notifier);
         assertEquals("keys [a, b]",
                 tally.execute(nativeTask(Map.of("values", Map.of("a", 1, "b", 2)))).getOutputData().get("result"));
+    }
+
+    @Test
+    void aCompiledWorkflowsCallBindsAnObjectParameterByItsName() {
+        AnnotatedWorker worker = new AnnotatedWorker("notify", method("notify"), notifier);
+
+        // a compiled workflow, like a native one, sends each argument under its parameter's name
+        TaskResult result = worker.execute(compiledTask(Map.of("message", Map.of("message", "hi", "level", "warn"))));
+
+        assertEquals(TaskResult.Status.COMPLETED, result.getStatus(), result.getReasonForIncompletion());
+        assertEquals("warn: hi", result.getOutputData().get("result"));
+    }
+
+    @Test
+    void aSingleMapParameterOfACompiledWorkflowsCallIsTheMapItPassed() {
+        AnnotatedWorker count = new AnnotatedWorker("count", method("count"), notifier);
+        assertEquals("keys [a, b]",
+                count.execute(compiledTask(Map.of("data", Map.of("a", 1, "b", 2)))).getOutputData().get("result"));
+    }
+
+    @Test
+    void anEntryWithOtherMetadataStillBindsTheWholeInput() {
+        // only the lane or the compiled marker says the arguments come by name; a definition's own
+        // metadata does not
+        Task task = task(Map.of("message", "hi", "level", "warn"));
+        WorkflowTask entry = new WorkflowTask();
+        entry.setMetadata(new HashMap<>(Map.of("site", "Orders.java:12", "arguments", "positional")));
+        task.setWorkflowTask(entry);
+
+        TaskResult result = new AnnotatedWorker("notify", method("notify"), notifier).execute(task);
+
+        assertEquals(TaskResult.Status.COMPLETED, result.getStatus(), result.getReasonForIncompletion());
+        assertEquals("warn: hi", result.getOutputData().get("result"));
     }
 }

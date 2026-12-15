@@ -388,6 +388,13 @@ class CompilerTest {
         Map<String, Object> meta = (Map<String, Object>) c.definition.get("metadata");
         assertTrue(meta.containsKey("compiled") && !meta.containsKey("native"), meta.toString());
         Entries.forEachEntry(tasks, e -> assertFalse(e.containsKey("optional"), e.toString()));
+        // a call sends each argument under its parameter's name and says so, for the worker to bind
+        // by name; it carries no lane, which the server would read as native code
+        for (Map<String, Object> call : List.of(tasks.get(1), tasks.get(3))) {
+            Map<String, Object> callMeta = (Map<String, Object>) call.get("metadata");
+            assertEquals(Entries.BY_NAME, callMeta.get(Entries.ARGUMENTS), call.toString());
+            assertFalse(callMeta.containsKey("lane"), call.toString());
+        }
         assertEquals(c.glueType, tasks.get(0).get("name"));
         assertTrue(c.glueType.startsWith("ct_hello.v1.glue."), c.glueType);
     }

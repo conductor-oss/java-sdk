@@ -20,6 +20,7 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.*;
 
+import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.internal.Json;
 
 import com.netflix.conductor.client.worker.Worker;
@@ -210,10 +211,18 @@ public class AnnotatedWorker implements Worker {
         }
     }
 
-    /** Whether a native workflow scheduled the task: its entry names the lane of the code that called it. */
+    /**
+     * Whether a native or a compiled workflow scheduled the task: both send each argument under its
+     * parameter's name. A native call's entry names the lane of the code that called it; a compiled
+     * call's entry, which must not carry a lane, says {@code arguments: byName}.
+     */
     private static boolean calledByNativeWorkflow(Task task) {
         WorkflowTask entry = task.getWorkflowTask();
-        return entry != null && entry.getMetadata() != null && entry.getMetadata().get("lane") != null;
+        if (entry == null || entry.getMetadata() == null) {
+            return false;
+        }
+        Map<String, Object> metadata = entry.getMetadata();
+        return metadata.get("lane") != null || Entries.BY_NAME.equals(metadata.get(Entries.ARGUMENTS));
     }
 
     /** Whether the whole input, a JSON object, could be bound to this parameter. */
