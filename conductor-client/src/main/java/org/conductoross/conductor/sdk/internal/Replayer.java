@@ -87,10 +87,15 @@ public final class Replayer {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Replayer.class);
     /**
-     * Calls a torn-down lane may make before it parks for good. A finally block that calls while it
-     * unwinds gets the teardown again; only code that catches it and calls again reaches this.
+     * Calls a torn-down lane may make before it is parked for good. Cleanup that runs while a lane
+     * unwinds (a finally block, a catch that throws again, a loop over what to undo) gets the
+     * teardown from every call it makes, and still ends. Nothing tells a long cleanup from code
+     * that catches the teardown and never ends, so the limit is above any cleanup: twice the tasks
+     * an execution may hold by default (the server's {@code maxDefinitionTasks}), so one that
+     * makes a call for every task still ends. A call that only throws costs a fraction of a
+     * microsecond, so code that catches and calls again reaches the limit in about a millisecond.
      */
-    private static final int ABORTS_BEFORE_PARKING = 100;
+    static final int ABORTS_BEFORE_PARKING = 10_000;
 
     private enum Mode {
         REPLAY,
@@ -202,8 +207,12 @@ public final class Replayer {
         Outcome outcome = new Outcome();
         Map<String, Object> out = outcome.output;
         out.put("resumedWith", spec.captureVariablesOf(current));
-        out.put("recorded", newlyRecorded);
-        List<Map<String, Object>> fragment = lane.root;
+        // Copies, made while the lanes are paused or ended: the completion shares no list or map
+        // with them. Torn down (close), their code may run on, in a finally block or after
+        // catching the teardown, and no call lets it draw or record. What is sent does not rest
+        // on that: nothing a lane does can reach it.
+        out.put("recorded", detached(newlyRecorded));
+        List<Map<String, Object>> fragment = detached(lane.root);
         if (lane.state == State.DONE) {
             out.put("done", true);
             if (lane.error != null) {
@@ -222,6 +231,22 @@ public final class Replayer {
         out.put("fragment", fragment);
         out.put("variables", spec.captureVariables(instance));
         return outcome;
+    }
+
+    /** A copy of a fragment or of recorded values: its maps and lists are new, at every depth. */
+    @SuppressWarnings("unchecked")
+    private static <T> T detached(T value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((k, v) -> copy.put(k, detached(v)));
+            return (T) copy;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            list.forEach(v -> copy.add(detached(v)));
+            return (T) copy;
+        }
+        return value;
     }
 
     /** Whether the lanes are parked with this lane waiting for exactly this continuation. */
@@ -261,7 +286,11 @@ public final class Replayer {
         exec.forgetHistory();
     }
 
-    /** Ends the lanes: each one's thread unwinds from where it paused. Nothing can be continued after. */
+    /**
+     * Ends the lanes: each one's thread unwinds from where it paused. Nothing can be continued
+     * after. Waits for the lanes to end, two seconds at most for all of them: they unwind at the
+     * same time, so code that holds on in many lanes costs no more than code that does in one.
+     */
     public void close() {
         aborting = true;
         for (Lane lane : lanes.values()) {
@@ -269,22 +298,20 @@ public final class Replayer {
                 lane.sem.release();
             }
         }
-        for (Lane lane : lanes.values()) {
-            if (lane.thread != null) {
-                try {
-                    if (!lane.gone.await(2, TimeUnit.SECONDS)) {
-                        LOGGER.warn("Lane {} of workflow {} did not end within 2 seconds of being torn down",
-                                lane.id, exec.workflowId);
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                if (lane.stuck) {
-                    LOGGER.warn("Lane {} of workflow {} caught the error that tears it down and called Conductor"
-                            + " again: code must not catch Throwable or Error around a Conductor call. The lane"
-                            + " is parked and holds its memory until the worker stops.", lane.id, exec.workflowId);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        List<String> late = new ArrayList<>();
+        try {
+            for (Lane lane : lanes.values()) {
+                if (lane.thread != null && !lane.gone.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+                    late.add(lane.id);
                 }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (!late.isEmpty()) {
+            LOGGER.warn("{} {} of workflow {} did not end within 2 seconds of being torn down",
+                    late.size() == 1 ? "Lane" : "Lanes", String.join(", ", late), exec.workflowId);
         }
     }
 
@@ -507,11 +534,17 @@ public final class Replayer {
     }
 
     private void transfer(Participant from, Participant to, boolean fromWaits) {
+        if (fromWaits && from instanceof Lane lane) {
+            // A torn-down lane hands control to no one and waits for nothing: nothing would wake
+            // it. It is stopped before it gets here, where it enters a call and where its code
+            // returns into one; this holds whatever way it comes.
+            lane.assertRunning();
+        }
         to.sem.release();
         if (fromWaits) {
             from.sem.acquireUninterruptibly();
-            if (aborting && from instanceof Lane lane) {
-                lane.abort();
+            if (from instanceof Lane lane) {
+                lane.assertRunning(); // woken to be torn down
             }
         }
     }
@@ -734,11 +767,30 @@ public final class Replayer {
             }
         }
 
-        /** Unwinds the lane, or parks it for good once its code keeps catching the teardown. */
+        /**
+         * What the workflow's own code returned to the call that ran it: a condition, a supplier,
+         * the body of a case. The lane may have been torn down while that code ran, at a call it
+         * made, and the code may have caught the teardown and returned. The call that ran it then
+         * throws the teardown too and does nothing more: torn-down lanes all run at once, and what
+         * the replayer keeps is written by one lane at a time.
+         */
+        private <T> T returned(T value) {
+            assertRunning();
+            return value;
+        }
+
+        /**
+         * Unwinds the lane, or parks it for good once its code keeps catching the teardown. The
+         * lane says so itself, once, where it parks: whenever that is, and with the line it is at.
+         */
         void abort() {
             if (++aborts > ABORTS_BEFORE_PARKING) {
+                String at = Entries.site();
+                LOGGER.warn("Lane {} of workflow {} caught the error that tears it down and kept calling Conductor"
+                        + " ({} calls{}): code must not catch Throwable or Error around a Conductor call. The"
+                        + " lane is parked and holds its memory until the worker stops.",
+                        id, exec.workflowId, ABORTS_BEFORE_PARKING, at == null ? "" : ", the last at " + at);
                 Engine.CURRENT.remove();
-                stuck = true;
                 gone.countDown();
                 while (true) {
                     LockSupport.park(this);
@@ -754,9 +806,8 @@ public final class Replayer {
         Thread thread;
         /** Counted down when the thread ends, or parks because its code catches the teardown. */
         final CountDownLatch gone = new CountDownLatch(1);
-        /** Times the teardown was thrown into the lane's code, and whether the lane parked for good. */
+        /** Times the teardown was thrown into the lane's code. */
         int aborts;
-        volatile boolean stuck;
         State state = State.NEW;
         /** The continuation the lane is at: the one it waits for while paused. */
         int counter;
@@ -1102,7 +1153,7 @@ public final class Replayer {
             }
             flushPendingGroup();
             follow();
-            if (cmd.until != null && cmd.until.getAsBoolean()) {
+            if (cmd.until != null && returned(cmd.until.getAsBoolean())) {
                 return HumanOutcome.condition(); // as awaitCondition: already true, nothing to wait for
             }
             // a name given in the code is a base like a task's: a call made again, in a loop or
@@ -1174,7 +1225,7 @@ public final class Replayer {
             if (mode != Mode.ACTIVE) {
                 throw diverged("the code records " + ref + " (" + Entries.site() + ") but the recorded execution has no such value");
             }
-            Map<String, Object> record = Json.record(supplier.get());
+            Map<String, Object> record = Json.record(returned(supplier.get()));
             Object readBack;
             try {
                 readBack = Json.recorded(record, spec.type.getClassLoader());
@@ -1212,8 +1263,12 @@ public final class Replayer {
          */
         @Override
         public boolean loopAgain(String name, BooleanSupplier condition) {
+            // doWhile keeps the engine it found for all its passes, where every other call asks
+            // for the engine again, which is where a torn-down lane is stopped: after a body that
+            // caught the teardown, this is
+            assertRunning();
             String ref = alloc(name + "_again");
-            boolean computed = condition.getAsBoolean();
+            boolean computed = returned(condition.getAsBoolean());
             Object known = exec.recorded.get(ref);
             if (known instanceof Map<?, ?> record) {
                 boolean again = Boolean.TRUE.equals(Json.recorded(record, spec.type.getClassLoader()));
@@ -1438,7 +1493,7 @@ public final class Replayer {
         public boolean awaitCondition(BooleanSupplier condition, Duration timeout) {
             flushPendingGroup();
             follow();
-            if (condition.getAsBoolean()) {
+            if (returned(condition.getAsBoolean())) {
                 return true;
             }
             String ref = alloc("condition");
@@ -1449,7 +1504,7 @@ public final class Replayer {
                 }
                 pause(this);
                 pendingConditions.remove(ref);
-                return condition.getAsBoolean();
+                return returned(condition.getAsBoolean());
             }
             if (mode != Mode.ACTIVE) {
                 throw diverged("the code waits for a condition as " + ref + " but the recorded execution has no such wait");
@@ -1462,7 +1517,7 @@ public final class Replayer {
             // (pendingConditions is for a replay that runs no continuation: not this one)
             pause(this);
             // a lane kept parked continues here once the wait ended, as a replay of it would
-            return condition.getAsBoolean();
+            return returned(condition.getAsBoolean());
         }
 
         /**
@@ -1511,7 +1566,7 @@ public final class Replayer {
             }
             int insideBefore = inside.size();
             try {
-                Object result = body.get();
+                Object result = returned(body.get());
                 // lanes the case started and left running are forked inside it, where it started
                 // them, not wherever the code's next call is
                 flushPendingGroup();
