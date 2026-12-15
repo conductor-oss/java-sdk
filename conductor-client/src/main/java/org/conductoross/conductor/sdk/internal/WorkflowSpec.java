@@ -17,9 +17,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -271,6 +273,13 @@ public final class WorkflowSpec {
         return vars;
     }
 
+    /**
+     * Sets each variable to its value in {@code values}. A variable that already holds that value
+     * keeps its object, and a collection or map that holds another value is refilled in place: code
+     * paused in the middle of an expression may have read the object already, as {@code
+     * log.add(tasks.echo(..))} reads {@code log} before the task call, and its write must land in
+     * the variable.
+     */
     public void restoreVariables(Object instance, Map<String, Object> values) {
         if (values == null) {
             return;
@@ -280,12 +289,42 @@ public final class WorkflowSpec {
                     if (values.containsKey(n)) {
                         try {
                             Object v = values.get(n);
-                            f.set(instance, v == null && f.getType().isPrimitive() ? f.get(instance) : Json.convert(v, f.getGenericType()));
+                            if (v == null && f.getType().isPrimitive()) {
+                                return;
+                            }
+                            Object current = f.get(instance);
+                            Object restored = Json.convert(v, f.getGenericType());
+                            if (current != null && Objects.equals(Json.plain(current), Json.plain(restored))) {
+                                return;
+                            }
+                            if (!refilled(current, restored)) {
+                                f.set(instance, restored);
+                            }
                         } catch (IllegalAccessException e) {
                             throw new IllegalStateException(e);
                         }
                     }
                 });
+    }
+
+    /** Whether {@code current} now holds what {@code restored} holds: false for an unmodifiable one. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static boolean refilled(Object current, Object restored) {
+        try {
+            if (current instanceof Collection c && restored instanceof Collection r) {
+                c.clear();
+                c.addAll(r);
+                return true;
+            }
+            if (current instanceof Map m && restored instanceof Map r) {
+                m.clear();
+                m.putAll(r);
+                return true;
+            }
+        } catch (UnsupportedOperationException e) {
+            return false;
+        }
+        return false;
     }
 
     static String snake(String camel) {
