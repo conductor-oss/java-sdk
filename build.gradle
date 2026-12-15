@@ -73,7 +73,6 @@ subprojects {
         implementation("tools.jackson.core:jackson-core") { version { require versions.jacksonBom } }
         implementation "com.fasterxml.jackson.core:jackson-annotations"
         implementation "tools.jackson.module:jackson-module-kotlin"
-        implementation "org.openjdk.nashorn:nashorn-core:15.6"
 
         implementation "org.slf4j:slf4j-api:${versions.slf4j}"
         implementation "org.apache.commons:commons-lang3:${versions.commonsLang}"
