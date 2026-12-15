@@ -54,13 +54,17 @@ public final class Compiler {
         public final Set<String> admittedBy;
         /** Of those, the JDK calls the compiler wrote for the server: made on run-time values, not computed on constants. */
         public final Set<String> translated;
+        /** The constructs of the specification ({@link Spec}) the workflow is made of: those its entries are read as. */
+        public final Set<String> reads;
 
-        Compiled(WorkflowSpec spec, Map<String, Object> definition, String hash, Set<String> admittedBy, Set<String> translated) {
+        Compiled(WorkflowSpec spec, Map<String, Object> definition, String hash, Set<String> admittedBy, Set<String> translated,
+                Set<String> reads) {
             this.spec = spec;
             this.definition = definition;
             this.hash = hash;
             this.admittedBy = admittedBy;
             this.translated = translated;
+            this.reads = reads;
         }
     }
 
@@ -126,6 +130,9 @@ public final class Compiler {
         meta.put("source", className + "#" + spec.method.getName());
         meta.put("hash", hash);
         meta.put("language", language.version());
+        // the specification, and the constructs of it the workflow is made of
+        meta.put("spec", language.spec().version());
+        meta.put("reads", List.copyOf(language.reads(ev.used)));
         // the native engine numbers a ref by the calls of the run (base, base_2, ...), the graph by
         // all of its arms: a failure is told with the run's own numbering
         meta.put("refs", ev.nativeBases);
@@ -134,7 +141,7 @@ public final class Compiler {
         def.put("tasks", tasks);
         def.put("outputParameters", ev.outputParameters == null ? new LinkedHashMap<>() : ev.outputParameters);
         return new Compiled(spec, def, hash, java.util.Collections.unmodifiableSet(ev.used),
-                java.util.Collections.unmodifiableSet(ev.translated));
+                java.util.Collections.unmodifiableSet(ev.translated), java.util.Collections.unmodifiableSet(language.reads(ev.used)));
     }
 
     /** What has no graph form yet, read from the code before compiling. */
@@ -205,6 +212,7 @@ public final class Compiler {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             md.update(VERSION.getBytes(StandardCharsets.UTF_8));
             md.update(Language.get().version().getBytes(StandardCharsets.UTF_8));
+            md.update(Spec.get().version().getBytes(StandardCharsets.UTF_8));
             for (Class<?> c = spec.type; c != null && c != Object.class; c = c.getSuperclass()) {
                 md.update(bytes(c));
             }

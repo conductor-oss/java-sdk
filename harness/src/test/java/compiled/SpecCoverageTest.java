@@ -65,6 +65,38 @@ class SpecCoverageTest {
         assertEquals(all, shown, "the entries whose removal refuses a workflow that used them");
     }
 
+    /**
+     * The binding is read from the specification ({@code spec.json}): every construct of it that
+     * the binding reads is what admits the code made of it. For each construct a workflow pair is
+     * made of, the compiler given the specification without that construct refuses the workflow;
+     * and every construct the binding reads is in some workflow pair.
+     */
+    @Test
+    void everyConstructOfTheSpecificationIsWhatAdmitsTheCodeMadeOfIt() {
+        Language language = Language.get();
+        Set<String> shown = new TreeSet<>();
+        List<String> stillCompiled = new ArrayList<>();
+        for (Class<?> type : CompiledFidelityTest.WORKFLOWS) {
+            for (WorkflowSpec spec : WorkflowSpec.of(type)) {
+                if (!spec.compiled(key -> null)) {
+                    continue;
+                }
+                for (String construct : Compiler.compile(spec).reads) {
+                    try {
+                        Compiler.compile(spec, language.withoutConstruct(construct));
+                        stillCompiled.add(spec.name + " without " + construct);
+                    } catch (CompileRefusal refused) {
+                        shown.add(construct);
+                    }
+                }
+            }
+        }
+        assertTrue(stillCompiled.isEmpty(), "compiled without a construct it is made of:\n  " + String.join("\n  ", stillCompiled));
+        Set<String> read = new TreeSet<>(language.spec().constructs());
+        read.removeAll(language.unread().keySet());
+        assertEquals(read, shown, "the constructs whose removal refuses a workflow pair made of them");
+    }
+
     @Test
     void everyEntryOfTheSpecificationIsUsedByAWorkflowThatRunsBothWays() {
         Set<String> used = new TreeSet<>();

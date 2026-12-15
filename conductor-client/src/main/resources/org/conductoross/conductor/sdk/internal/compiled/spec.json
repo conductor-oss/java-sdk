@@ -1,0 +1,985 @@
+{
+  "title": "The compiled workflow language: specification",
+  "version": "1",
+  "intro": [
+    "This is the specification of the language of compiled workflows. It names no programming language and no runtime. It gives the rules that make a workflow deterministic, the language those rules leave, and what a program of it means.",
+    "A **binding** says how one programming language or one runtime relates to this language:\n\n- [The Java binding](compiled-workflows-java.md): the Java that is read as each construct.\n- [The Conductor binding](compiled-workflows-conductor.md): how the server runs a program, and where it departs from section 4.",
+    "Each construct has an id: `type:`, `expr:`, `op:`, `stmt:`, `step:`, `check:` or `front:`, then its name. A binding names the constructs each of its rules is read as, by these ids, and a compiler admits only what such a rule admits. This page is generated from `spec.json`, which the compiler reads."
+  ],
+  "sections": [
+    {
+      "title": "What deterministic means",
+      "blocks": [
+        {
+          "md": "A workflow asks the world to do things and reads the answers.\n\n- A **step** is one request: run a task, run a child workflow, start a workflow, wait, call an HTTP API, ask a model.\n- The world **answers** a step with a value, or with a failure and its reason.\n- A **run** of a program on an input is the steps it asked for, each with its input, and how it ended: completed with an output, or failed with a reason."
+        },
+        {
+          "md": "> **Deterministic:** the run is a function of the program, the input and the answer to each step.\n> Of nothing else."
+        },
+        {
+          "md": "\"Nothing else\" is: which machine ran it, when, which runtime evaluated it, how many times it was evaluated to get there, in which order the answers arrived, and how a value was spelled."
+        },
+        {
+          "md": "A workflow is evaluated again and again: after each answer, after a restart, on another machine, by another runtime. If a run could depend on anything but the three things above, those evaluations would not be one workflow."
+        }
+      ]
+    },
+    {
+      "title": "The rules",
+      "blocks": [
+        {
+          "md": "A run is made by reading values, applying operations to them, choosing what comes next and asking steps. Each rule closes one place where something else could get in."
+        },
+        {
+          "table": "rules"
+        },
+        {
+          "md": "Rules 2 and 6 fix what is read, 4 what a value is, 5 what an operation gives, 7 what comes next, 3 what is asked, 8 that it ends, and 1 that the program is one. Section 4 uses exactly these to show that a run is a function."
+        },
+        {
+          "md": "**No rule names a particular operation.** Division by zero is not a rule: it is rule 5, applied to one row of the table in section 3. {partialOps} operations of that table have no result for some operands, and all of them fail the same way."
+        }
+      ]
+    },
+    {
+      "title": "The language",
+      "blocks": [
+        {
+          "md": "### Values and types"
+        },
+        {
+          "md": "A value is JSON: null, a boolean, a number, text, a list or an object."
+        },
+        {
+          "table": "types"
+        },
+        {
+          "md": "### Expressions"
+        },
+        {
+          "table": "expressions"
+        },
+        {
+          "md": "\"And\" and \"or\" that skip their second operand are choices: `a && b` is `(a ? b : false)`."
+        },
+        {
+          "md": "### Operations"
+        },
+        {
+          "md": "An operand is never null unless the row says so: the checker asks for `need` first."
+        },
+        {
+          "table": "operations"
+        },
+        {
+          "md": "`text(...)` writes text, a char and an enum name as they are, an `int` and a `long` in decimal, a `bool` as `true` or `false`, and null as `null`."
+        },
+        {
+          "md": "What the table leaves out, it leaves out by a rule:\n\n- **The text of a double** the program reads when it runs. Runtimes write it differently (rule 5). A double written in the program has its text fixed when the program is made.\n- **Equality of two doubles other than `double.eq`.** Equality of their bits says NaN equals NaN and `0.0` is not `-0.0`, and JSON does not keep the sign of a zero (rule 4).\n- **Computing with a `long`**, and its equality: not every runtime has 64-bit whole numbers, and a binary64 number is exact only to 2⁵³ (rule 5).\n- **Conversions between number types** when the program runs: runtimes round, wrap or saturate (rule 5).\n- **\"The same object\"** (rule 4), a hash of a value, the position of an enum's name among its names, and anything that reads a clock, a random number, a global or a set's order (rule 2). A program compares values, and a `switch` chooses by them."
+        },
+        {
+          "md": "### Statements"
+        },
+        {
+          "table": "statements"
+        },
+        {
+          "md": "There is no loop and no call. The only repetition is `each` and `all` (rule 8)."
+        },
+        {
+          "md": "### Steps"
+        },
+        {
+          "table": "steps"
+        },
+        {
+          "md": "How long the world tries before it answers (retries, timeouts) is the world's, and no part of the request."
+        },
+        {
+          "md": "### A valid program"
+        },
+        {
+          "md": "A program is valid when all of these hold. A valid program never applies an operation outside its row."
+        },
+        {
+          "table": "checks"
+        },
+        {
+          "md": "### An example"
+        },
+        {
+          "md": "```text\nworkflow core_constant_zero(text: text?, divide: bool) : text? {\n  let none: int = 0\n  t1 = task core_echo(text: text) : text?\n  let first: text? = t1\n  let n: int = (divide ? int.div(5, none) : 5)\n  t2 = task core_echo(text: text(first, \" \", n)) : text?\n  return t2\n}\n```"
+        },
+        {
+          "md": "With `divide` false the run asks `core_echo` twice and completes. With `divide` true it asks `core_echo` once and fails with a zero-divisor fault: `int.div(5, none)` is a valid expression, which has no result."
+        }
+      ]
+    },
+    {
+      "title": "What a program means",
+      "blocks": [
+        {
+          "md": "A run starts with the input, and runs the statements in order."
+        },
+        {
+          "md": "1. **The input** is checked against its declared types. A value that is not of its type ends the run: failed, with a *mismatch*.\n2. **An expression** is evaluated operand by operand in the order written, then its operation is applied. An operation with no result for its operands ends the run: failed, with a *fault*. The {faultCount} faults are {faults}.\n3. **A step** evaluates its input, asks, and waits for the answer. A failure ends the run: failed, with the step's reason. A value is checked against the step's type, as the input is.\n4. **`each`** asks item by item. A failure ends the run there: the items after it are not asked.\n5. **`fork` and `all`** start every branch (every item) from the variables as they were. Each runs to its own end. Then, if any failed, the run fails with the failure of the one written first. If none did, the results are joined in the order written.\n6. **`return`** ends the run with its output: the record returned, or an object that holds any other value as `result`. **`fail`** ends it with its reason."
+        },
+        {
+          "md": "```text\nfork {\n  t1 = branch { text(\"a\", int.div(10, zero)) }\n  t2 = branch { text(\"b\", text.length(need(name))) }\n}\n```"
+        },
+        {
+          "md": "With `zero` 0 and `name` null both branches fail. The run fails with the zero-divisor fault: `t1` is written first."
+        },
+        {
+          "md": "A run therefore ends in one of five ways: completed, or failed by a mismatch, a fault, a step or a `fail`. A failure's reason is its kind and where in the program it happened; a binding gives the words."
+        },
+        {
+          "md": "**The run is a function.** For a valid program, an input and an answer for each step, there is exactly one run:\n\n- Each statement and each expression has one case above, so what happens next is never a choice (rule 7).\n- An operation's result is its row of the table, and a valid program applies no row outside its types (rule 5). The input and every answer are of their types before they are used (rule 6).\n- A value is JSON, so two values that hold the same are the same (rule 4).\n- Nothing is read but the input and the answers, and nothing is done but ask steps (rules 2 and 3).\n- A program has no loop, and `each` and `all` end with their list (rule 8)."
+        },
+        {
+          "md": "The answers are looked up by the step that asked, not by when they came. So the order in which the world answered is not part of the run."
+        }
+      ]
+    },
+    {
+      "title": "Conformance",
+      "blocks": [
+        {
+          "md": "- **A front end** (a programming language's binding) reads source code as programs of this language. It reads a piece of code only as the construct whose meaning is that code's meaning, and refuses code that is no valid program. Before the run it may do the following, and nothing else:"
+        },
+        {
+          "table": "front"
+        },
+        {
+          "md": "- **A host** (a runtime) runs a program as section 4 says. A host's binding lists every place where it does not, and a host departs nowhere else.\n- **A translation** to a host may refuse a valid program it cannot express. It never runs one differently from section 4, except where the host's binding says."
+        }
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "n": 1,
+      "rule": "**One program.** A run is of one program, fixed when the run starts.",
+      "without": "A program changed while a run waits changes what its remaining steps are."
+    },
+    {
+      "n": 2,
+      "rule": "**Closed.** The program reads its input and the answers to its steps.",
+      "without": "The time, a random number, a global, an environment variable, the order of a hash set: each differs between two evaluations."
+    },
+    {
+      "n": 3,
+      "rule": "**Effects are steps.** The only thing the program does to the world is ask a step.",
+      "without": "A log line or a call made between steps happens once per evaluation, not once per run."
+    },
+    {
+      "n": 4,
+      "rule": "**Values are data.** A value is what it holds. It has no identity and never changes. A number is its value however it is written (`3` and `3.0`), and a key that is null is a key that is absent.",
+      "without": "\"Are these the same object\" has a different answer on every runtime, and a list changed after it was handed on is two lists."
+    },
+    {
+      "n": 5,
+      "rule": "**Operations are functions.** An operation has one result for given operands, written in this specification. Where it has none, the run fails there, in a way this specification also writes.",
+      "without": "The text of 10¹⁰ as a double is `1.0E10` on one runtime and `10000000000` on another. A division by zero is an error, an infinity or `0`."
+    },
+    {
+      "n": 6,
+      "rule": "**The boundary is checked.** A value from outside (the input, an answer) is checked against its declared type where it arrives. A check never changes the value.",
+      "without": "`\"7\"` arrives for an `int`: one runtime converts it, another fails three steps later."
+    },
+    {
+      "n": 7,
+      "rule": "**Order is written.** Operands are evaluated and steps asked in the order written. Things done at once do not see each other, and their results and failures are taken in the order written.",
+      "without": "Two operands that both fail, or two branches that both fail, give a different reason on each runtime."
+    },
+    {
+      "n": 8,
+      "rule": "**Work is bounded.** Between two steps the program applies a number of operations fixed by its text. Repetition is over a list, one step per item.",
+      "without": "Whether a loop ends before a runtime's time or memory limit is not a function of the program and its input."
+    }
+  ],
+  "types": [
+    {
+      "id": "type:text",
+      "type": "`text`",
+      "values": "text"
+    },
+    {
+      "id": "type:int",
+      "type": "`int`",
+      "values": "a whole number from −2³¹ to 2³¹−1, however spelled (`3`, `3.0`, `3e0`)"
+    },
+    {
+      "id": "type:long",
+      "type": "`long`",
+      "values": "a whole number from −2⁶³ to 2⁶³−1. It is passed on and written into text, and not computed with"
+    },
+    {
+      "id": "type:double",
+      "type": "`double`",
+      "values": "an IEEE 754 binary64 number. JSON has no number for three of them, which are the texts `\"NaN\"`, `\"Infinity\"`, `\"-Infinity\"`"
+    },
+    {
+      "id": "type:bool",
+      "type": "`bool`",
+      "values": "`true` or `false`"
+    },
+    {
+      "id": "type:char",
+      "type": "`char`",
+      "values": "text of one UTF-16 unit"
+    },
+    {
+      "id": "type:enum",
+      "type": "`enum E`",
+      "values": "text that is one of the names of `E`"
+    },
+    {
+      "id": "type:record",
+      "type": "record `R`",
+      "values": "an object whose fields are of the types `R` declares. Other keys are let through"
+    },
+    {
+      "id": "type:list",
+      "type": "`list<T>`",
+      "values": "a list of values of `T`"
+    },
+    {
+      "id": "type:map",
+      "type": "`map<T>`",
+      "values": "an object whose values are of `T`"
+    },
+    {
+      "id": "type:any",
+      "type": "`any`",
+      "values": "any value"
+    },
+    {
+      "id": "type:nullable",
+      "type": "`T?`",
+      "values": "a value of `T`, or null"
+    }
+  ],
+  "expressions": [
+    {
+      "id": "expr:constant",
+      "form": "`42`, `\"EU\"`, `true`, `null`",
+      "value": "a constant"
+    },
+    {
+      "id": "expr:variable",
+      "form": "`x`",
+      "value": "a variable"
+    },
+    {
+      "id": "expr:field",
+      "form": "`r.f`",
+      "value": "the field `f` of a record"
+    },
+    {
+      "id": "expr:operation",
+      "form": "`op(e, ...)`",
+      "value": "an operation of the table below"
+    },
+    {
+      "id": "expr:choice",
+      "form": "`(c ? a : b)`",
+      "value": "one of two: only the one chosen is evaluated"
+    },
+    {
+      "id": "expr:make",
+      "form": "`R{f: e, ...}`, `[e, ...]`, `{k: e, ...}`",
+      "value": "a record, a list, a map, made once"
+    },
+    {
+      "id": "expr:text",
+      "form": "`text(e, ...)`",
+      "value": "text made of parts"
+    },
+    {
+      "id": "expr:run.id",
+      "form": "`run.id`",
+      "value": "the id of the run, given with its input"
+    }
+  ],
+  "faults": [
+    {
+      "name": "null"
+    },
+    {
+      "name": "zero-divisor"
+    },
+    {
+      "name": "out-of-range"
+    },
+    {
+      "name": "not-text"
+    },
+    {
+      "name": "not-a-boolean"
+    }
+  ],
+  "operations": [
+    {
+      "ops": [
+        {
+          "name": "isnull",
+          "params": [
+            "value"
+          ],
+          "result": "bool",
+          "args": "v"
+        }
+      ],
+      "means": "any value, null too → `bool`",
+      "nullsafe": true
+    },
+    {
+      "ops": [
+        {
+          "name": "need",
+          "params": [
+            "value"
+          ],
+          "result": "same",
+          "fault": "null",
+          "args": "v"
+        }
+      ],
+      "means": "`T?` → `T`",
+      "nullsafe": true,
+      "noResult": "`v` is null"
+    },
+    {
+      "ops": [
+        {
+          "name": "int.add",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        },
+        {
+          "name": "int.sub",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        },
+        {
+          "name": "int.mul",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        }
+      ],
+      "means": "`int`, `int` → `int`, kept to 32 bits (two's complement)"
+    },
+    {
+      "ops": [
+        {
+          "name": "int.div",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int",
+          "fault": "zero-divisor"
+        },
+        {
+          "name": "int.rem",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int",
+          "fault": "zero-divisor"
+        }
+      ],
+      "means": "`int`, `int` → `int`. The quotient is rounded toward zero, and the remainder has the sign of the dividend. −2³¹ divided by −1 is −2³¹",
+      "noResult": "the divisor is 0"
+    },
+    {
+      "ops": [
+        {
+          "name": "int.neg",
+          "params": [
+            "int"
+          ],
+          "result": "int"
+        }
+      ],
+      "means": "`int` → `int`, kept to 32 bits"
+    },
+    {
+      "ops": [
+        {
+          "name": "int.and",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        },
+        {
+          "name": "int.or",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        },
+        {
+          "name": "int.xor",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        }
+      ],
+      "means": "`int`, `int` → `int`, bit by bit"
+    },
+    {
+      "ops": [
+        {
+          "name": "int.shl",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        },
+        {
+          "name": "int.shr",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        },
+        {
+          "name": "int.ushr",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "int"
+        }
+      ],
+      "means": "`int`, `int` → `int`: shift left, right keeping the sign, right with zeros. The count is its low 5 bits"
+    },
+    {
+      "ops": [
+        {
+          "name": "int.lt",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "int.le",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "int.gt",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "int.ge",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "bool"
+        }
+      ],
+      "means": "`int`, `int` → `bool`"
+    },
+    {
+      "ops": [
+        {
+          "name": "int.toDouble",
+          "params": [
+            "int"
+          ],
+          "result": "double"
+        }
+      ],
+      "means": "`int` → `double`"
+    },
+    {
+      "ops": [
+        {
+          "name": "double.add",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "double"
+        },
+        {
+          "name": "double.sub",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "double"
+        },
+        {
+          "name": "double.mul",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "double"
+        },
+        {
+          "name": "double.div",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "double"
+        },
+        {
+          "name": "double.rem",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "double"
+        },
+        {
+          "name": "double.neg",
+          "params": [
+            "double"
+          ],
+          "result": "double"
+        }
+      ],
+      "means": "`double` → `double`, as IEEE 754 has them (`rem` truncates the quotient). A division by zero is an infinity or NaN"
+    },
+    {
+      "ops": [
+        {
+          "name": "double.lt",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "double.le",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "double.gt",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "double.ge",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "double.eq",
+          "params": [
+            "double",
+            "double"
+          ],
+          "result": "bool"
+        }
+      ],
+      "means": "`double`, `double` → `bool`, as IEEE 754 has them. NaN is equal to nothing"
+    },
+    {
+      "ops": [
+        {
+          "name": "bool.not",
+          "params": [
+            "bool"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "bool.and",
+          "params": [
+            "bool",
+            "bool"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "bool.or",
+          "params": [
+            "bool",
+            "bool"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "bool.xor",
+          "params": [
+            "bool",
+            "bool"
+          ],
+          "result": "bool"
+        }
+      ],
+      "means": "`bool` → `bool`"
+    },
+    {
+      "ops": [
+        {
+          "name": "eq.int",
+          "params": [
+            "int",
+            "int"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "eq.bool",
+          "params": [
+            "bool",
+            "bool"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "eq.char",
+          "params": [
+            "char",
+            "char"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "eq.text",
+          "params": [
+            "text",
+            "text"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "eq.enum",
+          "params": [
+            "enum",
+            "enum"
+          ],
+          "result": "bool"
+        }
+      ],
+      "means": "`T?`, `T?` → `bool`. Null is equal to null alone",
+      "nullsafe": true
+    },
+    {
+      "ops": [
+        {
+          "name": "char.code",
+          "params": [
+            "char"
+          ],
+          "result": "int"
+        }
+      ],
+      "means": "`char` → `int`, its UTF-16 unit"
+    },
+    {
+      "ops": [
+        {
+          "name": "text.isEmpty",
+          "params": [
+            "text"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "text.length",
+          "params": [
+            "text"
+          ],
+          "result": "int"
+        }
+      ],
+      "means": "`text` → `bool`, `int`. The length is in UTF-16 units"
+    },
+    {
+      "ops": [
+        {
+          "name": "text.startsWith",
+          "params": [
+            "text",
+            "text"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "text.endsWith",
+          "params": [
+            "text",
+            "text"
+          ],
+          "result": "bool"
+        },
+        {
+          "name": "text.contains",
+          "params": [
+            "text",
+            "text"
+          ],
+          "result": "bool"
+        }
+      ],
+      "means": "`text`, `text` → `bool`, unit by unit"
+    },
+    {
+      "ops": [
+        {
+          "name": "enum.name",
+          "params": [
+            "enum"
+          ],
+          "result": "text"
+        }
+      ],
+      "means": "`enum E` → `text`: the name"
+    },
+    {
+      "ops": [
+        {
+          "name": "list.size",
+          "params": [
+            "list"
+          ],
+          "result": "int"
+        },
+        {
+          "name": "list.isEmpty",
+          "params": [
+            "list"
+          ],
+          "result": "bool"
+        }
+      ],
+      "means": "`list<T>` → `int`, `bool`"
+    },
+    {
+      "ops": [
+        {
+          "name": "list.at",
+          "params": [
+            "list",
+            "int"
+          ],
+          "result": "item",
+          "fault": "out-of-range",
+          "args": "l, i"
+        }
+      ],
+      "means": "`list<T>`, `int` → `T`",
+      "noResult": "`i` is not from 0 to the size − 1"
+    },
+    {
+      "ops": [
+        {
+          "name": "map.get",
+          "params": [
+            "map",
+            "text"
+          ],
+          "result": "item?",
+          "args": "m, k"
+        }
+      ],
+      "means": "`map<T>`, a key written in the program → `T?`"
+    },
+    {
+      "ops": [
+        {
+          "name": "as.text",
+          "params": [
+            "any"
+          ],
+          "result": "text?",
+          "fault": "not-text",
+          "args": "v"
+        },
+        {
+          "name": "as.bool",
+          "params": [
+            "any"
+          ],
+          "result": "bool?",
+          "fault": "not-a-boolean",
+          "args": "v"
+        }
+      ],
+      "means": "`any` → `text?`, `bool?`",
+      "nullsafe": true,
+      "noResult": "`v` is not text (not a boolean) and not null"
+    }
+  ],
+  "statements": [
+    {
+      "id": "stmt:workflow",
+      "form": "`workflow W(x: T, ...) : T { ... }`",
+      "does": "a program: its input, each part with its declared type, its output's type, and its statements"
+    },
+    {
+      "id": "stmt:let",
+      "form": "`let x: T = e`, `x = e`",
+      "does": "gives a variable a value"
+    },
+    {
+      "id": "stmt:step",
+      "form": "`t = <step>`",
+      "does": "asks a step, and names its answer"
+    },
+    {
+      "id": "stmt:if",
+      "form": "`if e { ... } else { ... }`",
+      "does": "runs one of two"
+    },
+    {
+      "id": "stmt:switch",
+      "form": "`switch e { case k, ... { ... } default { ... } }`",
+      "does": "runs the case whose constant `e` equals. `e` is an `int`, a `char`, `text`, a `bool` or an enum"
+    },
+    {
+      "id": "stmt:fork",
+      "form": "`fork { a = branch { ...; e } b = branch { ...; e } }`",
+      "does": "runs the branches at once, and gives each variable its branch's result"
+    },
+    {
+      "id": "stmt:each",
+      "form": "`xs = each item in list: <task>`",
+      "does": "asks the task for each item, in turn"
+    },
+    {
+      "id": "stmt:all",
+      "form": "`xs = all item in list: <task>`",
+      "does": "asks the task for each item, at once"
+    },
+    {
+      "id": "stmt:return",
+      "form": "`return e`",
+      "does": "ends the run: completed, with `e` as its output"
+    },
+    {
+      "id": "stmt:fail",
+      "form": "`fail kind: e`",
+      "does": "ends the run: failed, of the kind named, with the text `e` as its reason"
+    }
+  ],
+  "steps": [
+    {
+      "id": "step:task",
+      "form": "`task name(k: e, ...) : T`",
+      "asks": "have a worker run the task",
+      "answer": "the task's result"
+    },
+    {
+      "id": "step:child",
+      "form": "`child W(e) : T`",
+      "asks": "run workflow `W` to its end",
+      "answer": "its output"
+    },
+    {
+      "id": "step:start",
+      "form": "`start W(e)`",
+      "asks": "start workflow `W`",
+      "answer": "nothing"
+    },
+    {
+      "id": "step:sleep",
+      "form": "`sleep d`",
+      "asks": "wait",
+      "answer": "nothing"
+    },
+    {
+      "id": "step:http",
+      "form": "`http {method, uri, headers, body} : T`",
+      "asks": "make the HTTP request",
+      "answer": "the response's body"
+    },
+    {
+      "id": "step:llm",
+      "form": "`llm {model, system, prompt} : T`",
+      "asks": "ask the model",
+      "answer": "its answer"
+    }
+  ],
+  "checks": [
+    {
+      "id": "check:variables",
+      "check": "variables",
+      "holds": "each is declared once, and read only where every path has given it a value"
+    },
+    {
+      "id": "check:types",
+      "check": "types",
+      "holds": "each expression has one type, and a value is used only as a type that holds all its values"
+    },
+    {
+      "id": "check:operations",
+      "check": "operations",
+      "holds": "each is a row of the table, given operands of the row's types. A value that may be null is not given to a row that has no result for null"
+    },
+    {
+      "id": "check:order",
+      "check": "order",
+      "holds": "nothing is written after the run has ended, and a `switch` names a constant once"
+    },
+    {
+      "id": "check:branches",
+      "check": "branches",
+      "holds": "a branch reads the variables around it and sets none, ends with its result, and does not return from the workflow"
+    },
+    {
+      "id": "check:return",
+      "check": "return",
+      "holds": "every path ends in `return` or `fail`"
+    }
+  ],
+  "front": [
+    {
+      "id": "front:constants",
+      "may": "compute before the run",
+      "what": "what depends on constants alone (partial evaluation). An operation with no result for its constants stays in the program, to fail when the run reaches it"
+    },
+    {
+      "id": "front:inline",
+      "may": "write code in place",
+      "what": "code of the program that is called, as that code where it is called: the language has no call"
+    }
+  ]
+}

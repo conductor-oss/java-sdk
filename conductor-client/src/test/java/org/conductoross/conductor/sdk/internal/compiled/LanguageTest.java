@@ -380,6 +380,59 @@ class LanguageTest {
         }
     }
 
+    /** {@code docs/compiled-workflows-spec.md} is the specification: {@code ./gradlew :conductor-client:compiledLanguageDoc} writes it from spec.json. */
+    @Test
+    void theSpecificationsPageIsGeneratedFromIt() throws Exception {
+        Path page = Path.of("..", "docs", "compiled-workflows-spec.md");
+        assertEquals(Spec.get().markdown(), Files.readString(page),
+                "docs/compiled-workflows-spec.md differs from spec.json: run ./gradlew :conductor-client:compiledLanguageDoc");
+    }
+
+    /**
+     * The binding binds the whole specification: each construct is read by a rule of the binding,
+     * or the binding says why it is not; and each rule is read as constructs of the specification
+     * (the loader refuses one that names none, or one the specification does not have).
+     */
+    @Test
+    void everyConstructOfTheSpecificationIsReadByTheBinding() {
+        Set<String> read = new TreeSet<>();
+        for (Language.Entry e : LANGUAGE.entries()) {
+            assertFalse(e.rule().reads().isEmpty(), e.rule().id());
+            read.addAll(e.rule().reads());
+        }
+        Set<String> unbound = new TreeSet<>(Spec.get().constructs());
+        unbound.removeAll(read);
+        assertEquals(LANGUAGE.unread().keySet(), unbound, "constructs of the specification the binding neither reads nor says why");
+        for (String construct : LANGUAGE.unread().keySet()) {
+            assertFalse(read.contains(construct), construct + " is read, and listed as not read");
+        }
+    }
+
+    /** Without a construct of the specification, the code made of it is refused, and other code is not. */
+    @Test
+    void codeMadeOfAConstructTheSpecificationDoesNotHaveIsRefused() {
+        WorkflowSpec divides = WorkflowSpec.of(Divides.class).get(0);
+        Compiler.Compiled compiled = Compiler.compile(divides);
+        assertTrue(compiled.reads.contains("op:int.div"), String.valueOf(compiled.reads));
+        CompileRefusal refused = assertThrows(CompileRefusal.class, () -> Compiler.compile(divides, LANGUAGE.withoutConstruct("op:int.div")));
+        assertTrue(refused.getMessage().contains("IDIV"), refused.getMessage());
+        // the definition says which specification, and which of its constructs, it is made of
+        Map<?, ?> meta = (Map<?, ?>) ((Map<?, ?>) compiled.definition.get("metadata")).get("compiled");
+        assertEquals(Spec.get().version(), meta.get("spec"));
+        assertEquals(List.copyOf(compiled.reads), meta.get("reads"));
+        assertTrue(compiled.reads.containsAll(List.of("stmt:workflow", "op:int.div", "stmt:return")), String.valueOf(compiled.reads));
+        // a construct the workflow is not made of changes nothing
+        Compiler.compile(divides, LANGUAGE.withoutConstruct("step:llm"));
+        assertThrows(IllegalArgumentException.class, () -> LANGUAGE.withoutConstruct("op:text.hash"));
+    }
+
+    public static class Divides {
+        @Workflow(name = "lt_divides", compiled = true)
+        public int run(@InputParam("a") int a, @InputParam("b") int b) {
+            return a / b;
+        }
+    }
+
     /** {@code docs/compiled-workflows-java.md} is the specification: {@code ./gradlew :conductor-client:compiledLanguageDoc} writes it. */
     @Test
     void thePageInTheDocsIsTheSpecification() throws Exception {

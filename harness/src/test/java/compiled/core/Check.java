@@ -366,12 +366,12 @@ public final class Check {
         }
         Type[] types = new Type[given];
         for (int n = 0; n < given; n++) {
-            types[n] = n < def.params().length && def.params()[n] == Ops.K.NAMES ? NullT.NULL : type(o.args().get(n));
+            types[n] = type(o.args().get(n));
         }
         for (int n = 0; n < def.params().length; n++) {
             Ops.K k = def.params()[n];
             Type t = types[n];
-            if (k == Ops.K.NAMES || k == Ops.K.VALUE) {
+            if (k == Ops.K.VALUE) {
                 continue;
             }
             if (Core.nullable(t) && t != AnyT.ANY && !def.nullsafe()) {

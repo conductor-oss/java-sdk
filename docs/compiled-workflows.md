@@ -19,8 +19,10 @@ There are [three differences](#differences-from-a-native-run), all listed below.
 **The specification.** [The compiled workflow language](compiled-workflows-spec.md) defines the
 language in no programming language: the rules that make a workflow deterministic, and what a
 program means. [Its Java binding](compiled-workflows-java.md) lists, entry by entry, the Java that
-is read as each construct. The compiler reads the binding and accepts only what it lists: code it
-does not list is refused, not guessed at. This page is the guide; the specification is exact.
+is read as each construct, by the construct's id in the specification. The compiler reads both: it
+accepts only what a rule of the binding lists, and a rule is in force only for constructs the
+specification has. Code it does not list is refused, not guessed at. This page is the guide; the
+specification is exact.
 
 **Audience and prerequisites.** Java developers who write native workflows (a `@Workflow` method
 hosted with `Conductor.of(client).workflows(...)`); see the

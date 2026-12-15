@@ -40,7 +40,7 @@ class CoreCounterfactualTest {
     private static final List<String> RULES = List.of("the input is checked against its type", "an answer is checked against its type",
             "a number is its value, however it is written", "the first failure at once is the run's", "a failure in turn ends the run there",
             "the arm not chosen is not evaluated", "operands are evaluated in the order written", "a part that is null is written null",
-            "a result that is no record is the output's result", "on the server, what a branch computes last is found at the join");
+            "a result that is no record is the output's result");
 
     @Test
     void everyRuleAndOperationIsToldApartByARecordedRun() throws IOException {

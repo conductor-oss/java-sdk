@@ -31,11 +31,19 @@ passes values along; everything else belongs in a task.
 
 ## The specification drives the compiler
 
-The language is defined in no programming language in
-[docs/compiled-workflows-spec.md](../../docs/compiled-workflows-spec.md). Its Java binding is written
-down in one file, `language.json` (in `conductor-client`, beside the compiler), and [docs/compiled-workflows-java.md](../../docs/compiled-workflows-java.md) is generated
-from it. Each rule says what is written in Java, what it becomes on the server, the conditions it is
-admitted under and how it fails, and lists what it admits as the class file has it:
+The language is defined in no programming language in one file, `spec.json` (in `conductor-client`,
+beside the compiler), from which [docs/compiled-workflows-spec.md](../../docs/compiled-workflows-spec.md)
+is generated. Each construct of it has an id: `type:int`, `expr:choice`, `op:int.div`,
+`stmt:switch`, `step:task`, `check:types`, `front:constants`. An operation has its operands' kinds,
+its result's kind, whether it takes null, and the fault where it has no result, as data. `Spec`
+loads it and fails if it is not well formed (a construct with no kind, two with one id, a fault that
+is not one, a table the page does not show).
+
+Its Java binding is a second file, `language.json`, and
+[docs/compiled-workflows-java.md](../../docs/compiled-workflows-java.md) is generated from it. Each
+rule names the constructs of the specification it is read as (`"reads": ["op:int.div", ...]`), says
+what is written in Java, what it becomes on the server, the conditions it is admitted under and how
+it fails, and lists what it admits as the class file has it:
 
 | An entry of the specification | What it admits |
 |---|---|
@@ -48,37 +56,50 @@ admitted under and how it fails, and lists what it admits as the class file has 
 | `type java.util.List` | the declared type of a value from outside |
 | `form call.task` | a construct the compiler recognises by its shape: a task call, a record accessor |
 
-`Language` loads the file when the SDK starts and fails if it is not well formed: a rule with a field
+`Language` loads the file when the SDK starts, with the specification, and fails if it is not well
+formed: a rule that reads no construct, or one the specification does not have; a rule with a field
 the compiler does not read, an instruction that is not one, a form the compiler does not implement.
+`Language.withoutConstruct(id)` is the binding for the specification without that construct: every
+rule that reads it admits nothing.
 The compiler has no list of its own. Every place it accepts something asks `Language` for the entry
 that admits it (`Evaluator.admit`): the instruction loop for each instruction it reads, `Pure` for a
 JDK call, `Inbound` for a type, and so on. No entry, no acceptance: the construct is refused where it
 is, as `which is not in the compiled workflow language`. A compile records the entries it was
-admitted by (`Compiled.admittedBy`), and the definition's `metadata.compiled.language` holds the
-specification's version, which is also part of the definition's hash.
+admitted by (`Compiled.admittedBy`) and the constructs those are read as (`Compiled.reads`). The
+definition's `metadata.compiled` holds the binding's version (`language`), the specification's
+(`spec`), both also part of the definition's hash, and the constructs it is made of (`reads`).
 
-Three tests hold the specification, the compiler and the checks together, with no judgement in them:
+These tests hold the specification, the binding, the compiler and the checks together, with no
+judgement in them:
 
 - **An entry is what admits.** For every workflow of the suites and every entry it was admitted by,
   the same compiler given the specification without that entry refuses the workflow
   (`LanguageTest`, `SpecCoverageTest`). So the compiler has no way to accept that the file does not
   control.
+- **A construct is what admits.** For every workflow pair of `CompiledFidelityTest` and every
+  construct it is made of, the compiler given the specification without that construct refuses it;
+  and every construct the binding reads is in some pair (`SpecCoverageTest`).
+- **The binding binds the whole specification.** Each construct is read by a rule, or listed under
+  `unread` with why (`LanguageTest`).
 - **Nothing is listed that is not checked.** Every entry is used by a workflow that
   `CompiledFidelityTest` runs as native Java and as compiled, on a server, and compares
   (`SpecCoverageTest`). A JDK call admitted on run-time values must be used on run-time values. An
   entry with no such workflow fails the build: it gets a pair in `harness/.../compiled/Conformance`,
   or it leaves the language.
-- **The page is the file.** `docs/compiled-workflows-java.md` must equal what `Language` renders
-  (`LanguageTest`; `./gradlew :conductor-client:compiledLanguageDoc` writes it).
+- **The pages are the files.** `docs/compiled-workflows-spec.md` and `docs/compiled-workflows-java.md`
+  must equal what `Spec` and `Language` render (`LanguageTest`; `./gradlew
+  :conductor-client:compiledLanguageDoc` writes both).
 
 The entries are what the compiler reads. A rule's conditions (`the index is a constant`, `the keys
 are String constants`) are prose in the same file: the compiler enforces each in its code, a listed
 method used outside them is refused with the conditions the file gives, and `LanguageTest` holds a
 workflow outside each kind of condition that must be refused.
 
-To add to the language: add the entry to `language.json`, teach the compiler its server form if it
-is a new form, add a native and compiled pair to `Conformance` with inputs that reach its edges, and
-regenerate the page. The build fails until all four are there.
+To add to the language: add the construct to `spec.json` if it is new (an operation also gets its
+meaning in the harness's `compiled.core.Ops`, which reads its signature from the file), add the
+entry to `language.json` with the constructs it reads, teach the compiler its server form if it is a
+new form, add a native and compiled pair to `Conformance` with inputs that reach its edges, and
+regenerate the pages. The build fails until all of them are there.
 
 ## How a method is read
 
@@ -296,7 +317,7 @@ in a loop or a dynamic fork ending the run at once, does not change the outcome:
 | File | Is |
 |---|---|
 | `Core.java` | the language of the specification, as data |
-| `Ops.java` | its operations table |
+| `Ops.java` | the meaning of each operation; its signature and fault are read from `spec.json` |
 | `Check.java` | its validity checks |
 | `Run.java` | what a program means, and the departures the two bindings list: an interpreter that reads no clock and keeps no state |
 | `JavaReader.java` | the Java binding: reads the Java source of a `@Workflow` method into the language, or says which rule excludes it, or that the language has no word for it |

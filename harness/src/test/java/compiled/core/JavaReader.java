@@ -2666,11 +2666,13 @@ public final class JavaReader {
             if (!new HashSet<>(named).equals(started.keySet())) {
                 throw rule("order", "join does not wait for every branch async started: a branch left running is not in the order of the run", inv);
             }
+            // the branches in the order join names them: Java takes their results, and their failures, in that order
             List<Core.Branch> branches = new ArrayList<>();
-            started.forEach((javaName, branch) -> {
+            for (String javaName : named) {
+                Core.Branch branch = started.get(javaName);
                 branches.add(branch);
                 joined.put(javaName, branch.var());
-            });
+            }
             started.clear();
             emit(new Core.Fork(branches));
         }

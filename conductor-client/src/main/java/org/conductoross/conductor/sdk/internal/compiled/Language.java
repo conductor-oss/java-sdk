@@ -65,8 +65,11 @@ public final class Language {
         CONSTANTS
     }
 
-    /** A rule: what is written, what it becomes, the conditions it is admitted under, how it fails. */
-    public record Rule(String id, String section, String java, String server, String fails, List<String> when, On on) {}
+    /**
+     * A rule: what is written, the constructs of the specification ({@link Spec}) it is read as,
+     * what it becomes, the conditions it is admitted under, how it fails.
+     */
+    public record Rule(String id, String section, String java, List<String> reads, String server, String fails, List<String> when, On on) {}
 
     /** One thing a rule admits. Its key names it in refusals and in the record of what a compile used. */
     public record Entry(String key, Kind kind, Rule rule) {}
@@ -90,7 +93,8 @@ public final class Language {
 
     private static final String RESOURCE = "language.json";
     private static final Set<String> RULE_FIELDS = Set.of(
-            "id", "java", "server", "fails", "when", "on", "form", "opcodes", "constants", "calls", "steps", "makes", "bootstraps", "types");
+            "id", "java", "reads", "server", "fails", "when", "on", "form", "opcodes", "constants", "calls", "steps", "makes", "bootstraps",
+            "types");
 
     private static final class Holder {
         static final Language SPEC = load();
@@ -101,6 +105,8 @@ public final class Language {
         return Holder.SPEC;
     }
 
+    private final Spec spec;
+    private final Map<String, String> unread = new LinkedHashMap<>();
     private final String title;
     private final String version;
     private final List<String> summary;
@@ -111,8 +117,10 @@ public final class Language {
 
     private record Section(String id, String title, String text, List<Rule> rules) {}
 
-    /** This specification without one entry. */
+    /** This binding without one entry. */
     private Language(Language from, String without) {
+        spec = from.spec;
+        unread.putAll(from.unread);
         title = from.title;
         version = from.version;
         summary = from.summary;
@@ -137,8 +145,49 @@ public final class Language {
         return new Language(this, entry);
     }
 
+    /**
+     * This binding as it is for a specification without one construct: every rule that is read as
+     * it admits nothing, so the code it admitted is refused. (The tests compile with it, to show
+     * that what the compiler accepts is what the specification has.)
+     */
+    public Language withoutConstruct(String construct) {
+        if (!spec.has(construct)) {
+            throw new IllegalArgumentException("the specification has no construct " + construct);
+        }
+        Language out = this;
+        for (Entry e : entries.values()) {
+            if (e.rule().reads().contains(construct) && out.entries.containsKey(e.key())) {
+                out = new Language(out, e.key());
+            }
+        }
+        return out;
+    }
+
+    /** The specification's constructs the code admitted by these entries is read as. */
+    public java.util.SortedSet<String> reads(Collection<String> entryKeys) {
+        java.util.SortedSet<String> out = new java.util.TreeSet<>();
+        for (String key : entryKeys) {
+            Entry e = entries.get(key);
+            if (e != null) {
+                out.addAll(e.rule().reads());
+            }
+        }
+        return out;
+    }
+
+    /** The specification this binding binds. */
+    public Spec spec() {
+        return spec;
+    }
+
+    /** The constructs of the specification this binding does not read, each with why. */
+    public Map<String, String> unread() {
+        return Collections.unmodifiableMap(unread);
+    }
+
     @SuppressWarnings("unchecked")
-    private Language(Map<String, Object> doc) {
+    private Language(Map<String, Object> doc, Spec spec) {
+        this.spec = spec;
         title = text(doc, "title");
         version = text(doc, "version");
         summary = (List<String>) doc.getOrDefault("summary", List.of());
@@ -157,7 +206,17 @@ public final class Language {
                 if ((on != null) != r.containsKey("calls")) {
                     throw bad("rule " + r.get("id") + ": \"on\" goes with \"calls\", and only with it");
                 }
-                Rule rule = new Rule(text(r, "id"), section, text(r, "java"), text(r, "server"), (String) r.get("fails"),
+                if (!(r.get("reads") instanceof List<?> reads) || reads.isEmpty()) {
+                    throw bad("rule " + r.get("id") + " reads no construct of the specification: a binding's rule is read as the"
+                            + " constructs it names, and as nothing else");
+                }
+                for (Object construct : reads) {
+                    if (!spec.has(String.valueOf(construct))) {
+                        throw bad("rule " + r.get("id") + " reads " + construct + ", which the specification does not have");
+                    }
+                }
+                Rule rule = new Rule(text(r, "id"), section, text(r, "java"), List.copyOf((List<String>) reads), text(r, "server"),
+                        (String) r.get("fails"),
                         (List<String>) r.getOrDefault("when", List.of()), on == null ? null : On.valueOf(on.toUpperCase()));
                 int before = entries.size();
                 if (Boolean.TRUE.equals(r.get("form"))) {
@@ -197,6 +256,12 @@ public final class Language {
             }
             sections.add(new Section(section, text(s, "title"), (String) s.get("text"), rules));
         }
+        for (Map.Entry<String, String> u : ((Map<String, String>) doc.getOrDefault("unread", Map.of())).entrySet()) {
+            if (!spec.has(u.getKey())) {
+                throw bad("\"unread\" names " + u.getKey() + ", which the specification does not have");
+            }
+            unread.put(u.getKey(), u.getValue());
+        }
         long ids = sections.stream().flatMap(s -> s.rules().stream()).map(Rule::id).distinct().count();
         if (ids != sections.stream().mapToInt(s -> s.rules().size()).sum()) {
             throw bad("two rules have the same id");
@@ -235,7 +300,7 @@ public final class Language {
             if (in == null) {
                 throw bad("the file is not on the class path");
             }
-            return new Language(Json.MAPPER.readValue(in, LinkedHashMap.class));
+            return new Language(Json.MAPPER.readValue(in, LinkedHashMap.class), Spec.get());
         } catch (IOException e) {
             throw bad(String.valueOf(e));
         }
@@ -380,9 +445,13 @@ public final class Language {
 
     // ------------------------------------------------------------------ the specification as a page
 
-    /** Writes the specification as Markdown to the file named: {@code ./gradlew :conductor-client:compiledLanguageDoc}. */
+    /**
+     * Writes the binding and the specification as Markdown to the files named:
+     * {@code ./gradlew :conductor-client:compiledLanguageDoc}.
+     */
     public static void main(String[] args) throws IOException {
         java.nio.file.Files.writeString(java.nio.file.Path.of(args[0]), get().markdown());
+        java.nio.file.Files.writeString(java.nio.file.Path.of(args[1]), Spec.get().markdown());
     }
 
     /** The specification as Markdown: {@code docs/compiled-workflows-java.md}. */
@@ -391,7 +460,7 @@ public final class Language {
         md.append("# ").append(title).append(" (Beta)\n\n");
         md.append("<!-- Generated from conductor-client/src/main/resources/org/conductoross/conductor/sdk/internal/compiled/")
                 .append(RESOURCE).append(". Edit that file, then run: ./gradlew :conductor-client:compiledLanguageDoc -->\n\n");
-        md.append("Binding version ").append(version).append(". ");
+        md.append("Binding version ").append(version).append(", of the specification version ").append(spec.version()).append(". ");
         md.append("The guide to compiled workflows is [Compiled workflows](compiled-workflows.md).\n\n");
         for (String paragraph : summary) {
             md.append(paragraph).append("\n\n");
@@ -410,6 +479,7 @@ public final class Language {
             for (Rule r : s.rules()) {
                 md.append("### `").append(r.id()).append("`\n\n");
                 md.append("- **You write:** ").append(r.java()).append('\n');
+                md.append("- **Is read as:** ").append(String.join(", ", r.reads().stream().map(c -> "`" + c + "`").toList())).append('\n');
                 md.append("- **On the server:** ").append(r.server()).append('\n');
                 if (!r.when().isEmpty()) {
                     md.append("- **Admitted when:**\n");

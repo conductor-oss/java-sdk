@@ -83,6 +83,8 @@ public final class Run {
     private static final class Ended extends RuntimeException {
         final Outcome outcome;
         final long at;
+        /** On the server, a failure in an {@code each} or an {@code all}: it ends the run when it happens, inside a branch too. */
+        boolean atOnceOnTheServer;
 
         Ended(Outcome outcome, long at) {
             super(null, null, false, false);
@@ -114,39 +116,17 @@ public final class Run {
     /**
      * Who runs the program. {@code LANGUAGE}: the rules, as the specification gives them. The two
      * hosts keep them but for what their bindings name: the server ends a run at the first failure
-     * among things done at once, in the order they happened, and finds what a branch computes
-     * after its last step once the branches are joined; Java asks for the items after one that
+     * in an {@code all}, or in an {@code each} or {@code all} inside a branch, in the order they
+     * happened; Java asks for the items after one that
      * failed in turn (and converts a value its type does not admit, which is not modelled here).
      */
     public enum Host { LANGUAGE, SERVER, JAVA }
-
-    /** A value that could not be computed, on a host that finds the failure later. */
-    private static final Object POISON = new Object() {
-        @Override
-        public String toString() {
-            return "(not computed)";
-        }
-    };
-
-    /** An expression read a value that could not be computed. */
-    private static final class Poisoned extends RuntimeException {
-        Poisoned() {
-            super(null, null, false, false);
-        }
-    }
-
-    /** The failed computations a branch has not yet had to answer for (the server finds them before its next step). */
-    private static final class Owed {
-        Ended first;
-    }
 
     private final Program program;
     private final World world;
     private final String runId;
     private final Variant variant;
     private final Host host;
-    /** On the server, inside a branch: what it computes is checked before its next step, or at the join. */
-    private Owed owed;
     /** Depth of "at once": inside a fork or an all, a step is one of several asked together. */
     private int atOnce;
     /** The place in the history of the last answer read on the way here. */
@@ -198,27 +178,21 @@ public final class Run {
      * others, and runs to its own end; then, if any failed, the run fails with the failure of the
      * one written first. With none failed, all must have ended.
      *
-     * <p>The server departs from it: the run ends at the first failure in the order things
-     * happened (two at the same place: the one written first), and what a branch left for the
-     * join ({@code each} returns it) is found there, branch by branch, when no step failed.
+     * <p>The server keeps it for a {@code fork}. It departs for {@code all}, and for a failure in an
+     * {@code each} or an {@code all} inside a branch: the run ends at the first such failure in the
+     * order things happened (two at the same place: the one written first).
      */
-    private void atOnce(int count, java.util.function.IntFunction<Ended> each) {
+    private void atOnce(int count, boolean fork, java.util.function.IntConsumer each) {
         long start = now;
         long end = now;
         List<Ended> failures = new ArrayList<>();
-        List<Ended> left = new ArrayList<>();
         boolean waiting = false;
-        Owed outer = owed;
         atOnce++;
         try {
             for (int n = 0; n < count; n++) {
                 now = start;
-                owed = null;
                 try {
-                    Ended forJoin = each.apply(n);
-                    if (forJoin != null) {
-                        left.add(forJoin);
-                    }
+                    each.accept(n);
                 } catch (Ended e) {
                     failures.add(e);
                 } catch (Waiting w) {
@@ -228,26 +202,23 @@ public final class Run {
             }
         } finally {
             atOnce--;
-            owed = outer;
         }
         now = end;
         boolean firstWins = variant.keeps("the first failure at once is the run's");
         Ended chosen = null;
         long at = end;
         if (host == Host.SERVER) {
+            // what ends the run when it happens: on the server, every failure of an all, and one of an each or all in a branch
             for (Ended e : failures) {
-                if (chosen == null || (firstWins ? e.at < chosen.at : e.at >= chosen.at)) {
+                if ((!fork || e.atOnceOnTheServer) && (chosen == null || (firstWins ? e.at < chosen.at : e.at >= chosen.at))) {
                     chosen = e;
                 }
             }
             if (chosen != null) {
                 at = chosen.at;
-            } else if (waiting) {
-                throw new Waiting();
-            } else if (!left.isEmpty()) {
-                chosen = left.get(firstWins ? 0 : left.size() - 1);
             }
-        } else {
+        }
+        if (chosen == null) {
             if (waiting) {
                 throw new Waiting();
             }
@@ -267,104 +238,24 @@ public final class Run {
                     otherSteps.addAll(e.outcome.otherSteps());
                 }
             }
-            for (Ended e : left) {
-                if (e != chosen) {
-                    others.add(e.outcome.reason());
-                }
-            }
             Outcome o = chosen.outcome;
             others.addAll(o.others());
             otherSteps.addAll(o.otherSteps());
-            throw new Ended(new Outcome(false, null, o.reason(), o.cause(), true, others, otherSteps), at);
+            Ended out = new Ended(new Outcome(false, null, o.reason(), o.cause(), true, others, otherSteps), at);
+            out.atOnceOnTheServer = chosen.atOnceOnTheServer;
+            throw out;
         }
     }
 
-    /**
-     * The value of an expression where a statement needs it. On the server, inside a branch, a
-     * computation that fails is not the run's failure yet: the branch owes it.
-     */
+    /** The value of an expression where a statement needs it. */
     private Object value(E e, Map<String, Object> env) {
-        if (owed == null) {
-            return eval(e, env);
-        }
-        try {
-            return eval(e, env);
-        } catch (Poisoned p) {
-            return POISON;
-        } catch (Ended failure) {
-            if (!failure.outcome.cause().equals("fault")) {
-                throw failure;
-            }
-            if (owed.first == null) {
-                owed.first = failure;
-            }
-            return POISON;
-        }
+        return eval(e, env);
     }
 
-    /** The branch answers for what it owes: before a step, a choice between steps, a failure of its own. */
-    private void answerForOwed() {
-        if (owed != null && owed.first != null) {
-            throw owed.first;
-        }
-    }
-
-    /** Whether the statements ask the world for anything, or end the run: what the server does something for. */
-    private static boolean events(List<S> body) {
-        for (S s : body) {
-            boolean event = switch (s) {
-                case Core.Step st -> true;
-                case Core.Fork f -> true;
-                case Core.Many m -> true;
-                case Core.Return r -> true;
-                case Core.Fail f -> true;
-                case Core.IfS i -> events(i.then()) || events(i.otherwise());
-                case Core.Switch w -> w.cases().stream().anyMatch(c -> events(c.body())) || w.otherwise() != null && events(w.otherwise());
-                default -> false;
-            };
-            if (event) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** The variables the statements set are not computed: the choice between them was not. */
-    private static void notComputed(List<S> body, Map<String, Object> env) {
-        for (S s : body) {
-            switch (s) {
-                case Core.Let l -> env.put(l.var(), POISON);
-                case Core.Set x -> env.put(x.var(), POISON);
-                case Core.IfS i -> {
-                    notComputed(i.then(), env);
-                    notComputed(i.otherwise(), env);
-                }
-                case Core.Switch w -> {
-                    w.cases().forEach(c -> notComputed(c.body(), env));
-                    if (w.otherwise() != null) {
-                        notComputed(w.otherwise(), env);
-                    }
-                }
-                default -> { }
-            }
-        }
-    }
-
-    /** Runs the arm chosen. One that asks the world for something answers for itself, as the code outside a branch does. */
-    private void arm(List<S> chosen, boolean events, Map<String, Object> env) {
-        if (chosen == null) {
-            return;
-        }
-        if (!events || owed == null) {
+    /** Runs the arm chosen. */
+    private void arm(List<S> chosen, Map<String, Object> env) {
+        if (chosen != null) {
             block(chosen, env);
-            return;
-        }
-        Owed branch = owed;
-        owed = null;
-        try {
-            block(chosen, env);
-        } finally {
-            owed = branch;
         }
     }
 
@@ -391,29 +282,9 @@ public final class Run {
                     env.put(st.var(), v);
                 }
             }
-            case Core.IfS i -> {
-                boolean events = events(i.then()) || events(i.otherwise());
-                Object test = value(i.test(), env);
-                if (events) {
-                    answerForOwed();
-                }
-                if (test == POISON) {
-                    notComputed(i.then(), env);
-                    notComputed(i.otherwise(), env);
-                } else {
-                    arm((Boolean) test ? i.then() : i.otherwise(), events, env);
-                }
-            }
+            case Core.IfS i -> arm((Boolean) value(i.test(), env) ? i.then() : i.otherwise(), env);
             case Core.Switch w -> {
-                boolean events = events(List.of(s));
                 Object on = value(w.on(), env);
-                if (events) {
-                    answerForOwed();
-                }
-                if (on == POISON) {
-                    notComputed(List.of(s), env);
-                    return;
-                }
                 List<S> chosen = w.otherwise();
                 for (Core.Case c : w.cases()) {
                     if (c.labels().stream().anyMatch(label -> matches(label, on))) {
@@ -421,27 +292,21 @@ public final class Run {
                         break;
                     }
                 }
-                arm(chosen, events, env);
+                arm(chosen, env);
             }
             case Core.Fork f -> {
-                answerForOwed();
                 // the results are joined in the order the branches are written
                 Map<String, Object> results = new LinkedHashMap<>();
-                atOnce(f.branches().size(), n -> {
+                atOnce(f.branches().size(), true, n -> {
                     Core.Branch br = f.branches().get(n);
                     Map<String, Object> own = new HashMap<>(env);
-                    Owed branch = host == Host.SERVER && variant.keeps("on the server, what a branch computes last is found at the join")
-                            ? new Owed() : null;
-                    owed = branch;
                     block(br.body(), own);
                     results.put(br.var(), value(br.result(), own));
-                    return branch == null ? null : branch.first;
                 });
                 env.putAll(results);
             }
             case Core.Many m -> {
                 Object list = value(m.list(), env);
-                answerForOwed();
                 List<?> items = (List<?>) list;
                 Object[] results = new Object[items.size()];
                 java.util.function.IntConsumer one = n -> {
@@ -451,16 +316,19 @@ public final class Run {
                 };
                 // Java asks for the items after one that failed, and fails when all are done
                 boolean endsThere = variant.keeps("a failure in turn ends the run there") == (host != Host.JAVA);
-                if (m.atOnce()) {
-                    atOnce(items.size(), n -> {
-                        one.accept(n);
-                        return null;
-                    });
-                } else if (endsThere) {
-                    for (int n = 0; n < items.size(); n++) {
-                        one.accept(n);
+                try {
+                    if (m.atOnce()) {
+                        atOnce(items.size(), false, one);
+                    } else if (endsThere) {
+                        for (int n = 0; n < items.size(); n++) {
+                            one.accept(n);
+                        }
                     }
-                } else {
+                } catch (Ended e) {
+                    e.atOnceOnTheServer = host == Host.SERVER;
+                    throw e;
+                }
+                if (!m.atOnce() && !endsThere) {
                     Ended first = null;
                     for (int n = 0; n < items.size(); n++) {
                         try {
@@ -479,7 +347,6 @@ public final class Run {
             }
             case Core.Return r -> {
                 Object v = r.value() == null ? null : value(r.value(), env);
-                answerForOwed();
                 Object output;
                 if (program.wrapped() && variant.keeps("a result that is no record is the output's result")) {
                     Map<String, Object> m = new LinkedHashMap<>();
@@ -492,7 +359,6 @@ public final class Run {
             }
             case Core.Fail f -> {
                 Object said = value(f.message(), env);
-                answerForOwed();
                 String message = Ops.text(said);
                 throw failed(f.kind() == null ? message : f.kind() + ": " + message, "fail");
             }
@@ -521,27 +387,22 @@ public final class Run {
                 Map<String, Object> input = new LinkedHashMap<>();
                 t.input().forEach((k, v) -> input.put(k, value(v, env)));
                 Object name = value(t.name(), env);
-                answerForOwed();
                 yield new Request("task", Ops.text(name), input, atOnce == 0);
             }
             case Core.Ask a -> {
                 Map<String, Object> input = new LinkedHashMap<>();
                 a.input().forEach((k, v) -> input.put(k, value(v, env)));
-                answerForOwed();
                 yield new Request(a.kind(), a.kind(), input, atOnce == 0);
             }
             case Core.Child ch -> {
                 Object input = value(ch.input(), env);
-                answerForOwed();
                 yield new Request("child", ch.workflow(), input, atOnce == 0);
             }
             case Core.Start st -> {
                 Object input = value(st.input(), env);
-                answerForOwed();
                 yield new Request("start", st.workflow(), input, atOnce == 0);
             }
             case Core.Sleep sl -> {
-                answerForOwed();
                 yield new Request("sleep", String.valueOf(sl.millis()), null, atOnce == 0);
             }
         };
@@ -671,11 +532,7 @@ public final class Run {
         return switch (e) {
             case Core.Const c -> c.value() instanceof Character ch ? String.valueOf(ch) : c.value();
             case Core.Var v -> {
-                Object read = env.get(v.name());
-                if (read == POISON) {
-                    throw new Poisoned();
-                }
-                yield read;
+                yield env.get(v.name());
             }
             case Core.Field f -> ((Map<?, ?>) eval(f.of(), env)).get(f.name());
             case Core.Op o -> {
