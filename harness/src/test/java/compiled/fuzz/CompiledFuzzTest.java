@@ -320,7 +320,9 @@ class CompiledFuzzTest {
                     value = p.getType() == boolean.class ? false : 0; // as the worker decodes a missing primitive
                 }
                 try {
-                    decoded.put(name, MAPPER.writeValueAsString(MAPPER.convertValue(value, MAPPER.constructType(p.getParameterizedType()))));
+                    // an object is what it holds, whatever the order of its keys (rule 4): written with them sorted
+                    decoded.put(name, MAPPER.writer().with(tools.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+                            .writeValueAsString(MAPPER.convertValue(value, MAPPER.constructType(p.getParameterizedType()))));
                 } catch (IllegalArgumentException | tools.jackson.core.JacksonException e) {
                     decoded.put(name, "!undecodable " + value);
                 }
