@@ -57,8 +57,10 @@ import org.objectweb.asm.tree.LocalVariableNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.MultiANewArrayInsnNode;
 import org.objectweb.asm.tree.TableSwitchInsnNode;
 import org.objectweb.asm.tree.TryCatchBlockNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 import org.objectweb.asm.tree.analysis.Analyzer;
 import org.objectweb.asm.tree.analysis.AnalyzerException;
@@ -83,6 +85,11 @@ public final class CodeReader {
     private static final String CONDUCTOR = SDK + "Conductor";
     private static final String FUTURE = "java/util/concurrent/Future";
     private static final String AGENT_CALL = SDK + "AgentCall";
+    private static final Set<String> BUILDERS = Set.of(SDK + "TaskCall", SDK + "HttpCall", SDK + "HumanCall", SDK + "ExternalWait",
+            SDK + "EventCall", SDK + "LlmCall", SDK + "McpCall", SDK + "IndexCall", SDK + "SearchCall", AGENT_CALL,
+            CONDUCTOR + "$SwitchStart", CONDUCTOR + "$Switch");
+    private static final Set<Integer> THROWING = Set.of(Opcodes.ATHROW, Opcodes.IDIV, Opcodes.LDIV, Opcodes.IREM, Opcodes.LREM,
+            Opcodes.ARRAYLENGTH, Opcodes.NEWARRAY, Opcodes.MONITORENTER, Opcodes.MONITOREXIT);
     private static final String LAMBDA_FACTORY = "java/lang/invoke/LambdaMetafactory";
 
     /** What the code would do at one point. */
@@ -748,6 +755,9 @@ public final class CodeReader {
         /** Random sources and clock reads in this method and in the code it calls. */
         private final List<RawSource> rawSources = new ArrayList<>();
         private int current;
+        private int madeLine;
+        private Map<Integer, Integer> moves;
+        private Map<Integer, Integer> sentFrom;
         private String loopClass;
 
         Reading(String owner, MethodNode method, Set<String> active) {
@@ -876,6 +886,7 @@ public final class CodeReader {
                 }
                 AbstractInsnNode insn = insns[i];
                 line = lineAt[i];
+                madeLine = line;
                 if (frames[i] == null) {
                     continue; // unreachable
                 }
@@ -897,8 +908,16 @@ public final class CodeReader {
                         add(follow(h.getOwner(), h.getName(), h.getDesc()));
                     }
                 } else if (insn instanceof MethodInsnNode m) {
-                    if (CONDUCTOR.equals(m.owner) && m.getOpcode() == Opcodes.INVOKESTATIC) {
-                        sdkCall(i, m);
+                    Integer from = sentFrom().get(i);
+                    if (from != null) {
+                        line = lineAt[from];
+                        current = from;
+                        sdkCall(from, (MethodInsnNode) insns[from]);
+                    } else if (CONDUCTOR.equals(m.owner) && m.getOpcode() == Opcodes.INVOKESTATIC) {
+                        Integer to = moves.get(i);
+                        if (to == null || !in[to]) {
+                            sdkCall(i, m);
+                        }
                     } else if (FUTURE.equals(m.owner) && m.name.equals("get")) {
                         joinPoint();
                     } else if (AGENT_CALL.equals(m.owner) && m.name.equals("ask")) {
@@ -996,7 +1015,7 @@ public final class CodeReader {
         }
 
         private void call(Command command) {
-            if (hasFinally && !seenInFinally.add(line + ":" + command.name)) {
+            if (hasFinally && !seenInFinally.add(madeLine + ":" + command.name)) {
                 stepAt.add(current); // a copy of a finally block: drawn once, yet a call wherever it runs
                 return;
             }
@@ -1945,11 +1964,12 @@ public final class CodeReader {
             // records; the drawn step must carry the same, or the UI cannot place an execution
             // in this definition.
             List<MethodInsnNode> links = chain(i);
-            if (!links.isEmpty()) {
-                int last = indexOf(links.get(links.size() - 1));
-                if (last >= 0 && lineAt[last] > 0) {
-                    line = lineAt[last];
-                }
+            line = makeLine(i, links);
+            madeLine = line;
+            int send = sendOf(i, line);
+            if (send >= 0) {
+                line = lineAt[send];
+                current = send;
             }
             switch (m.name) {
                 case "task" -> {
@@ -2316,6 +2336,126 @@ public final class CodeReader {
             }
             int argc = Type.getArgumentTypes(m.desc).length;
             return source(i, argc + 1, 0);
+        }
+
+        private int makeLine(int i, List<MethodInsnNode> links) {
+            if (!links.isEmpty()) {
+                int last = indexOf(links.get(links.size() - 1));
+                if (last >= 0 && lineAt[last] > 0) {
+                    return lineAt[last];
+                }
+            }
+            return lineAt[i];
+        }
+
+        private int sendOf(int i, int from) {
+            int send = sending(i);
+            return send >= 0 && lineAt[send] > 0
+                    && CodeLoops.around(method, loopClass(), from).equals(CodeLoops.around(method, loopClass(), lineAt[send])) ? send : -1;
+        }
+
+        private Map<Integer, Integer> sentFrom() {
+            if (sentFrom == null) {
+                moves = new HashMap<>();
+                sentFrom = new HashMap<>();
+                for (int k = 0; k < insns.length; k++) {
+                    if (frames[k] != null && insns[k] instanceof MethodInsnNode m && CONDUCTOR.equals(m.owner)
+                            && m.getOpcode() == Opcodes.INVOKESTATIC) {
+                        int from = makeLine(k, chain(k));
+                        int send = sendOf(k, from);
+                        if (send >= 0 && lineAt[send] != from) {
+                            moves.put(k, send);
+                            sentFrom.put(send, k);
+                        }
+                    }
+                }
+            }
+            return sentFrom;
+        }
+
+        private int sending(int i) {
+            AbstractInsnNode at = insns[i];
+            boolean stored = false;
+            for (int hops = 0; hops < 64; hops++) {
+                int use = use(at, stored);
+                if (use < 0) {
+                    return -1;
+                }
+                stored |= receiver(use) != at;
+                MethodInsnNode m = (MethodInsnNode) insns[use];
+                if (!BUILDERS.contains(Type.getReturnType(m.desc).getInternalName())) {
+                    return use;
+                }
+                at = m;
+            }
+            return -1;
+        }
+
+        private int use(AbstractInsnNode value, boolean stored) {
+            for (int j = indexOf(value) + 1; j < insns.length; j++) {
+                if (frames[j] != null && insns[j] instanceof MethodInsnNode m && m.getOpcode() != Opcodes.INVOKESTATIC
+                        && m.owner.startsWith(SDK) && receiver(j) == value) {
+                    return j;
+                }
+                if (!stored && frames[j] != null && insns[j] instanceof VarInsnNode s && s.getOpcode() == Opcodes.ASTORE
+                        && source(j, 1, 0) == value) {
+                    int load = onlyLoad(j);
+                    return load < 0 ? -1 : use(insns[load], true);
+                }
+            }
+            return -1;
+        }
+
+        private int onlyLoad(int store) {
+            int slot = ((VarInsnNode) insns[store]).var;
+            int found = -1;
+            for (int k = 0; k < insns.length; k++) {
+                if (frames[k] != null && insns[k] instanceof VarInsnNode l && l.getOpcode() == Opcodes.ALOAD && l.var == slot
+                        && frames[k].getLocal(slot).insns.contains(insns[store])) {
+                    if (found >= 0 || frames[k].getLocal(slot).insns.size() != 1) {
+                        return -1;
+                    }
+                    found = k;
+                }
+            }
+            return found >= 0 && alwaysOnce(store, found) ? found : -1;
+        }
+
+        private boolean alwaysOnce(int store, int load) {
+            return !reachesFrom(store, load, k -> exits(insns[k])) && !reachesFrom(load, store, k -> k == load);
+        }
+
+        private boolean reachesFrom(int from, int stop, IntPredicate hit) {
+            boolean[] seen = new boolean[insns.length];
+            ArrayDeque<Integer> todo = new ArrayDeque<>(ways(from));
+            while (!todo.isEmpty()) {
+                int k = todo.poll();
+                if (k < insns.length && k != stop && !seen[k] && frames[k] != null) {
+                    if (hit.test(k)) {
+                        return true;
+                    }
+                    seen[k] = true;
+                    todo.addAll(ways(k));
+                }
+            }
+            return false;
+        }
+
+        private List<Integer> ways(int k) {
+            List<Integer> out = successors(k);
+            for (TryCatchBlockNode tc : method.tryCatchBlocks) {
+                if (index(tc.start) <= k && k < index(tc.end) && canThrow(insns[k])) {
+                    out.add(index(tc.handler));
+                }
+            }
+            return out;
+        }
+
+        private boolean canThrow(AbstractInsnNode insn) {
+            int op = insn.getOpcode();
+            return insn instanceof MethodInsnNode || insn instanceof InvokeDynamicInsnNode || insn instanceof FieldInsnNode
+                    || insn instanceof TypeInsnNode || insn instanceof MultiANewArrayInsnNode || THROWING.contains(op)
+                    || (op >= Opcodes.IALOAD && op <= Opcodes.SALOAD) || (op >= Opcodes.IASTORE && op <= Opcodes.SASTORE);
         }
 
         /** The builder calls made on the result of the call at {@code i}, in order. */

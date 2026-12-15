@@ -28,11 +28,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -84,6 +86,54 @@ public final class Replayer {
     }
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Replayer.class);
+    /**
+     * Calls a torn-down lane may make before it is parked for good. Cleanup that runs while a lane
+     * unwinds (a finally block, a catch that throws again, a loop over what to undo) gets the
+     * teardown from every call it makes, and still ends. Nothing tells a long cleanup from code
+     * that catches the teardown and never ends, so the limit is above any cleanup: twice the tasks
+     * an execution may hold by default (the server's {@code maxDefinitionTasks}), so one that
+     * makes a call for every task still ends. A call that only throws costs a fraction of a
+     * microsecond, so code that catches and calls again reaches the limit in about a millisecond.
+     */
+    static final int ABORTS_BEFORE_PARKING = 10_000;
+
+    /**
+     * How a held execution's message ends: what to do for either cause of a divergence, a changed
+     * build or code that is not deterministic.
+     */
+    private static final String HELD_ENDING = heldEnding("look before this line");
+
+    /** {@link #HELD_ENDING} for a message that names no line. */
+    private static final String HELD_ENDING_NO_LINE = heldEnding("look");
+
+    private static String heldEnding(String look) {
+        return " Deploy a build that agrees with the recording; if the build did not change, the code is not"
+                + " deterministic: " + look + " for a value that is not recorded.";
+    }
+
+    /**
+     * A held execution's message: where (a line of workflow code, or null when there is none to
+     * name), what differs there, and what to do for either cause.
+     */
+    static String heldMessage(String at, String what) {
+        return heldMessage(at, false, what);
+    }
+
+    /**
+     * {@link #heldMessage(String, String)}, where {@code inBranch} says {@code at} is not the code
+     * running now but the line that started its branch.
+     */
+    private static String heldMessage(String at, boolean inBranch, String what) {
+        String where = at == null ? "" : "at " + at + (inBranch ? ", in a branch started there, " : " ");
+        return "The running code differs from what this execution recorded: " + where + what
+                + (at == null ? HELD_ENDING_NO_LINE : HELD_ENDING);
+    }
+
+    /**
+     * How a warning that a switch or loop kept to its recorded path ends. It names both causes,
+     * because here a code change and a read of something not recorded look the same.
+     */
+    private static final String KEPT_TO_RECORDING = "The code, or something it reads that is not recorded, changed.";
 
     private enum Mode {
         REPLAY,
@@ -151,7 +201,7 @@ public final class Replayer {
      * execution's next continuation comes, or ends them with {@link #close}; it must do one.
      */
     public Outcome begin(String activeLane, int activeContinuation) {
-        Lane main = new Lane("main", true, this::invokeWorkflowMethod);
+        Lane main = new Lane("main", true, this::invokeWorkflowMethod, null);
         main.counter = 1;
         lanes.put(main.id, main);
         for (Execution.Marker seg : exec.segments()) {
@@ -195,8 +245,12 @@ public final class Replayer {
         Outcome outcome = new Outcome();
         Map<String, Object> out = outcome.output;
         out.put("resumedWith", spec.captureVariablesOf(current));
-        out.put("recorded", newlyRecorded);
-        List<Map<String, Object>> fragment = lane.root;
+        // Copies, made while the lanes are paused or ended: the completion shares no list or map
+        // with them. Torn down (close), their code may run on, in a finally block or after
+        // catching the teardown, and no call lets it draw or record. What is sent does not rest
+        // on that: nothing a lane does can reach it.
+        out.put("recorded", detached(newlyRecorded));
+        List<Map<String, Object>> fragment = detached(lane.root);
         if (lane.state == State.DONE) {
             out.put("done", true);
             if (lane.error != null) {
@@ -215,6 +269,22 @@ public final class Replayer {
         out.put("fragment", fragment);
         out.put("variables", spec.captureVariables(instance));
         return outcome;
+    }
+
+    /** A copy of a fragment or of recorded values: its maps and lists are new, at every depth. */
+    @SuppressWarnings("unchecked")
+    private static <T> T detached(T value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((k, v) -> copy.put(k, detached(v)));
+            return (T) copy;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            list.forEach(v -> copy.add(detached(v)));
+            return (T) copy;
+        }
+        return value;
     }
 
     /** Whether the lanes are parked with this lane waiting for exactly this continuation. */
@@ -254,7 +324,11 @@ public final class Replayer {
         exec.forgetHistory();
     }
 
-    /** Ends the lanes: each one's thread unwinds from where it paused. Nothing can be continued after. */
+    /**
+     * Ends the lanes: each one's thread unwinds from where it paused. Nothing can be continued
+     * after. Waits for the lanes to end, two seconds at most for all of them: they unwind at the
+     * same time, so code that holds on in many lanes costs no more than code that does in one.
+     */
     public void close() {
         aborting = true;
         for (Lane lane : lanes.values()) {
@@ -262,14 +336,20 @@ public final class Replayer {
                 lane.sem.release();
             }
         }
-        for (Lane lane : lanes.values()) {
-            if (lane.thread != null) {
-                try {
-                    lane.thread.join(2000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        List<String> late = new ArrayList<>();
+        try {
+            for (Lane lane : lanes.values()) {
+                if (lane.thread != null && !lane.gone.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+                    late.add(lane.id);
                 }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (!late.isEmpty()) {
+            LOGGER.warn("{} {} of workflow {} did not end within 2 seconds of being torn down",
+                    late.size() == 1 ? "Lane" : "Lanes", String.join(", ", late), exec.workflowId);
         }
     }
 
@@ -442,14 +522,16 @@ public final class Replayer {
     private Lane runSegment(String laneId, int continuation, Mode m, Map<String, Object> vars) {
         Lane lane = lanes.get(laneId);
         if (lane == null) {
-            throw new NonDeterminismException("the recording continues lane " + laneId + ", which the code never started");
+            throw new NonDeterminismException(heldMessage(null, "the recording continues lane " + laneId
+                    + ", which the code never started."));
         }
         if (lane.state == State.DONE) {
-            throw new NonDeterminismException("the recording continues lane " + laneId + ", which already returned");
+            throw new NonDeterminismException(heldMessage(null, "the recording continues lane " + laneId
+                    + ", which already returned."));
         }
         if (lane.counter != continuation) {
-            throw new NonDeterminismException(
-                    "lane " + laneId + " paused at continuation " + lane.counter + " but the recording resumes continuation " + continuation);
+            throw new NonDeterminismException(heldMessage(null, "lane " + laneId + " paused at continuation " + lane.counter
+                    + " but the recording resumes continuation " + continuation + "."));
         }
         mode = m;
         spec.restoreVariables(instance, vars);
@@ -492,11 +574,17 @@ public final class Replayer {
     }
 
     private void transfer(Participant from, Participant to, boolean fromWaits) {
+        if (fromWaits && from instanceof Lane lane) {
+            // A torn-down lane hands control to no one and waits for nothing: nothing would wake
+            // it. It is stopped before it gets here, where it enters a call and where its code
+            // returns into one; this holds whatever way it comes.
+            lane.assertRunning();
+        }
         to.sem.release();
         if (fromWaits) {
             from.sem.acquireUninterruptibly();
-            if (aborting && from instanceof Lane) {
-                throw new LaneAbort();
+            if (from instanceof Lane lane) {
+                lane.assertRunning(); // woken to be torn down
             }
         }
     }
@@ -519,8 +607,8 @@ public final class Replayer {
         lane.state = State.RUNNING;
     }
 
-    /** The name of the first call recorded for a lane that this replay has not reached, or null. */
-    private String nextRecordedCall(String laneId) {
+    /** The name of the first call recorded for a lane that this replay has not reached. */
+    private Optional<String> nextRecordedCall(String laneId) {
         for (Map.Entry<String, Map<String, Object>> entry : exec.entries.entrySet()) {
             if (used.contains(entry.getKey())
                     || !(entry.getValue().get("metadata") instanceof Map<?, ?> metadata)
@@ -529,9 +617,9 @@ public final class Replayer {
                     || plainBranch(entry.getValue())) {
                 continue;
             }
-            return String.valueOf(entry.getValue().get("name"));
+            return Optional.of(String.valueOf(entry.getValue().get("name")));
         }
-        return null;
+        return Optional.empty();
     }
 
     /**
@@ -556,14 +644,25 @@ public final class Replayer {
                     && metadata.get("lane") != null
                     && !Boolean.TRUE.equals(metadata.get("preview"))
                     && !plainBranch(entry.getValue())) {
-                throw diverged("the recorded execution has " + entry.getKey() + " but the code no longer reaches it");
+                // the line that made the call when it was recorded, when it has one
+                Object site = metadata.get("site");
+                throw diverged(heldMessage(site == null ? null : String.valueOf(site),
+                        "the recording has " + entry.getKey() + ", which the code no longer reaches."));
             }
         }
     }
 
+    /**
+     * Holds the execution. The first divergence is the one reported: a lane that unwinds after it
+     * (flushing a fork it never joined, say) can diverge again, further from the cause.
+     */
     private RuntimeException diverged(String message) {
         NonDeterminismException e = new NonDeterminismException(message);
-        fatal = e;
+        // check-then-set without a lock: lanes hand control to each other through transfer(), so
+        // only one runs at a time
+        if (fatal == null) {
+            fatal = e;
+        }
         return e;
     }
 
@@ -715,14 +814,51 @@ public final class Replayer {
         @Override
         public void assertRunning() {
             if (aborting) {
-                throw new LaneAbort();
+                abort();
             }
+        }
+
+        /**
+         * What the workflow's own code returned to the call that ran it: a condition, a supplier,
+         * the body of a case. The lane may have been torn down while that code ran, at a call it
+         * made, and the code may have caught the teardown and returned. The call that ran it then
+         * throws the teardown too and does nothing more: torn-down lanes all run at once, and what
+         * the replayer keeps is written by one lane at a time.
+         */
+        private <T> T returned(T value) {
+            assertRunning();
+            return value;
+        }
+
+        /**
+         * Unwinds the lane, or parks it for good once its code keeps catching the teardown. The
+         * lane says so itself, once, where it parks: whenever that is, and with the line it is at.
+         */
+        void abort() {
+            if (++aborts > ABORTS_BEFORE_PARKING) {
+                String at = Entries.site();
+                LOGGER.warn("Lane {} of workflow {} caught the error that tears it down and kept calling Conductor"
+                        + " ({} calls{}): code must not catch Throwable or Error around a Conductor call. The"
+                        + " lane is parked and holds its memory until the worker stops.",
+                        id, exec.workflowId, ABORTS_BEFORE_PARKING, at == null ? "" : ", the last at " + at);
+                Engine.CURRENT.remove();
+                gone.countDown();
+                while (true) {
+                    LockSupport.park(this);
+                    Thread.interrupted(); // an interrupt must not make park return at once, again and again
+                }
+            }
+            throw new LaneAbort();
         }
 
         final String id;
         final boolean main;
         final Supplier<?> body;
         Thread thread;
+        /** Counted down when the thread ends, or parks because its code catches the teardown. */
+        final CountDownLatch gone = new CountDownLatch(1);
+        /** Times the teardown was thrown into the lane's code. */
+        int aborts;
         State state = State.NEW;
         /** The continuation the lane is at: the one it waits for while paused. */
         int counter;
@@ -759,8 +895,9 @@ public final class Replayer {
         boolean capture;
         final LaneFuture<Object> future = new LaneFuture<>(this);
 
-        Lane(String id, boolean main, Supplier<?> body) {
+        Lane(String id, boolean main, Supplier<?> body, String startedAt) {
             this.id = id;
+            this.startedAt = startedAt;
             this.main = main;
             this.body = body;
         }
@@ -768,13 +905,29 @@ public final class Replayer {
         void start() {
             // A throwaway replay runs code that may never yield, on a thread that can be abandoned
             // without pinning a carrier of the virtual-thread pool.
-            thread = Thread.ofVirtual().name("conductor-lane-" + id).start(this::run);
+            thread = Thread.ofVirtual().name("conductor-lane-" + id).start(() -> {
+                try {
+                    run();
+                } finally {
+                    gone.countDown();
+                }
+            });
+        }
+
+        private String site() {
+            String here = Entries.site();
+            return here != null ? here : startedAt;
         }
 
         /** The Java loops around the code that started this lane, which its stack cannot show. */
         List<String> startedInLoops = List.of();
         /** The pass of each of those loops the lane was started in. */
         List<Integer> startedInPasses = List.of();
+        /**
+         * The line of workflow code that started this lane, or null: what a divergence names when
+         * no frame of the lane's own stack is workflow code (a fanOut of a method reference).
+         */
+        final String startedAt;
         /** The loops the lane's last step was in, outermost first, and the pass of each it was in. */
         List<String> passLoops = List.of();
         List<Integer> passNums = List.of();
@@ -865,6 +1018,12 @@ public final class Replayer {
                     passes.add(pass);
                 }
             }
+            for (String name : CodeLoops.frameless()) {
+                if (!loops.contains(name)) {
+                    loops.add(name);
+                    passes.add(1);
+                }
+            }
             for (int i = 0; i < loops.size(); i++) {
                 Integer named = CodeLoops.namedPass(loops.get(i));
                 if (named != null) {
@@ -903,10 +1062,16 @@ public final class Replayer {
             state = State.RUNNING;
             try {
                 result = body.get();
+                if (aborting) {
+                    return; // the code caught the teardown and returned: nothing waits for it
+                }
                 ended();
             } catch (LaneAbort abort) {
                 return;
             } catch (Throwable t) {
+                if (aborting) {
+                    return;
+                }
                 error = t;
             }
             try {
@@ -1056,7 +1221,7 @@ public final class Replayer {
             }
             flushPendingGroup();
             follow();
-            if (cmd.until != null && cmd.until.getAsBoolean()) {
+            if (cmd.until != null && returned(cmd.until.getAsBoolean())) {
                 return HumanOutcome.condition(); // as awaitCondition: already true, nothing to wait for
             }
             // a name given in the code is a base like a task's: a call made again, in a loop or
@@ -1065,14 +1230,9 @@ public final class Replayer {
             String ref = alloc(cmd.ref());
             if (!exec.entries.containsKey(ref)) {
                 if (mode != Mode.ACTIVE) {
-                    String recorded = nextRecordedCall(id);
-                    throw diverged(
-                            "The running code differs from what this execution recorded: at " + Entries.site()
-                                    + " it calls " + cmd.name + ", but the recording has "
-                                    + (recorded == null ? "no further call" : recorded)
-                                    + " there. Deploy a compatible build to continue.");
+                    throw held("calls " + cmd.name, recordedNext());
                 }
-                Map<String, Object> entry = emit(Entries.of(cmd, ref, id));
+                Map<String, Object> entry = emit(Entries.of(cmd, ref, id, site()));
                 if (cmd.blocking()) {
                     Entries.continuation(entry, counter + 1);
                 }
@@ -1108,7 +1268,7 @@ public final class Replayer {
         private Object resultOf(Command cmd, String ref) {
             Execution.TaskView t = exec.latest(ref);
             if (t == null || !t.terminal()) {
-                throw diverged("lane " + id + " resumed before task " + ref + " finished");
+                throw heldHere("lane " + id + " resumed before task " + ref + " finished.");
             }
             return decode(cmd, ref, t);
         }
@@ -1126,9 +1286,9 @@ public final class Replayer {
                 return Json.recorded(record, spec.type.getClassLoader());
             }
             if (mode != Mode.ACTIVE) {
-                throw diverged("the code records " + ref + " (" + Entries.site() + ") but the recorded execution has no such value");
+                throw held("records " + ref, "no such value");
             }
-            Map<String, Object> record = Json.record(supplier.get());
+            Map<String, Object> record = Json.record(returned(supplier.get()));
             Object readBack;
             try {
                 readBack = Json.recorded(record, spec.type.getClassLoader());
@@ -1166,15 +1326,20 @@ public final class Replayer {
          */
         @Override
         public boolean loopAgain(String name, BooleanSupplier condition) {
+            // doWhile keeps the engine it found for all its passes, where every other call asks
+            // for the engine again, which is where a torn-down lane is stopped: after a body that
+            // caught the teardown, this is
+            assertRunning();
             String ref = alloc(name + "_again");
-            boolean computed = condition.getAsBoolean();
+            boolean computed = returned(condition.getAsBoolean());
             Object known = exec.recorded.get(ref);
             if (known instanceof Map<?, ?> record) {
                 boolean again = Boolean.TRUE.equals(Json.recorded(record, spec.type.getClassLoader()));
                 if (again != computed) {
-                    LOGGER.warn("Loop {} of workflow {} {} in the recorded execution and its condition now says {} ({}):"
-                            + " continuing as recorded. The condition reads something that is not recorded.",
-                            name, exec.workflowId, again ? "ran another pass" : "ended", computed ? "another pass" : "end", ref);
+                    LOGGER.warn("Loop {} of workflow {} {} in the recorded execution and its condition now says {} ({}, {}):"
+                            + " continuing as recorded. " + KEPT_TO_RECORDING,
+                            name, exec.workflowId, again ? "ran another pass" : "ended", computed ? "another pass" : "end", ref,
+                            Entries.site());
                 }
                 return again;
             }
@@ -1197,7 +1362,7 @@ public final class Replayer {
         }
 
         private Lane spawn(Group g, Supplier<?> laneBody) {
-            Lane child = new Lane("fork_" + g.index + "." + g.members.size(), false, laneBody);
+            Lane child = new Lane("fork_" + g.index + "." + g.members.size(), false, laneBody, site());
             child.startedInLoops = loopsHere();
             child.startedInPasses = passesFor(child.startedInLoops);
             g.members.add(child);
@@ -1278,12 +1443,12 @@ public final class Replayer {
                 }
                 emit(Entries.continuation(join, counter + 1));
             } else if (!exec.entries.containsKey(joinRef)) {
-                throw diverged("the code waits at " + joinRef + " but the recorded execution has no such join");
+                throw held("joins as " + joinRef, recordedNext());
             }
             pause(this);
             for (Lane l : wanted) {
                 if (l.state != State.DONE) {
-                    throw diverged("lane " + id + " resumed after " + joinRef + " but a joined lane has not finished");
+                    throw heldHere("lane " + id + " resumed after " + joinRef + " but a joined lane has not finished.");
                 }
             }
         }
@@ -1325,7 +1490,7 @@ public final class Replayer {
             if (mode == Mode.ACTIVE) {
                 emitFork(g, forkRef);
             } else if (!exec.entries.containsKey(forkRef)) {
-                throw diverged("the code forks as " + forkRef + " but the recorded execution has no such fork");
+                throw held("forks as " + forkRef, recordedNext());
             }
             return joinRef;
         }
@@ -1355,6 +1520,26 @@ public final class Replayer {
             fork.put("metadata", Entries.metadata(id));
             tagLoops(fork, g.loops, g.passes);
             emit(fork);
+        }
+
+        /**
+         * A divergence at the line of workflow code running now: what the code does there, what the
+         * recording has there, and what to do for either cause. A branch whose own stack has no
+         * workflow code names the line that started it; with no line at all, the message names none.
+         */
+        /** What the recording has next on this lane, as a message names it. */
+        private String recordedNext() {
+            return nextRecordedCall(id).orElse("no further call");
+        }
+
+        private RuntimeException held(String codeDoes, String recordingHas) {
+            return heldHere("it " + codeDoes + ", but the recording has " + recordingHas + " there.");
+        }
+
+        /** A divergence, named at the line of workflow code running now ({@link #held}). */
+        private RuntimeException heldHere(String what) {
+            String here = Entries.site(); // null when no frame on the stack is workflow code
+            return diverged(here != null ? heldMessage(here, what) : heldMessage(startedAt, startedAt != null, what));
         }
 
         private Map<String, Object> joinEntry(String joinRef) {
@@ -1392,7 +1577,7 @@ public final class Replayer {
         public boolean awaitCondition(BooleanSupplier condition, Duration timeout) {
             flushPendingGroup();
             follow();
-            if (condition.getAsBoolean()) {
+            if (returned(condition.getAsBoolean())) {
                 return true;
             }
             String ref = alloc("condition");
@@ -1403,20 +1588,20 @@ public final class Replayer {
                 }
                 pause(this);
                 pendingConditions.remove(ref);
-                return condition.getAsBoolean();
+                return returned(condition.getAsBoolean());
             }
             if (mode != Mode.ACTIVE) {
-                throw diverged("the code waits for a condition as " + ref + " but the recorded execution has no such wait");
+                throw held("waits for a condition (" + ref + ")", recordedNext());
             }
             // named "condition" whatever its reference, as sleep is "sleep": the UI folds a Java
             // loop's passes by call site and name, so a name numbered like the ref never repeats
             Command wait = new Command(Command.Kind.WAIT, "condition");
             wait.input.put("duration", Entries.duration(timeout));
-            emit(Entries.continuation(Entries.of(wait, ref, id), counter + 1));
+            emit(Entries.continuation(Entries.of(wait, ref, id, site()), counter + 1));
             // (pendingConditions is for a replay that runs no continuation: not this one)
             pause(this);
             // a lane kept parked continues here once the wait ended, as a replay of it would
-            return condition.getAsBoolean();
+            return returned(condition.getAsBoolean());
         }
 
         /**
@@ -1441,7 +1626,7 @@ public final class Replayer {
             if (body == null) {
                 if (mode == Mode.ACTIVE && entry == null) {
                     // the decision is still drawn, with what every case would call
-                    Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), Entries.site());
+                    Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), site());
                     drawUntaken(sw, key, cases, null);
                     emit(sw);
                 }
@@ -1452,9 +1637,9 @@ public final class Replayer {
             int pausesBefore = counter;
             if (entry == null) {
                 if (mode != Mode.ACTIVE) {
-                    throw diverged("the code switches as " + ref + " (" + Entries.site() + ") but the recorded execution has no such switch");
+                    throw held("switches as " + ref, recordedNext());
                 }
-                Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), Entries.site());
+                Map<String, Object> sw = switchEntry(ref, key, cases.keySet(), site());
                 Map<String, List<Map<String, Object>>> decisionCases = (Map<String, List<Map<String, Object>>>) sw.get("decisionCases");
                 List<Map<String, Object>> defaultCase = (List<Map<String, Object>>) sw.get("defaultCase");
                 emit(sw);
@@ -1465,7 +1650,7 @@ public final class Replayer {
             }
             int insideBefore = inside.size();
             try {
-                Object result = body.get();
+                Object result = returned(body.get());
                 // lanes the case started and left running are forked inside it, where it started
                 // them, not wherever the code's next call is
                 flushPendingGroup();
@@ -1505,11 +1690,11 @@ public final class Replayer {
                 }
             }
             if (body == null) {
-                throw diverged("switch " + ref + " took case " + recorded + " in the recorded execution but the code now takes "
-                        + key + " and has no case for " + recorded);
+                throw heldHere("it takes case " + key + " of switch " + ref + ", which no longer has the recorded case "
+                        + recorded + ".");
             }
             LOGGER.warn("Switch {} of workflow {} took case {} in the recorded execution and the code now computes {} ({}):"
-                    + " continuing on the recorded case. Its value comes from something that is not recorded.",
+                    + " continuing on the recorded case. " + KEPT_TO_RECORDING,
                     ref, exec.workflowId, recorded, key, Entries.site());
             return body;
         }
@@ -1793,7 +1978,7 @@ public final class Replayer {
                 String ref = branchRef(b, p.arm());
                 Map<String, Object> entry = exec.entries.get(ref);
                 if (entry != null) {
-                    checkTaken(ref, entry, p.arm());
+                    checkTaken(ref, entry, b, p.arm());
                     open.add(new Object[] {b, null});
                     return;
                 }
@@ -1858,7 +2043,7 @@ public final class Replayer {
             inside.add(in);
             Map<String, Object> entry = exec.entries.get(in.ref);
             if (entry != null) {
-                checkTaken(in.ref, entry, in.arm);
+                checkTaken(in.ref, entry, in.branch, in.arm);
                 in.drawn = true; // the calls go in this fragment, after the task paused on in there
                 return;
             }
@@ -1921,11 +2106,13 @@ public final class Replayer {
         }
 
         @SuppressWarnings("unchecked")
-        private void checkTaken(String ref, Map<String, Object> entry, CodeReader.Arm arm) {
+        private void checkTaken(String ref, Map<String, Object> entry, CodeReader.Branch branch, CodeReader.Arm arm) {
             Map<String, Object> in = (Map<String, Object>) entry.get("inputParameters");
             Object recorded = in == null ? null : in.get("switchCaseValue");
             if (!Entries.escape(arm.key()).equals(String.valueOf(recorded))) {
-                throw diverged(ref + " took " + recorded + " in the recorded execution but the code now takes " + arm.key());
+                // the line of the if or switch itself, read from the bytecode: the stack holds the next call
+                throw diverged(heldMessage(branch.site(), "it takes the " + arm.key() + " arm of " + ref
+                        + ", but the recording has the " + recorded + " arm there."));
             }
         }
 
@@ -1986,14 +2173,14 @@ public final class Replayer {
             used.add(checkRef);
             if (!exec.entries.containsKey(loopRef)) {
                 if (mode != Mode.ACTIVE) {
-                    throw diverged("the code repeats " + check.name + " as " + loopRef + " but the recorded execution has no such loop");
+                    throw held("repeats " + check.name + " as " + loopRef, recordedNext());
                 }
                 emit(Entries.continuation(loopEntry(loopRef, check, checkRef, property, backoff), counter + 1));
             }
             pauseOnLoop();
             Execution.TaskView loop = exec.latest(loopRef);
             if (loop == null || !loop.terminal()) {
-                throw diverged("lane " + id + " resumed before loop " + loopRef + " finished");
+                throw heldHere("lane " + id + " resumed before loop " + loopRef + " finished.");
             }
             Execution.TaskView last = exec.latestByBase(checkRef);
             if (last == null) {
@@ -2033,9 +2220,9 @@ public final class Replayer {
             used.add(taskRef);
             if (!exec.entries.containsKey(loopRef)) {
                 if (mode != Mode.ACTIVE) {
-                    throw diverged("the code iterates " + task.name + " as " + loopRef + " but the recorded execution has no such loop");
+                    throw held("iterates " + task.name + " as " + loopRef, recordedNext());
                 }
-                Map<String, Object> each = Entries.of(task, taskRef, id);
+                Map<String, Object> each = Entries.of(task, taskRef, id, site());
                 // each iteration's task reads its item from the loop: an expression for the server
                 // to evaluate, so placed as it is, not escaped as data is
                 @SuppressWarnings("unchecked")
@@ -2054,7 +2241,7 @@ public final class Replayer {
             pauseOnLoop();
             Execution.TaskView loop = exec.latest(loopRef);
             if (loop == null || !loop.terminal()) {
-                throw diverged("lane " + id + " resumed before loop " + loopRef + " finished");
+                throw heldHere("lane " + id + " resumed before loop " + loopRef + " finished.");
             }
             List<Object> results = new ArrayList<>();
             for (int i = 1; i <= items.size(); i++) {
@@ -2098,7 +2285,7 @@ public final class Replayer {
             waitTask.put("type", "WAIT");
             waitTask.put("inputParameters", Map.of("duration", "${" + loopRef + "_backoff.output.result}"));
             waitTask.put("metadata", Entries.metadata(id));
-            Map<String, Object> checkTask = Entries.of(check, checkRef, id);
+            Map<String, Object> checkTask = Entries.of(check, checkRef, id, site());
             Map<String, Object> loop = new LinkedHashMap<>();
             loop.put("name", loopRef);
             loop.put("taskReferenceName", loopRef);

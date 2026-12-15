@@ -298,7 +298,7 @@ cd order-service && ./mvnw -q compile exec:java
   - a `switchOn` counts as ran under its name (`run.ran("route")`), and the taken body simply runs (`DirectEngine.switchOn`);
   - a plain `if` or `switch` is code, not a step.
 - **The definition, with no server:** `Conductor.definitions(Fulfilment.class)` returns the JSON that would be registered. `DiscoveryTest` checks the task names, the fork branches, the switch cases, `inputParameters` and the handler inventory.
-- **Replay tests:** `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code against an execution exported with `conductor workflow export <id>`, and reports divergence.
+- **Replay tests:** `DurableReplay.assertCompatible(cls, recordedExecution)` re-runs current code against an execution exported with `conductor workflow export <id>`, and fails where replay would hold the execution; the changes replay does not detect pass it (the rule 7 table in [determinism.md](determinism.md#7-change-code-with-executions-in-flight-carefully)).
 - **Under faults, on a real server:** `harness/workflow-chaos.sh` runs every branches and conformance case on several worker processes while workers are killed, paused and cut off. Each must end exactly as without faults: same result, same drawing, a replay that matches. Any workflow can be added as a `durability.ChaosSuite` named in `CHAOS_SUITES`, as example 18's `TripBookingChaos` is.
 - **Examples:** 16 (local workers), 17 (remote workers mocked with Mockito) and 18 (chaos) in `native-examples` show each kind of test.
 - **Task classes:** they're plain classes; test them with nothing.
@@ -371,6 +371,7 @@ cd order-service && ./mvnw -q compile exec:java
 | A `switchOn` case key is declared twice | `IllegalArgumentException` at the call (`case <key> of <name> is declared twice`) |
 | The code now computes a different `switchOn` value than the recorded execution took | the recorded case runs and a warning names both; a divergence only when the code no longer declares the recorded case and has no `otherwise` |
 | Two workers hold the same continuation | only one holds the lease; the other's completion is refused (409) and that worker stops |
+| The code catches `Throwable` or `Error` around a call | the execution runs as if it caught `Exception`; a lane that keeps calling after the worker has dropped its copy of the execution is parked for good, and a warning names the workflow, the lane and the line (rule 10) |
 
 ## How an execution runs
 
@@ -593,9 +594,13 @@ what a retry and a rerun do, and how to write a workflow that always takes the s
    `NonDeterminismException` listing every place, before anything is registered or polled. The
    lambda given to `once()`, task methods and handlers are not checked, and a helper in another
    package is not followed.
-2. Calls are matched by task name and ordinal within their lane on a re-run. Adding a log line,
-   reordering independent calls, or adding a call in code that running executions have not reached yet is safe. A call added
-   before the point they have reached holds them.
+2. Calls are matched by task name and ordinal within their lane on a re-run; inputs are not
+   compared. Adding a log line, or changing calls in code that running executions have not reached
+   yet, is safe. Most changes to calls before the point they have reached hold them, but some are
+   not detected and give a call the result recorded for another: two calls of the same task
+   swapped, a call's input changed, and some calls added or removed. The table in
+   [determinism.md](determinism.md#7-change-code-with-executions-in-flight-carefully) lists each change and
+   what it does.
 3. Blocking I/O belongs in tasks, which are retried, or in `once()` when it is small and safe to fail. Both are recorded and
    visible.
 4. Wait with `sleep(Duration)`, never `Thread.sleep`: plain code runs again on every replay, so a
@@ -620,6 +625,20 @@ what a retry and a rerun do, and how to write a workflow that always takes the s
 9. Lanes must not share mutable state. Lanes that add to one list leave it in a different order in
    memory, on the server and after a replay. Return each lane's result through its `Future`, `join`
    or `fanOut`, and combine the results after the `join`.
+10. Catch `Exception` around a call, never `Throwable` or `Error`. A failed task is a `TaskFailure`,
+   an `Exception`. When the worker drops its copy of a paused execution (rule 5) it unwinds each
+   lane with an `Error` thrown into the call the lane waits in, and from then on every call the
+   lane makes throws the error again, as does a call whose own lambda (a condition, the body of a
+   case) caught it and returned. Code that lets it pass ends there. Code that catches it cannot
+   change the execution: what the continuation sent was built before the lanes were unwound,
+   the conditions of waits were read before, and an unwound lane completes nothing. What a `catch`
+   or `finally` block does outside Conductor, it does every time the copy is dropped. A lane that
+   keeps calling, as a retry on any `Throwable` does, is parked for good after 10,000 calls, with a
+   warning that names the workflow, the lane and the line. A parked lane uses no processor and
+   holds its memory until the worker stops, so such code leaks a lane each time its copy is
+   dropped. Code that catches the error and then waits on something of its own keeps its lane
+   until that ends: dropping the copy waits two seconds for the lanes, all of them together, and
+   logs the ones that have not ended.
 
 ## The diagram
 

@@ -54,8 +54,10 @@ import static org.mockito.Mockito.when;
  *                                       tasks.task1(...) in the workflow lands on the mock.
  *
  *   DurableReplay                       re-runs the class against an execution recorded from a real
- *                                       server, exactly as a worker does, and fails on divergence, so
- *                                       a change that would break executions in flight fails in CI.
+ *                                       server, exactly as a worker does, and fails where the change
+ *                                       would hold executions in flight. Changes replay does not
+ *                                       detect pass it (the rule 7 table in
+ *                                       design/native-workflows/determinism.md).
  *                                       The recording is written by Main when KITCHENSINK_EXPORT is set.
  */
 class KitchenSinkTest {

@@ -309,6 +309,9 @@ class DoWhileTest {
         assertNull(out[0].output.get("error"), String.valueOf(out[0].output));
         assertEquals(1, warnings.size(), warnings.toString());
         assertTrue(warnings.get(0).contains("poll"), warnings.get(0));
+        assertTrue(warnings.get(0).contains("DoWhileTest$Unrecorded.run:"), "the loop's source line: " + warnings.get(0));
+        assertTrue(warnings.get(0).endsWith("The code, or something it reads that is not recorded, changed."),
+                warnings.get(0));
     }
 
     @Test

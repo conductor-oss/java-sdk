@@ -34,8 +34,9 @@ jar {
     // examples: the SDK, a feature at a time
     'HelloWorld', 'Conditionals', 'Loops', 'Parallel', 'SubWorkflows', 'Signals', 'Timers', 'ErrorHandling',
     'HttpCalls', 'HumanInTheLoop', 'LlmCalls', 'McpTools', 'AgentCalls', 'AgentHarness', 'StrictDeterminism',
-    'SideEffects', 'OrderFulfilment', 'Checkout', 'TripBooking', 'Reuse', 'ExistingWorkers', 'MethodRefTask',
+    'SideEffects', 'OrderFulfilment', 'Checkout', 'TripBooking', 'Reuse', 'ExistingWorkers', 'MethodRefTask', 'MethodRefLoopAndLanes',
     'RepeatUntilOutputParam',
+    'MultiLineTask',
     // examples.agentic: agents as workflows
     'agentic.SupportAgent', 'agentic.Chat', 'agentic.Research', 'agentic.Reflection', 'agentic.Handbook',
     'agentic.Guardrails', 'agentic.CodingAgent', 'agentic.SupportTicket', 'agentic.SupportDesk',

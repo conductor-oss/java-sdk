@@ -25,10 +25,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Future;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.Functions;
+import org.conductoross.conductor.sdk.TaskCall;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.Workflow;
 import org.junit.jupiter.api.Disabled;
@@ -165,6 +167,252 @@ class CodeReaderShapesTest {
             return "done";
         }
 
+        @Workflow(name = "cr_three_line_call")
+        public String threeLineCall(Parcel p) {
+            Conductor.task("cr_first")
+                    .input("k", 1)
+                    .run(); // THREE_SEND
+            if (p.fragile()) {
+                TASKS.wrap("fragile");
+            }
+            TASKS.ship("last"); // THREE_LAST
+            return "done";
+        }
+
+        @Workflow(name = "cr_local_call")
+        public String localCall(Parcel p) {
+            TaskCall first = Conductor.task("cr_first");
+            first.run(); // LOCAL_SEND
+            if (p.fragile()) {
+                TASKS.wrap("fragile");
+            }
+            TASKS.ship("last"); // LOCAL_LAST
+            return "done";
+        }
+
+        @Workflow(name = "cr_if_between_call")
+        public String ifBetweenCall(Parcel p) {
+            TaskCall first = Conductor.task("cr_first");
+            if (p.fragile()) {
+                TASKS.wrap("fragile");
+            }
+            first.run(); // BETWEEN_SEND
+            return "done";
+        }
+
+        @Workflow(name = "cr_throw_in_if")
+        public String throwInIf(Parcel p) {
+            TaskCall first = Conductor.task("cr_first");
+            if (p.fragile()) {
+                check(p); // IN_IF_THROW
+            }
+            first.run(); // IN_IF_SEND
+            return "done";
+        }
+
+        static void check(Parcel p) {
+            if (p.tier() == null) {
+                throw new IllegalStateException("no tier");
+            }
+        }
+
+        @Workflow(name = "cr_finally_before_send")
+        public String finallyBeforeSend(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // FINALLY_START
+            try {
+                check(p);
+            } finally {
+                check(p);
+            }
+            first.run();
+            return "done";
+        }
+
+        @Workflow(name = "cr_validate_before_send")
+        public String validateBeforeSend(Parcel p) {
+            TaskCall first = Conductor.task("cr_first");
+            check(p);
+            first.run(); // VALIDATE_SEND
+            return "done";
+        }
+
+        @Workflow(name = "cr_sent_in_arm")
+        public String sentInArm(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // ARM_START
+            if (p.fragile()) {
+                first.run();
+            }
+            return "done";
+        }
+
+        @Workflow(name = "cr_sent_twice")
+        public String sentTwice(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // TWICE_START
+            first.run();
+            first.run();
+            return "done";
+        }
+
+        @Workflow(name = "cr_sent_in_loop")
+        public String sentInLoop(List<String> items) {
+            TaskCall first = Conductor.task("cr_first"); // LOOP_START
+            for (String item : items) {
+                first.run();
+            }
+            return "done";
+        }
+
+        @Workflow(name = "cr_passed_on")
+        public String passedOn(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // PASS_START
+            if (p.fragile()) {
+                TASKS.wrap("fragile");
+            }
+            send(first);
+            return "done";
+        }
+
+        static void send(TaskCall call) {
+            call.run();
+        }
+
+        @Workflow(name = "cr_never_sent")
+        public String neverSent(Parcel p) {
+            TaskCall first = Conductor.task("cr_first")
+                    .input("k", 1); // NEVER_LINK
+            if (p.fragile()) {
+                TASKS.wrap("fragile");
+            }
+            return "done";
+        }
+
+        @Workflow(name = "cr_return_before_send")
+        public String returnBeforeSend(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // RETURN_START
+            if (p.fragile()) {
+                return "early";
+            }
+            first.run();
+            return "done";
+        }
+
+        @Workflow(name = "cr_throw_before_send")
+        public String throwBeforeSend(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // THROW_START
+            if (p.fragile()) {
+                throw new IllegalStateException("fragile");
+            }
+            first.run();
+            return "done";
+        }
+
+        @Workflow(name = "cr_retry_send")
+        public String retrySend(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // RETRY_START
+            while (true) {
+                try {
+                    first.run(); // RETRY_RUN
+                    break;
+                } catch (TaskFailure e) {
+                    TASKS.wrap("again");
+                }
+            }
+            return "done";
+        }
+
+        @Workflow(name = "cr_catch_then_send")
+        public String catchThenSend(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // CATCH_START
+            try {
+                TASKS.wrap("x");
+            } catch (TaskFailure e) {
+                return "failed";
+            }
+            first.run();
+            return "done";
+        }
+
+        @Workflow(name = "cr_kept_chain_in_arm")
+        public String keptChainInArm(Parcel p) {
+            TaskCall first = Conductor.task("cr_first")
+                    .input("k", 1); // KEPT_LINK
+            if (p.fragile()) {
+                first.run();
+            }
+            return "done";
+        }
+
+        @Workflow(name = "cr_second_local")
+        public String secondLocal(Parcel p) {
+            TaskCall first = Conductor.task("cr_first"); // SECOND_START
+            TaskCall copy = first;
+            if (p.fragile()) {
+                TASKS.wrap("fragile");
+            }
+            copy.run();
+            return "done";
+        }
+
+        @Workflow(name = "cr_made_in_loop")
+        public String madeInLoop(List<String> items) {
+            TaskCall first;
+            int n = 0;
+            do {
+                first = Conductor.task("cr_first").input("n", n); // MADE_IN_LOOP
+                n++;
+            } while (n < items.size());
+            first.run();
+            return "done";
+        }
+
+        @Workflow(name = "cr_sent_in_its_loop")
+        public String sentInItsLoop(List<String> items) {
+            for (String item : items) { // ITS_LOOP
+                TaskCall first = Conductor.task("cr_first");
+                if (item.isEmpty()) {
+                    TASKS.wrap("empty");
+                }
+                first.run(); // ITS_LOOP_SEND
+            }
+            return "done";
+        }
+
+        @Workflow(name = "cr_sent_in_its_try")
+        public String sentInItsTry(Parcel p) {
+            try {
+                TaskCall first = Conductor.task("cr_first").input("k", 1);
+                first.run(); // TRY_SEND
+            } catch (TaskFailure e) {
+                return "declined";
+            }
+            return "done";
+        }
+
+        @Workflow(name = "cr_made_in_an_arm")
+        public String madeInAnArm(Parcel p) {
+            TaskCall first;
+            if (p.fragile()) {
+                first = Conductor.task("cr_first");
+            } else {
+                return "skip";
+            }
+            first.run(); // ARM_ONLY_SEND
+            return "done";
+        }
+
+        @Workflow(name = "cr_one_line_after_finally")
+        public String oneLineWithFinally(Parcel p) {
+            TaskCall first = Conductor.task("cr_first").input("k", 1);
+            TaskCall second = Conductor.task("cr_first").input("k", 2);
+            first.run(); second.run(); // ONE_LINE_SENDS
+            try {
+                TASKS.wrap("x");
+            } finally {
+                TASKS.done("f");
+            }
+            return "done";
+        }
+
         @Workflow(name = "cr_join_after_if")
         public String joinAfterIf(Parcel p) throws Exception {
             Future<String> f = Conductor.async(() -> TASKS.ship("lane")); // JOIN_ASYNC
@@ -259,6 +507,20 @@ class CodeReaderShapesTest {
                 .toList();
     }
 
+    private static String site(String name) {
+        return String.valueOf(metadata(discover(name).get(0)).get("site"));
+    }
+
+    private static String site(String name, String mark) {
+        return "CodeReaderShapesTest$Flows." + name + ":" + line(mark);
+    }
+
+    private static List<String> refsAndLoops(String name) {
+        return Pattern.compile("taskReferenceName=([^,]*)|loops=\\[([^\\]]*)]").matcher(discover(name).toString()).results()
+                .map(r -> r.group(1) != null ? r.group(1) : "loops=" + r.group(2))
+                .toList();
+    }
+
     private static List<String> refs(List<Map<String, Object>> entries) {
         return entries.stream().map(e -> String.valueOf(e.get("taskReferenceName"))).toList();
     }
@@ -310,17 +572,145 @@ class CodeReaderShapesTest {
     // ------------------------------------------------------------------ where calls are made
 
     @Test
-    @Disabled("not fixed yet: CodeReader review finding #1")
     void aBuilderChainIsDrawnAtTheLineOfTheCallThatSendsIt() {
         Map<String, Object> ok = discover("humanChain").get(0);
         assertEquals("CodeReaderShapesTest$Flows.humanChain:" + line("HUMAN_AWAIT"), metadata(ok).get("site"));
     }
 
     @Test
-    @Disabled("not fixed yet: CodeReader review finding #1")
     void anIfPassedBeforeAMultiLineSwitchOnIsKnownToHaveTakenItsArm() {
         assertTrue(paths("ifThenChain").reachable(line("CHAIN_FIRST"), line("CHAIN_RUN")));
         assertEquals(List.of("if_fragile=false"), passed("ifThenChain", "CHAIN_FIRST", "CHAIN_RUN"));
+    }
+
+    @Test
+    void anIfAfterAThreeLineCallIsKnownToHaveTakenItsArm() {
+        assertEquals(site("threeLineCall", "THREE_SEND"), site("threeLineCall"));
+        assertEquals(List.of("if_fragile=false"), passed("threeLineCall", "THREE_SEND", "THREE_LAST"));
+        assertEquals(List.of("cr_first", "if_fragile", "cr_wrap", "cr_ship"), refsAndLoops("threeLineCall"));
+    }
+
+    @Test
+    void aBuilderKeptInALocalIsDrawnAtTheLineThatSendsIt() {
+        assertEquals(site("localCall", "LOCAL_SEND"), site("localCall"));
+        assertEquals(List.of("if_fragile=false"), passed("localCall", "LOCAL_SEND", "LOCAL_LAST"));
+        assertEquals(List.of("cr_first", "if_fragile", "cr_wrap", "cr_ship"), refsAndLoops("localCall"));
+    }
+
+    @Test
+    void aBuilderSentAfterAnIfHasTheSendLineAndTheIfIsPassedBeforeIt() {
+        assertEquals(site("ifBetweenCall", "BETWEEN_SEND"), String.valueOf(metadata(discover("ifBetweenCall").get(1)).get("site")));
+        assertEquals(List.of("if_fragile=false"), paths("ifBetweenCall").passed(0, line("BETWEEN_SEND")).stream()
+                .map(p -> p.branch().name() + "=" + p.arm().key())
+                .toList());
+        assertEquals(List.of("if_fragile", "cr_wrap", "cr_first"), refsAndLoops("ifBetweenCall"));
+    }
+
+    @Test
+    void aPlainExceptionInAnIfBeforeTheSendShowsTheBuilderAfterIt() {
+        Method m = method("throwInIf");
+        assertEquals(List.of(site("throwInIf", "IN_IF_SEND")),
+                CodeReader.stepsAfter(Flows.class, m.getName(), Type.getMethodDescriptor(m), line("IN_IF_THROW")).stream()
+                        .flatMap(List::stream)
+                        .map(s -> s instanceof CodeReader.Call c ? c.site() : s.toString())
+                        .toList());
+    }
+
+    @Test
+    void aBuilderMadeAndSentInOneLoopIsDrawnAtTheSendInThatLoop() {
+        String loop = "loops=Flows_loop_" + line("ITS_LOOP");
+        assertEquals(site("sentInItsLoop", "ITS_LOOP_SEND"), String.valueOf(metadata(discover("sentInItsLoop").get(1)).get("site")));
+        assertEquals(List.of("if_isEmpty", "cr_wrap", loop, loop, "cr_first", loop), refsAndLoops("sentInItsLoop"));
+    }
+
+    @Test
+    void aBuilderMadeAndSentInATryIsDrawnAtTheSend() {
+        assertEquals(site("sentInItsTry", "TRY_SEND"), site("sentInItsTry"));
+        assertEquals(List.of("cr_first"), refsAndLoops("sentInItsTry"));
+    }
+
+    @Test
+    void aBuilderMadeInAnArmAndSentAfterItStaysInThatArmWhenTheOtherArmReturns() {
+        assertEquals(List.of("if_fragile", "cr_first"), refsAndLoops("madeInAnArm"));
+        assertEquals(site("madeInAnArm", "ARM_ONLY_SEND"), String.valueOf(metadata(
+                ((Map<String, List<Map<String, Object>>>) discover("madeInAnArm").get(0).get("decisionCases")).get("true").get(0)).get("site")));
+    }
+
+    @Test
+    void twoBuildersSentOnOneLineInAMethodWithAFinallyAreBothDrawn() {
+        assertEquals(List.of("cr_first", "cr_first_2", "cr_wrap", "cr_done"), refsAndLoops("oneLineWithFinally"));
+    }
+
+    @Test
+    void aBuilderSentInAnArmKeepsTheLineThatMakesIt() {
+        assertEquals(site("sentInArm", "ARM_START"), site("sentInArm"));
+    }
+
+    @Test
+    void aBuilderSentTwiceKeepsTheLineThatMakesIt() {
+        assertEquals(site("sentTwice", "TWICE_START"), site("sentTwice"));
+    }
+
+    @Test
+    void aBuilderSentInALoopKeepsTheLineThatMakesIt() {
+        assertEquals(site("sentInLoop", "LOOP_START"), site("sentInLoop"));
+    }
+
+    @Test
+    void aBuilderPassedToAMethodKeepsTheLineThatMakesIt() {
+        assertEquals(site("passedOn", "PASS_START"), site("passedOn"));
+    }
+
+    @Test
+    void aBuilderNeverSentKeepsTheLineOfItsLastLink() {
+        assertEquals(site("neverSent", "NEVER_LINK"), site("neverSent"));
+    }
+
+    @Test
+    void aBuilderWithAReturnBeforeItsSendKeepsTheLineThatMakesIt() {
+        assertEquals(site("returnBeforeSend", "RETURN_START"), site("returnBeforeSend"));
+    }
+
+    @Test
+    void aBuilderWithAThrowBeforeItsSendKeepsTheLineThatMakesIt() {
+        assertEquals(site("throwBeforeSend", "THROW_START"), site("throwBeforeSend"));
+    }
+
+    @Test
+    void aBuilderSentInARetryLoopKeepsTheLineThatMakesIt() {
+        assertEquals(site("retrySend", "RETRY_START"), site("retrySend"));
+        assertEquals(List.of("cr_first", "cr_wrap", "loops=Flows_loop_" + line("RETRY_RUN")), refsAndLoops("retrySend"));
+    }
+
+    @Test
+    void aBuilderWithATryFinallyBeforeTheSendKeepsTheLineThatMakesIt() {
+        assertEquals(site("finallyBeforeSend", "FINALLY_START"), site("finallyBeforeSend"));
+    }
+
+    @Test
+    void aBuilderWithACallThatCanThrowOutsideATryBeforeTheSendIsDrawnAtTheSend() {
+        assertEquals(site("validateBeforeSend", "VALIDATE_SEND"), site("validateBeforeSend"));
+    }
+
+    @Test
+    void aBuilderSentAfterACatchThatReturnsKeepsTheLineThatMakesIt() {
+        assertEquals(site("catchThenSend", "CATCH_START"), site("catchThenSend"));
+    }
+
+    @Test
+    void aMultiLineBuilderKeptInALocalAndSentInAnArmKeepsTheLineOfItsLastLink() {
+        assertEquals(site("keptChainInArm", "KEPT_LINK"), site("keptChainInArm"));
+    }
+
+    @Test
+    void aBuilderCopiedToASecondLocalKeepsTheLineThatMakesIt() {
+        assertEquals(site("secondLocal", "SECOND_START"), site("secondLocal"));
+    }
+
+    @Test
+    void aBuilderMadeInALoopAndSentAfterItKeepsItsLineAndLoop() {
+        assertEquals(site("madeInLoop", "MADE_IN_LOOP"), site("madeInLoop"));
+        assertEquals(List.of("cr_first", "loops=Flows_loop_" + line("MADE_IN_LOOP")), refsAndLoops("madeInLoop"));
     }
 
     @Test

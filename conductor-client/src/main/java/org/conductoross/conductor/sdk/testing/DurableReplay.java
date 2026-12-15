@@ -30,9 +30,20 @@ import tools.jackson.core.JacksonException;
 /**
  * Checks that the current code still matches a recorded execution: re-runs the workflow method
  * against the execution's tasks, exactly as a worker does when it processes a continuation, and
- * fails on any divergence. Record executions with {@code GET /api/workflow/{id}?includeTasks=true}
- * (or {@code conductor workflow get <id>}) and keep a few in the test resources, so a change that
- * would break executions in flight fails in CI.
+ * fails where that re-run would hold the execution. Record executions with
+ * {@code GET /api/workflow/{id}?includeTasks=true} (or {@code conductor workflow get <id>}) and
+ * keep a few in the test resources.
+ *
+ * <p>It fails when the code calls a task the recording does not have at that point, takes another
+ * arm of a plain {@code if}, drops a {@code switchOn} case with no {@code otherwise} that the
+ * execution took, or renames a task or a {@code once} the execution already recorded.
+ *
+ * <p>Replay matches a call by its task and by how many calls of that task came before, never by
+ * its input. So some changes before the point an execution has reached pass the check and give a
+ * call the result recorded for another: two calls of the same task swapped, a call's input
+ * changed, some calls added or removed, and the iteration order of a loop that calls tasks
+ * changed. The table under rule 7 of
+ * {@code design/native-workflows/determinism.md} lists each change and what replay does with it.
  */
 public final class DurableReplay {
 
