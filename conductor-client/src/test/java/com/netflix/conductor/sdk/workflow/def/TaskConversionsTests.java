@@ -46,7 +46,6 @@ import com.netflix.conductor.sdk.workflow.executor.WorkflowExecutor;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TaskConversionsTests {
@@ -494,7 +493,6 @@ public class TaskConversionsTests {
                 new Javascript(
                         "task_name",
                         "function e() { if ($.value == 1){return {\"result\": true}} else { return {\"result\": false}}} e();");
-        inlineTask.validate();
 
         Map<String, Object> map = new HashMap<>();
         map.put("key11", "value11");
@@ -519,30 +517,4 @@ public class TaskConversionsTests {
         assertEquals(inlineTask.getType(), taskFromWorkflowTask.getType());
         assertEquals(inlineTask.getInput(), taskFromWorkflowTask.getInput());
     }
-
-    @Test
-    public void testJavascriptValidation() {
-        //Validation is using Nashorn engine which was removed in Java 15: https://openjdk.org/jeps/372
-        // Skipping it if version is greater than 11
-        var version = Runtime.version();
-        if (version.feature() > 11) {
-            //FIXME
-            System.err.println("WARNING: skipping testJavascriptValidation because Nashorn is not supported");
-            return;
-        }
-
-        // This script has syntax errors "==>"
-        Javascript inlineTask = new Javascript(
-                "task_name",
-                "function e() { if ($.value ==> 1){return {\"result\": true}} else { return {\"result\": false}}} e();");
-        assertThrows(ValidationError.class, inlineTask::validate);
-
-        // This script does NOT have errors
-        inlineTask = new Javascript(
-                "task_name",
-                "function e() { if ($.value == 1){return {\"result\": true}} else { return {\"result\": false}}} e();");
-        var result = inlineTask.validate();
-        assertNotNull(result);
-    }
-
 }

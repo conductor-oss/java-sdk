@@ -14,20 +14,9 @@ package com.netflix.conductor.sdk.workflow.def.tasks;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.HashMap;
-import java.util.Map;
-
-import javax.script.Bindings;
-import javax.script.ScriptEngine;
-import javax.script.ScriptException;
-
-import org.openjdk.nashorn.api.scripting.NashornScriptEngineFactory;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
-import com.netflix.conductor.sdk.workflow.def.ValidationError;
 
 import com.google.common.base.Strings;
 
@@ -37,19 +26,12 @@ import com.google.common.base.Strings;
  */
 public class Javascript extends Task<Javascript> {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(Javascript.class);
-
     private static final String EXPRESSION_PARAMETER = "expression";
 
     private static final String EVALUATOR_TYPE_PARAMETER = "evaluatorType";
 
-    private static final String ENGINE = "nashorn";
-
     /**
      * Javascript tasks are executed on the Conductor server without having to write worker code
-     *
-     * <p>Use {@link Javascript#validate()} method to validate the javascript to ensure the script
-     * is valid.
      *
      * @param taskReferenceName
      * @param script script to execute
@@ -65,9 +47,6 @@ public class Javascript extends Task<Javascript> {
 
     /**
      * Javascript tasks are executed on the Conductor server without having to write worker code
-     *
-     * <p>Use {@link Javascript#validate()} method to validate the javascript to ensure the script
-     * is valid.
      *
      * @param taskReferenceName
      * @param stream stream to load the script file from
@@ -92,57 +71,5 @@ public class Javascript extends Task<Javascript> {
 
     public String getExpression() {
         return (String) getInput().get(EXPRESSION_PARAMETER);
-    }
-
-    /**
-     * Validates the script.
-     *
-     * @return
-     */
-    public Javascript validate() {
-        ScriptEngine scriptEngine = new NashornScriptEngineFactory().getScriptEngine("--no-java");
-        if (scriptEngine == null) {
-            LOGGER.error("missing " + ENGINE + " engine.  Ensure you are running supported JVM");
-            return this;
-        }
-
-        try {
-
-            Bindings bindings = scriptEngine.createBindings();
-            bindings.put("$", new HashMap<>());
-            scriptEngine.eval(getExpression(), bindings);
-
-        } catch (ScriptException e) {
-            String message = e.getMessage();
-            throw new ValidationError(message);
-        }
-        return this;
-    }
-
-    /**
-     * Helper method to unit test your javascript. The method is not used for creating or executing
-     * workflow but is meant for testing only.
-     *
-     * @param input Input that against which the script will be executed
-     * @return Output of the script
-     */
-    public Object test(Map<String, Object> input) {
-
-        ScriptEngine scriptEngine = new NashornScriptEngineFactory().getScriptEngine("--no-java");
-        if (scriptEngine == null) {
-            LOGGER.error("missing " + ENGINE + " engine.  Ensure you are running supported JVM");
-            return this;
-        }
-
-        try {
-
-            Bindings bindings = scriptEngine.createBindings();
-            bindings.put("$", input);
-            return scriptEngine.eval(getExpression(), bindings);
-
-        } catch (ScriptException e) {
-            String message = e.getMessage();
-            throw new ValidationError(message);
-        }
     }
 }
