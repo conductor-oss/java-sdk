@@ -33,19 +33,22 @@ A front end can add limits of its own, which its binding lists.
 
 | Where | The specification | The server |
 |---|---|---|
-| A failure among things done at once | each runs to its end, and the failure of the one written first is the run's | ends the run at the first failure it sees, and cancels the steps still waiting |
-| The words of a failure | its kind, and where | the words the front end wrote when it compiled the program (for Java, the exception's name and the line) |
+| A failure in `all`, or in an `each` or `all` inside a branch | each item and each branch runs to its end, and the failure of the one written first is the run's | ends the run at the first failure it sees, and cancels the steps still waiting |
+| The words of a failure | its kind, and where | the words the front end wrote when it compiled the program (for Java, the exception's name and the line); a branch's step that timed out is told as failed |
 
-On the server, a failure among things done at once is one of these: a step answered with a failure,
-a `fail` reached, or a failed computation that its branch reaches before a later step of its own.
-The server sees them in the order they happen, and two steps that fail in the same moment in an
-order of its own. What a branch computes after its last step is checked once the branches are
-joined, branch by branch in the order written.
+A `fork` runs as the specification says. On the server a branch's step that can fail is optional, so
+that its failure does not end the run, and the rest of the branch runs only if nothing in it failed.
+A `fail` or a failed computation that a branch reaches keeps its reason in a step instead of ending
+the run. After the `JOIN`, one check reads each branch's failure, branch by branch in the order
+written, and fails the run with the first; what a branch computes after its last step is checked
+there too, after that branch's own failures.
 
-So a run with more than one failure at once fails on the server, with the reason of one of them,
-and the server asks no step the specification does not ask. Which reason depends on when the
-answers came as well as on the answers. The server ends such a run early so that work nobody will
-use is not done.
+`all` cannot run that way: a definition cannot read the task of one item of a `FORK_JOIN_DYNAMIC` by
+its name, so it cannot tell which item failed. Its items' tasks are not optional, and the first
+failure the server sees ends the run. The same holds for an `each` or an `all` inside a branch. So
+such a run with more than one failure fails on the server with the reason of one of them, and the
+server asks no step the specification does not ask. Which reason depends on when the answers came as
+well as on the answers.
 
 Everywhere else a run on the server is the run of section 4: the same steps with the same inputs,
 and the same output or the same failure.
@@ -67,7 +70,8 @@ For an input and answers that are of their types, a native run and a compiled ru
    came in;
 2. fail for the same reason after the same steps, where nothing is done at once (in `each`, the
    native run has also asked for the items after the one that failed);
-3. both fail where things done at once fail, each with the reason of one of the failures: the one
-   written first in Java, the first the server sees on the server.
+3. both fail where the branches of a fork fail, with the reason of the branch written first (in
+   Java, the first one given to `join`);
+4. both fail where more than one item of `all` fails, each with the reason of one of the failures.
 
 [Compiled workflows](compiled-workflows.md#differences-from-a-native-run) says the same for a user.

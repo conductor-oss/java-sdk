@@ -143,7 +143,7 @@ public final class WorkflowHandle<R> {
     }
 
     private static final java.util.regex.Pattern SERVER_TASK_FAILURE = java.util.regex.Pattern.compile(
-            "Task (\\S+) failed with status: \\S+ and reason: '.*'", java.util.regex.Pattern.DOTALL);
+            "Task (\\S+) failed with status: (\\S+) and reason: '.*'", java.util.regex.Pattern.DOTALL);
 
     /**
      * Why an execution failed, in the native engine's words: a compiled workflow fails on a task as
@@ -180,7 +180,11 @@ public final class WorkflowHandle<R> {
                 }
                 if (t.getTaskId().equals(m.group(1))) {
                     String own = t.getReasonForIncompletion();
-                    return "task " + nativeRefs.getOrDefault(ref, ref) + " " + t.getStatus()
+                    // a branch's task that failed is optional, so that the other branches run on: its
+                    // status is then COMPLETED_WITH_ERRORS, and the reason says how it failed
+                    Object status = t.getStatus() == com.netflix.conductor.common.metadata.tasks.Task.Status.COMPLETED_WITH_ERRORS
+                            ? m.group(2) : t.getStatus();
+                    return "task " + nativeRefs.getOrDefault(ref, ref) + " " + status
                             + (own == null || own.isBlank() ? "" : ": " + own);
                 }
             }

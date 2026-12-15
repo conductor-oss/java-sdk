@@ -132,6 +132,15 @@ sealed interface JsNode {
         h.put("nn", "function (v, what) { if (v === null || v === undefined) { throw new Fail('NullPointerException'"
                 + " + (what ? ': ' + what + ' is null' : '')); } return v; }");
         h.put("fail", "function (why) { throw new Fail(why); }");
+        // a branch's step that can fail, read after the join: one that failed fails the run as the
+        // server words a task's failure; a reason a branch kept fails it with that reason
+        h.put("ran", "function (s) { return s !== 'COMPLETED_WITH_ERRORS' && s !== 'FAILED' && s !== 'FAILED_WITH_TERMINAL_ERROR'"
+                + " && s !== 'TIMED_OUT' && s !== 'CANCELED'; }");
+        h.put("stepok", "function (s, id, why) { if (s === 'COMPLETED_WITH_ERRORS' || s === 'FAILED' || s === 'FAILED_WITH_TERMINAL_ERROR'"
+                + " || s === 'TIMED_OUT' || s === 'CANCELED') { throw new Fail('Task ' + id + ' failed with status: FAILED and reason: \\''"
+                + " + why + '\\'', true); } return true; }");
+        h.put("none", "function (v) { return v === null || v === undefined; }");
+        h.put("thrown", "function (why) { if (why !== null && why !== undefined) { throw new Fail(why, true); } return true; }");
         // Objects.requireNonNull with the author's message: the reason is Java's own, with no site
         h.put("req", "function (v, text) { if (v === null || v === undefined) { throw new Fail('NullPointerException: ' + text, true); }"
                 + " return v; }");

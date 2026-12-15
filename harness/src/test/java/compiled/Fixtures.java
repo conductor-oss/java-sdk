@@ -879,6 +879,113 @@ public final class Fixtures {
     }
 
     /** A branch whose task fails, and a branch that reads a value that is null. */
+    /**
+     * Branches that fail, where the one written first fails last: a compiled run fails with the
+     * failure of the branch written first, and every branch runs to its own end (the
+     * specification's fork). A native run fails with the failure the server sees first.
+     */
+    public static class ForkOrder {
+        private final Tasks tasks;
+
+        public ForkOrder(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fork_order_tasks_native")
+        public String nativeTasks(@InputParam("word") String word) {
+            Future<String> first = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.fail("first " + word);
+            });
+            Future<String> second = async(() -> tasks.fail("second " + word));
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_tasks", compiled = true)
+        public String tasks(@InputParam("word") String word) {
+            Future<String> first = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.fail("first " + word);
+            });
+            Future<String> second = async(() -> tasks.fail("second " + word));
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_join_native")
+        public String nativeJoinOrder(@InputParam("word") String word) {
+            Future<String> first = async(() -> tasks.fail("first " + word));
+            Future<String> second = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.fail("second " + word);
+            });
+            join(second, first);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_join", compiled = true)
+        public String joinOrder(@InputParam("word") String word) {
+            Future<String> first = async(() -> tasks.fail("first " + word));
+            Future<String> second = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.fail("second " + word);
+            });
+            join(second, first);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_code_native")
+        public String nativeCode(@InputParam("word") String word, @InputParam("customer") Customer customer) {
+            Future<String> first = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.echo(customer.tier());
+            });
+            Future<String> second = async(() -> tasks.fail("second " + word));
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_code", compiled = true)
+        public String code(@InputParam("word") String word, @InputParam("customer") Customer customer) {
+            Future<String> first = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.echo(customer.tier());
+            });
+            Future<String> second = async(() -> tasks.fail("second " + word));
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_to_the_end_native")
+        public String nativeToTheEnd(@InputParam("word") String word) {
+            Future<String> first = async(() -> {
+                String failed = tasks.fail("first " + word);
+                return tasks.shout(failed);
+            });
+            Future<String> second = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.echo(word);
+            });
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_to_the_end", compiled = true)
+        public String toTheEnd(@InputParam("word") String word) {
+            Future<String> first = async(() -> {
+                String failed = tasks.fail("first " + word);
+                return tasks.shout(failed);
+            });
+            Future<String> second = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.echo(word);
+            });
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+    }
+
     public static class BranchFails {
         private final Tasks tasks;
 

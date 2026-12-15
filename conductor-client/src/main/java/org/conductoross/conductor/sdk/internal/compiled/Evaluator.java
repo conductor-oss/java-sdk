@@ -1821,6 +1821,7 @@ final class Evaluator {
         // a branch may fork too: its own branches are started and joined inside it
         List<Branch<?>> outer = new ArrayList<>(waiting);
         int outerOwed = owed;
+        int guardFrom = s.guards.size();
         waiting.clear();
         armDepth++;
         try {
@@ -1838,6 +1839,8 @@ final class Evaluator {
             throw new Refused(site, "starts a branch that always ends the workflow", "end the workflow after join");
         }
         Branch<T> branch = new Branch<>(steps, result, out(), out().size(), site, this::siteNow);
+        branch.guardFrom = guardFrom;
+        branch.guardTo = s.guards.size();
         waiting.add(branch);
         started.add(branch);
         owed = s.guards.size();
@@ -1855,7 +1858,15 @@ final class Evaluator {
         }
     }
 
-    /** join: the FORK_JOIN of the branches started, and the JOIN that waits for the last step of each. */
+    /**
+     * join: the FORK_JOIN of the branches started, and the JOIN that waits for the last step of each.
+     * Every branch runs to its own end: a failure in one ends that branch, not the others. Then the
+     * run fails with the failure of the branch written first, if any failed (the specification's
+     * fork). On the server a branch's task that fails is optional, and the rest of its branch runs
+     * only if it did not fail; a failure the branch's code reaches is kept, not ended with; and after
+     * the JOIN one check reads each branch's failures, branch by branch in the order join is given
+     * them (where Java takes their results), each branch's then what its code owes after its last step.
+     */
     void join(List<? extends Future<?>> branches) {
         Frame f = frame;
         State s = frameState;
@@ -1868,11 +1879,25 @@ final class Evaluator {
         String ref = graph.alloc("fork");
         List<List<Map<String, Object>>> lanes = new ArrayList<>();
         List<String> last = new ArrayList<>();
+        Map<Branch<?>, List<JsNode>> checksOf = new IdentityHashMap<>();
+        // the checks the branches' code owes, in the order they were added: each branch's own are a run of them
+        List<JsNode> owedChecks = new ArrayList<>(s.guards);
         for (Branch<?> branch : waiting) {
-            if (branch.steps.isEmpty()) {
-                // a branch that calls nothing: the server needs a step in every lane
+            List<JsNode> checks = new ArrayList<>();
+            checksOf.put(branch, checks);
+            List<Failable> failable = new ArrayList<>();
+            List<Map<String, Object>> steps = toItsEnd(branch.steps, failable);
+            branch.steps.clear();
+            branch.steps.addAll(steps);
+            if (branch.steps.isEmpty() || !failable.isEmpty()) {
+                // a branch that calls nothing: the server needs a step in every lane; one that can
+                // fail ends with a step that always runs, which the JOIN waits for
                 branch.steps.add(graph.setVariable(graph.alloc("branch"), new LinkedHashMap<>(), branch.site));
             }
+            for (Failable x : failable) {
+                checks.add(x.check());
+            }
+            checks.addAll(owedChecks.subList(branch.guardFrom, branch.guardTo));
             lanes.add(branch.steps);
             last.add(String.valueOf(branch.steps.get(branch.steps.size() - 1).get("taskReferenceName")));
             branch.joined = true;
@@ -1881,8 +1906,90 @@ final class Evaluator {
         out().add(graph.join(graph.alloc(ref + "_join"), last, site));
         waiting.clear();
         owed = 0;
-        // what the branches' code owes reads their tasks: checked now that they have run
+        // the branches' failures and what their code owes, which reads their tasks: checked now
+        // that they have run, in the order join is given the branches
+        s.guards.clear();
+        for (Future<?> branch : branches) {
+            s.guards.addAll(checksOf.get((Branch<?>) branch));
+        }
         flushGuards(f, s, pc);
+    }
+
+    /**
+     * A step of a branch that can fail: a task, by its status, or a failure the branch's code
+     * reached, by the reason a step kept for it.
+     */
+    private record Failable(String ref, boolean task) {
+
+        /** Whether it did not fail: true for one that did not run. */
+        JsNode ran() {
+            return task ? new JsNode.Call("ran", List.of(new JsNode.Bind(new Expr.Path(ref + ".status"))))
+                    : new JsNode.Call("none", List.of(new JsNode.Bind(new Expr.Path(ref + ".output.result"))));
+        }
+
+        /** The check after the join: fails the run as the failure would have, at once, outside a branch. */
+        JsNode check() {
+            return task ? new JsNode.Call("stepok", List.of(new JsNode.Bind(new Expr.Path(ref + ".status")),
+                    new JsNode.Bind(new Expr.Path(ref + ".taskId")), new JsNode.Bind(new Expr.Path(ref + ".reasonForIncompletion"))))
+                    : new JsNode.Call("thrown", List.of(new JsNode.Bind(new Expr.Path(ref + ".output.result"))));
+        }
+    }
+
+    /** The steps the compiler writes that cannot fail, and those that hold steps of their own (not changed here). */
+    private static final Set<String> CANNOT_FAIL = Set.of("SWITCH", "SET_VARIABLE", "INLINE", "JSON_JQ_TRANSFORM", "WAIT", "JOIN",
+            "TERMINATE");
+    private static final Set<String> HOLDS_STEPS = Set.of("DO_WHILE", "FORK_JOIN", "FORK_JOIN_DYNAMIC");
+
+    /**
+     * A branch's steps as they run to the branch's own end: a task that can fail is optional, a
+     * failure the code reaches keeps its reason in a step instead of ending the run, and the steps
+     * after either run only if it did not fail. What can fail is added to {@code failable}.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> toItsEnd(List<Map<String, Object>> steps, List<Failable> failable) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (int i = 0; i < steps.size(); i++) {
+            Map<String, Object> step = steps.get(i);
+            String type = String.valueOf(step.get("type"));
+            String ref = String.valueOf(step.get("taskReferenceName"));
+            List<Failable> here = new ArrayList<>();
+            if (type.equals("TERMINATE") && ((Map<String, Object>) step.get("inputParameters")).get("terminationStatus").equals("FAILED")) {
+                Object reason = ((Map<String, Object>) step.get("inputParameters")).get("terminationReason");
+                String site = (String) ((Map<String, Object>) step.get("metadata")).get("site");
+                step = graph.carry(ref, reason, site);
+                here.add(new Failable(ref, false));
+            } else if (type.equals("SWITCH")) {
+                Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
+                for (Map.Entry<String, List<Map<String, Object>>> c : ((Map<String, List<Map<String, Object>>>) step.get("decisionCases"))
+                        .entrySet()) {
+                    cases.put(c.getKey(), toItsEnd(c.getValue(), here));
+                }
+                step.put("decisionCases", cases);
+                List<Map<String, Object>> otherwise = (List<Map<String, Object>>) step.get("defaultCase");
+                step.put("defaultCase", toItsEnd(otherwise == null ? List.of() : otherwise, here));
+            } else if (!CANNOT_FAIL.contains(type) && !HOLDS_STEPS.contains(type)) {
+                step.put("optional", true);
+                here.add(new Failable(ref, true));
+            }
+            out.add(step);
+            failable.addAll(here);
+            if (!here.isEmpty() && i + 1 < steps.size()) {
+                // the rest of the branch runs only if this step did not fail
+                List<Map<String, Object>> rest = toItsEnd(steps.subList(i + 1, steps.size()), failable);
+                JsNode.Script script = new JsNode.Script();
+                StringBuilder test = new StringBuilder();
+                for (Failable x : here) {
+                    test.append(test.length() == 0 ? "" : " && ").append(script.js(x.ran()));
+                }
+                Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
+                cases.put(JsNode.OK, rest);
+                String site = (String) ((Map<String, Object>) step.get("metadata")).get("site");
+                out.add(graph.decision(graph.alloc("ran"), JsNode.program("return " + test + " ? '" + JsNode.OK + "' : 'failed';"),
+                        script.bindings, cases, new ArrayList<>(), site));
+                break;
+            }
+        }
+        return out;
     }
 
     /**

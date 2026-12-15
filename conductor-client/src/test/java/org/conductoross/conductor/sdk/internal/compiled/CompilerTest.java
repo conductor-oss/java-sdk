@@ -765,6 +765,67 @@ class CompilerTest {
                 String.valueOf(inputs));
     }
 
+    /** Branches that can fail: each runs to its own end, and the run fails with the first given to join. */
+    public static class FailingBranches {
+        private final Tasks tasks;
+
+        public FailingBranches(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_failing_branches", compiled = true)
+        public String run(@InputParam("name") String name, @InputParam("n") int n) {
+            Future<String> first = async(() -> tasks.shout(tasks.greet(name)));
+            Future<String> second = async(() -> {
+                if (n > 3) {
+                    throw new IllegalStateException("too many");
+                }
+                return tasks.greet("x");
+            });
+            join(second, first);
+            return first.resultNow() + second.resultNow();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aBranchRunsToItsEndAndTheFirstGivenToJoinFailsTheRun() {
+        Compiler.Compiled c = compile(FailingBranches.class);
+        Map<String, Object> fork = everyTask(c).stream().filter(t -> "FORK_JOIN".equals(t.get("type"))).findFirst().orElseThrow();
+        List<List<Map<String, Object>>> lanes = (List<List<Map<String, Object>>>) fork.get("forkTasks");
+        // a task of a branch is optional: its failure leaves the other branches going
+        List<Map<String, Object>> inLanes = new ArrayList<>();
+        lanes.forEach(lane -> Entries.forEachEntry(lane, inLanes::add));
+        assertTrue(inLanes.stream().filter(t -> "SIMPLE".equals(t.get("type"))).allMatch(t -> Boolean.TRUE.equals(t.get("optional"))),
+                String.valueOf(lanes));
+        // no step of a branch ends the run: a throw keeps its reason in a step
+        assertTrue(inLanes.stream().noneMatch(t -> "TERMINATE".equals(t.get("type"))), String.valueOf(lanes));
+        // the first branch's second task runs only if its first did not fail
+        List<Map<String, Object>> firstLane = lanes.get(0);
+        assertEquals(List.of("SIMPLE", "SWITCH", "SET_VARIABLE"), firstLane.stream().map(t -> t.get("type")).toList());
+        Map<String, Object> ran = firstLane.get(1);
+        assertTrue(String.valueOf(ran.get("expression")).contains("J.ran("), String.valueOf(ran));
+        List<String> afterIt = new ArrayList<>();
+        Entries.forEachEntry(((Map<String, List<Map<String, Object>>>) ran.get("decisionCases")).get("ok"),
+                t -> afterIt.add(String.valueOf(t.get("name"))));
+        assertTrue(afterIt.contains("ct_shout"), String.valueOf(afterIt));
+        // after the join, the branches' failures are read in the order join was given them: second, then first
+        List<Map<String, Object>> top = tasks(c);
+        int joinAt = top.indexOf(top.stream().filter(t -> "JOIN".equals(t.get("type"))).findFirst().orElseThrow());
+        Map<String, Object> check = top.get(joinAt + 1);
+        String expression = String.valueOf(check.get("expression"));
+        Map<?, ?> bindings = (Map<?, ?>) check.get("inputParameters");
+        List<String> order = new ArrayList<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("J\\.(stepok|thrown)\\(\\$\\.(b\\d+)").matcher(expression);
+        while (m.find()) {
+            order.add(String.valueOf(bindings.get(m.group(2))).replaceAll("^\\$\\{(\\w+)\\..*$", "$1"));
+        }
+        // the second branch's task (ct_greet_2) and the reasons it may keep, then the first branch's
+        assertEquals(List.of("ct_greet_2", "ct_greet", "ct_shout"), order.stream().filter(r -> !r.startsWith("throw")).toList(),
+                expression + " " + bindings);
+        assertEquals(7, order.size(), expression);
+    }
+
     @Test
     void textWithAPartTheServerComputesCompilesWhereverItIsWritten() {
         for (String method : List.of("choice", "kept")) {

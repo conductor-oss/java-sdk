@@ -435,18 +435,22 @@ IndexOutOfBoundsException: index 2, size 1 (Orders.ship:47)
 A native run has the JVM's own text there (`Cannot invoke "String.isEmpty()" because ...`). An
 exception you throw yourself keeps its message exactly: `IllegalStateException: no name for a3`.
 
-**3. A task that fails inside a loop or a fork ends the workflow at once.** In a `forEach`, an
-`async` branch or a `fanOut`, a task that fails after its retries fails the workflow there: the items
-after it do not run, and the other branches are cancelled. A native run goes through the rest of the
-list, or waits for every branch, and then fails. Both runs fail with the same reason:
+**3. A task that fails inside a `forEach` or a `fanOut` ends the workflow at once.** A task that
+fails after its retries fails the workflow there: the items after it do not run, and the other
+items' tasks are cancelled. A native run goes through the rest of the list, or waits for every item,
+and then fails. Both runs fail with the same reason:
 
 ```text
 task pack_each_task FAILED: no stock for tea
 ```
 
-When more than one branch fails, a native run reports the first one given to `join`, and a compiled
-run reports the first one the server sees. An error in what a branch computes after its last task is
-seen when the branches are joined.
+When more than one item of a `fanOut` fails, the two runs may report different ones. A `forEach` or
+a `fanOut` inside an `async` branch is the same.
+
+Branches started with `async` run as in a native run: a failure ends its own branch, the other
+branches run to their end, and then the workflow fails with the failure of the first branch given to
+`join`, whichever failed first. A task of a branch that fails is marked `COMPLETED_WITH_ERRORS` on
+the server, so that the other branches go on.
 
 ## Common failure modes
 

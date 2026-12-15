@@ -35,6 +35,9 @@ final class Branch<T> implements Future<T> {
     final List<Map<String, Object>> lane;
     final int at;
     final String site;
+    /** The checks its own code owed when it ended, among those of the frame that started it: from, to. */
+    int guardFrom;
+    int guardTo;
     /** Where the compiler is reading, for a refusal raised from inside a library that was handed the branch. */
     private final Supplier<String> reading;
     boolean joined;

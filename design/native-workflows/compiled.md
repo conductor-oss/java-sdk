@@ -126,7 +126,8 @@ that no code is there to read the results: the definition does both.
   FORK_JOIN with the lanes started since the last one, and a JOIN on the last step of each. A lane
   that calls nothing gets a `SET_VARIABLE`, as the server does not run an empty lane. A branch's
   value is what its body ended with, read after the JOIN. Code between `async` and `join` would run
-  beside the branches in a native run, and a fork has no lane for it: it is refused.
+  beside the branches in a native run, and a fork has no lane for it: it is refused. Each branch
+  runs to its own end (below).
 - **`fanOut`** is a FORK_JOIN_DYNAMIC. The body is read once, with a placeholder for the item: it
   must be one call to a task of the code's workers, given the item whole. A `JSON_JQ_TRANSFORM`
   before the fork makes, for each item, a task named `<ref>_item_<n>` and its input; one after the
@@ -137,12 +138,33 @@ that no code is there to read the results: the definition does both.
 In all three the items are handed on by jq as they are (`3.0` stays `3.0`), and the gathered list is
 checked against `List<R>` of the task's result type, as a single call's result is.
 
-A task of a compiled workflow is not optional, so one that fails in a loop or a lane fails the
-workflow there. A native run makes the same server tasks optional, lets the loop or the fork end,
+**A branch runs to its own end.** `join` rewrites each lane before it writes the fork:
+
+- a task that can fail (any but the server's own SWITCH, SET_VARIABLE, INLINE, JSON_JQ_TRANSFORM,
+  WAIT, JOIN and TERMINATE) is optional, so that its failure leaves the run going;
+- a `TERMINATE FAILED` (a check that failed, a `throw`) becomes a `JSON_JQ_TRANSFORM` of the same
+  name that keeps the reason;
+- the steps after either are the `ok` case of a SWITCH that tests that the step did not fail
+  (`J.ran(status)`, `J.none(reason)`), so the rest of the branch runs only if nothing in it failed.
+  The cases of a SWITCH in the lane are rewritten the same way;
+- a lane that can fail ends with an empty SET_VARIABLE, the step the JOIN waits for.
+
+After the JOIN, one check SWITCH reads, branch by branch in the order `join` was given them, each
+branch's failures (`J.stepok(status, taskId, reason)`, `J.thrown(reason)`) and then the checks the
+branch's code owes after its last step. A task's failure is told as the server tells one that fails
+the run, `Task <id> failed with status: FAILED and reason: '<reason>'`, so a run fails alike
+whichever way it failed. A loop or a fork inside a lane is not rewritten (a fork's own lanes were,
+when its `join` was read).
+
+This is the run a native run makes, which makes a branch's tasks optional too, waits for every
+branch, and raises the failure of the first branch given to `join`. A task in a `forEach` or a
+`fanOut` is not optional, so one that fails fails the workflow there: the server lets a definition
+read no item's task of a FORK_JOIN_DYNAMIC by its name. A native run lets the loop or the fork end,
 and then raises the failure in the code. The reason is the same; the tasks that ran after the
 failure are not. This is the third difference the user page lists. `WorkflowHandle` words the
-reason as the code names the task: a pass `<ref>__<n>` as `<ref>`, and an item's task
-`<ref>_item_<n>` as the native run numbers its calls.
+reason as the code names the task: a pass `<ref>__<n>` as `<ref>`, an item's task `<ref>_item_<n>`
+as the native run numbers its calls, and a branch's task, `COMPLETED_WITH_ERRORS`, with the status
+the reason gives.
 
 ## Failing where Java throws
 
@@ -264,7 +286,7 @@ and a `fanOut` body of several steps (a sub-workflow per item).
 `compiled.Outcomes` (harness) is the comparison `CompiledFidelityTest`, `CompiledFuzzTest` and
 `AdversarialTest` share: the same outcome, but for the two specified differences in how a run ends
 (the compiler's reason where the JVM throws; a value its type does not admit). The third, a failure
-in a loop or a fork ending the run at once, does not change the outcome:
+in a loop or a dynamic fork ending the run at once, does not change the outcome:
 `CompiledFidelityTest.aFailedItemEndsACompiledLoopThere` holds it.
 
 ## The specification as code

@@ -62,7 +62,7 @@ class CompiledFidelityTest {
         Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
         Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
         Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Doubles.class, Fixtures.EachItem.class,
-        Fixtures.Branches.class, Fixtures.FanOut.class, Fixtures.BranchFails.class, Fixtures.FanOutFails.class, Fixtures.Nested.class,
+        Fixtures.Branches.class, Fixtures.FanOut.class, Fixtures.BranchFails.class, Fixtures.ForkOrder.class, Fixtures.FanOutFails.class, Fixtures.Nested.class,
         Conformance.Ints.class, Conformance.DoubleMath.class, Conformance.Longs.class, Conformance.Types.class,
         Conformance.TextForms.class, Conformance.Texts.class, Conformance.Checks.class, Conformance.Constants.class, Conformance.Throws.class, Conformance.Leaf.class,
         Conformance.Steps.class, Conformance.Http.class, Conformance.Llm.class};
@@ -452,6 +452,37 @@ class CompiledFidelityTest {
         report.same(() -> conductor.start(Fixtures.BranchFails::nativeRun, "fine", null),
                 () -> conductor.start(Fixtures.BranchFails::compiledRun, "fine", null));
         report.check();
+    }
+
+    /**
+     * Branches that fail at once: the run fails with the failure of the branch written first,
+     * whichever the server saw first, and each branch runs to its own end: the steps after a
+     * branch's failure are not asked, those of the other branches are.
+     */
+    @Test
+    void theBranchWrittenFirstFailsTheRun() {
+        Pairs report = new Pairs();
+        report.same(() -> conductor.start(Fixtures.ForkOrder::nativeTasks, "w"), () -> conductor.start(Fixtures.ForkOrder::tasks, "w"));
+        report.same(() -> conductor.start(Fixtures.ForkOrder::nativeCode, "w", null), () -> conductor.start(Fixtures.ForkOrder::code, "w", null));
+        report.same(() -> conductor.start(Fixtures.ForkOrder::nativeToTheEnd, "w"), () -> conductor.start(Fixtures.ForkOrder::toTheEnd, "w"));
+        report.same(() -> conductor.start(Fixtures.ForkOrder::nativeJoinOrder, "w"), () -> conductor.start(Fixtures.ForkOrder::joinOrder, "w"));
+        report.check();
+        String joinOutcome = outcome(report.runs.get(3)[1]);
+        assertTrue(joinOutcome.contains("second w") && !joinOutcome.contains("first"), joinOutcome);
+        WorkflowHandle<?> tasksRun = report.runs.get(0)[1];
+        WorkflowHandle<?> codeRun = report.runs.get(1)[1];
+        WorkflowHandle<?> endRun = report.runs.get(2)[1];
+        String tasksOutcome = outcome(tasksRun);
+        assertTrue(tasksOutcome.startsWith(Outcomes.FAILED + "task ") && tasksOutcome.contains(" FAILED: ")
+                && tasksOutcome.contains("first w") && !tasksOutcome.contains("second"), tasksOutcome);
+        String codeOutcome = outcome(codeRun);
+        assertTrue(codeOutcome.startsWith(Outcomes.FAILED + "NullPointerException") && !codeOutcome.contains("second"),
+                codeOutcome);
+        String endOutcome = outcome(endRun);
+        assertTrue(endOutcome.startsWith(Outcomes.FAILED + "task ") && endOutcome.contains("first w"), endOutcome);
+        List<String> asked = new com.netflix.conductor.client.http.WorkflowClient(hosted.client()).getWorkflow(endRun.workflowId(), true)
+                .getTasks().stream().map(t -> t.getTaskDefName() + " " + t.getStatus()).toList();
+        assertTrue(asked.contains("cf_echo COMPLETED") && asked.stream().noneMatch(t -> t.startsWith("cf_shout")), String.valueOf(asked));
     }
 
     /** A branch can hold a fork of its own, a loop, a dynamic fork and a timer. */
