@@ -30,7 +30,6 @@ dependencies {
     testImplementation 'org.springframework:spring-test:6.1.14'
     testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
     testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${versions.junit}"
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testImplementation 'org.assertj:assertj-core:3.26.3'
     testRuntimeOnly "ch.qos.logback:logback-classic:1.5.32"
 }
