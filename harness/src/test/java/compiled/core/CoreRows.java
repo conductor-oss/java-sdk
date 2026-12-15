@@ -147,7 +147,11 @@ public final class CoreRows {
             String q = Objects.equals(in.boxC(), 'q') ? "q" : "not q";
             int next = in.c() + 1;
             String atMost = in.x() <= in.y() ? "at most" : "over";
-            int hash = in.s().hashCode();
+            String hash = switch (in.s()) {
+                case "Aa" -> "Aa";
+                case "BB" -> "BB";
+                default -> "neither";
+            };
             Boolean flag = (Boolean) in.any();
             return tasks.echo(and + " " + or + " " + xor + " " + flags + " " + boxes + " " + chars + " " + marks + " " + q + " " + next + " " + atMost
                     + " " + hash + " " + flag);
@@ -165,7 +169,11 @@ public final class CoreRows {
             String q = Objects.equals(in.boxC(), 'q') ? "q" : "not q";
             int next = in.c() + 1;
             String atMost = in.x() <= in.y() ? "at most" : "over";
-            int hash = in.s().hashCode();
+            String hash = switch (in.s()) {
+                case "Aa" -> "Aa";
+                case "BB" -> "BB";
+                default -> "neither";
+            };
             Boolean flag = (Boolean) in.any();
             return tasks.echo(and + " " + or + " " + xor + " " + flags + " " + boxes + " " + chars + " " + marks + " " + q + " " + next + " " + atMost
                     + " " + hash + " " + flag);
@@ -566,7 +574,10 @@ public final class CoreRows {
             String ends = in.s().endsWith("yz") ? "ends" : "-";
             String has = in.s().contains("mm") ? "has" : "-";
             String name = in.level().name();
-            int place = in.level().ordinal();
+            String place = switch (in.level()) {
+                case HIGH -> "first";
+                default -> "later";
+            };
             String none = in.list().isEmpty() ? "no items" : "items";
             int left = in.a() % in.b();
             String first = in.list().get(0);
@@ -603,7 +614,10 @@ public final class CoreRows {
             String ends = in.s().endsWith("yz") ? "ends" : "-";
             String has = in.s().contains("mm") ? "has" : "-";
             String name = in.level().name();
-            int place = in.level().ordinal();
+            String place = switch (in.level()) {
+                case HIGH -> "first";
+                default -> "later";
+            };
             String none = in.list().isEmpty() ? "no items" : "items";
             int left = in.a() % in.b();
             String first = in.list().get(0);

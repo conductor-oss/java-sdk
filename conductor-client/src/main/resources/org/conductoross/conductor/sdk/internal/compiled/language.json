@@ -231,10 +231,13 @@
         },
         {
           "id": "call.enum.value",
-          "java": "`tier.name()`, `.toString()`, `.ordinal()` on a run-time value",
-          "server": "The value itself for `name()` and `toString()`; its position among the enum's constants for `ordinal()`.",
+          "java": "`tier.name()`, `.toString()` on a run-time value; `.ordinal()` only as javac writes it for a `switch` on an enum",
+          "server": "The value itself for `name()` and `toString()`. A `switch` on the enum is a `switch` on the value itself.",
           "fails": "On null: `NullPointerException` with the site.",
-          "when": ["the enum is a plain enum"],
+          "when": [
+            "the enum is a plain enum",
+            "`ordinal`: its result is read only as the key of a `switch`, directly or through the table javac makes for one (`field.switch-table`)"
+          ],
           "form": true
         },
         {
@@ -261,8 +264,8 @@
         },
         {
           "id": "call.text",
-          "java": "`s.isEmpty()`, `s.length()`, `s.equals(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, `String.valueOf(x)`; `s.hashCode()` (javac writes it for a `switch` on a `String`)",
-          "server": "JavaScript with Java's result: `length` counts UTF-16 units, `hashCode` is Java's.",
+          "java": "`s.isEmpty()`, `s.length()`, `s.equals(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, `String.valueOf(x)`",
+          "server": "JavaScript with Java's result: `length` counts UTF-16 units.",
           "fails": "On a null receiver or a null argument where Java throws: `NullPointerException` with the site.",
           "when": [
             "`equals`: the class of the argument is known when the workflow is compiled; text is equal only to text",
@@ -270,8 +273,16 @@
           ],
           "on": "values",
           "calls": {
-            "java.lang.String": ["isEmpty()", "length()", "equals(Object)", "startsWith(String)", "endsWith(String)", "contains(CharSequence)", "hashCode()", "valueOf(int)", "valueOf(boolean)", "valueOf(char)", "valueOf(Object)"]
+            "java.lang.String": ["isEmpty()", "length()", "equals(Object)", "startsWith(String)", "endsWith(String)", "contains(CharSequence)", "valueOf(int)", "valueOf(boolean)", "valueOf(char)", "valueOf(Object)"]
           }
+        },
+        {
+          "id": "call.text.switch",
+          "java": "nothing of its own: `s.hashCode()` as javac writes it for a `switch` on a `String`",
+          "server": "A `switch` on the text itself: the hash only finds the case sooner, and each case compares the text with its constant.",
+          "fails": "On null: `NullPointerException` with the site.",
+          "when": ["the hash is read only as the key of a switch, and every case of that switch begins by comparing the same text with `equals` to a constant of that hash"],
+          "form": true
         },
         {
           "id": "call.box",
@@ -331,7 +342,7 @@
         },
         {
           "id": "call.constant",
-          "java": "`Duration.ofSeconds(30)`, `Set.of(\"a\", \"b\").contains(\"a\")`, `String.join(\",\", List.of(\"a\", \"b\"))`",
+          "java": "`Duration.ofSeconds(30)`, `Set.of(\"a\", \"b\").contains(\"a\")`, `String.join(\",\", List.of(\"a\", \"b\"))`, `\"abc\".hashCode()`",
           "server": "A constant: the compiler calls the JDK's method. Each gives the same result on every JVM.",
           "when": [
             "the receiver and every argument are constants",
@@ -341,7 +352,7 @@
           "calls": {
             "java.time.Duration": ["ofMillis(long)", "ofSeconds(long)", "ofMinutes(long)", "ofHours(long)", "ofDays(long)"],
             "java.util.Set": ["of(*)", "contains(Object)"],
-            "java.lang.String": ["join(CharSequence, Iterable)"]
+            "java.lang.String": ["join(CharSequence, Iterable)", "hashCode()"]
           }
         }
       ]

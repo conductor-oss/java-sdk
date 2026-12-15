@@ -146,21 +146,12 @@ public final class Ops {
         def(t, "char.code", k(K.CHAR), K.INT, a -> (int) c(a[0]));
         def(t, "text.isEmpty", k(K.TEXT), K.BOOL, a -> s(a[0]).isEmpty());
         def(t, "text.length", k(K.TEXT), K.INT, a -> s(a[0]).length());
-        // the sum of unit[i] * 31^(length - 1 - i), kept to 32 bits
-        def(t, "text.hash", k(K.TEXT), K.INT, a -> {
-            int hash = 0;
-            for (char unit : s(a[0]).toCharArray()) {
-                hash = 31 * hash + unit;
-            }
-            return hash;
-        });
         def(t, "text.startsWith", tt, K.BOOL, a -> s(a[0]).startsWith(s(a[1])));
         def(t, "text.endsWith", tt, K.BOOL, a -> s(a[0]).endsWith(s(a[1])));
         def(t, "text.contains", tt, K.BOOL, a -> s(a[0]).contains(s(a[1])));
 
         // enums: a value is the name of a constant
         def(t, "enum.name", k(K.ENUM), K.TEXT, a -> a[0]);
-        def(t, "enum.ordinal", k(K.ENUM, K.NAMES), K.INT, a -> ((List<?>) a[1]).indexOf(a[0]));
 
         // lists and maps
         def(t, "list.size", k(K.LIST), K.INT, a -> ((List<?>) a[0]).size());

@@ -42,6 +42,16 @@ final class Pure {
             String site) {
         // the specification lists the JDK's methods a workflow may call: any other is not Pure's to read
         Language.Entry rule = ev.language.call(mi.owner, mi.name, mi.desc);
+        if (mi.owner.equals("java/lang/String") && mi.name.equals("hashCode") && mi.desc.equals("()I") && recv instanceof Sym
+                && Evaluator.javacStringSwitch(mi)) {
+            // javac's switch on a String: the hash finds the case, and the case compares the text
+            rule = ev.language.form("call.text.switch");
+            if (rule == null) {
+                return null;
+            }
+            ev.used.add(rule.key());
+            return symbolic(ev, s, mi, owner, recv, args, ret, site);
+        }
         boolean enumEquals = rule == null && owner != null && owner.isEnum() && mi.name.equals("equals")
                 && mi.desc.equals("(Ljava/lang/Object;)Z");
         if (enumEquals) {

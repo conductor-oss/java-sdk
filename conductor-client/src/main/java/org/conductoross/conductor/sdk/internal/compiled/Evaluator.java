@@ -68,6 +68,7 @@ import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LocalVariableNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
@@ -2976,6 +2977,13 @@ final class Evaluator {
         }
         // a constant of a plain enum: its name and its position are the code's own, the same on every host
         boolean enumText = args.length == 0 && (mi.name.equals("ordinal") || mi.name.equals("name") || mi.name.equals("toString"));
+        if (owner != null && owner.isEnum() && recv instanceof Sym && mi.name.equals("ordinal") && args.length == 0
+                && !javacEnumSwitch(mi)) {
+            // a position among the constants is no value of the language: javac's switch on an enum
+            // reads it, as the key of its table, and nothing else may
+            throw new Refused(site, "reads the position of an enum value (ordinal), which is not in the compiled workflow language",
+                    "switch on the enum, or compare it with ==");
+        }
         if (owner != null && owner.isEnum() && recv instanceof Concrete c && c.value() instanceof Enum<?> constant && enumText
                 && plainEnum(owner)) {
             admit(language.form("call.enum.constant"), site, "calls " + mi.name + " on an enum constant");
@@ -3913,6 +3921,83 @@ final class Evaluator {
     }
 
     /** An enum written by its name, as JSON and as text: no Jackson annotation on it or its constants, no toString of its own. */
+    /** The next instruction that is code: not a label, a line number or a frame. */
+    static AbstractInsnNode nextCode(AbstractInsnNode x) {
+        AbstractInsnNode n = x.getNext();
+        while (n != null && n.getOpcode() < 0) {
+            n = n.getNext();
+        }
+        return n;
+    }
+
+    /** The code instruction before this one. */
+    static AbstractInsnNode previousCode(AbstractInsnNode x) {
+        AbstractInsnNode p = x.getPrevious();
+        while (p != null && p.getOpcode() < 0) {
+            p = p.getPrevious();
+        }
+        return p;
+    }
+
+    /**
+     * Whether a call of {@code ordinal()} is javac's switch on an enum: the position is read only as
+     * the switch's key, directly (an enum of the same source file) or through the table javac makes
+     * ({@code $SwitchMap$...[e.ordinal()]}). The switch is then on the enum itself, which is in the
+     * language.
+     */
+    static boolean javacEnumSwitch(MethodInsnNode ordinal) {
+        AbstractInsnNode next = nextCode(ordinal);
+        if (next != null && next.getOpcode() == Opcodes.IALOAD) {
+            next = nextCode(next);
+        }
+        return next instanceof TableSwitchInsnNode || next instanceof LookupSwitchInsnNode;
+    }
+
+    /**
+     * Whether a call of {@code String.hashCode()} is javac's switch on a String: the hash is read
+     * only as the key of a switch, and every case of that switch begins by comparing the same text
+     * with {@code equals} to a constant of that hash. The switch is then on the text itself, which
+     * is in the language; the hash only finds the case sooner.
+     */
+    static boolean javacStringSwitch(MethodInsnNode hash) {
+        if (!(previousCode(hash) instanceof VarInsnNode text) || text.getOpcode() != Opcodes.ALOAD) {
+            return false;
+        }
+        AbstractInsnNode next = nextCode(hash);
+        List<LabelNode> labels = new ArrayList<>();
+        List<Integer> keys = new ArrayList<>();
+        LabelNode otherwise;
+        if (next instanceof LookupSwitchInsnNode ls) {
+            labels.addAll(ls.labels);
+            keys.addAll(ls.keys);
+            otherwise = ls.dflt;
+        } else if (next instanceof TableSwitchInsnNode ts) {
+            for (int i = 0; i < ts.labels.size(); i++) {
+                labels.add(ts.labels.get(i));
+                keys.add(ts.min + i);
+            }
+            otherwise = ts.dflt;
+        } else {
+            return false;
+        }
+        for (int i = 0; i < labels.size(); i++) {
+            if (labels.get(i) == otherwise) {
+                continue; // a gap in a table: no case has that hash
+            }
+            AbstractInsnNode load = nextCode(labels.get(i));
+            AbstractInsnNode constant = load == null ? null : nextCode(load);
+            AbstractInsnNode equals = constant == null ? null : nextCode(constant);
+            boolean confirmed = load instanceof VarInsnNode v && v.getOpcode() == Opcodes.ALOAD && v.var == text.var
+                    && constant instanceof LdcInsnNode ldc && ldc.cst instanceof String c && c.hashCode() == keys.get(i)
+                    && equals instanceof MethodInsnNode m && m.owner.equals("java/lang/String") && m.name.equals("equals")
+                    && m.desc.equals("(Ljava/lang/Object;)Z");
+            if (!confirmed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static boolean plainEnum(Class<?> type) {
         if (jacksonAnnotated(type)) {
             return false;

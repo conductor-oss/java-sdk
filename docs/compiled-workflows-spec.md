@@ -112,8 +112,7 @@ An operand is never null unless the row says so: the checker asks for `need` fir
 | `char.code` | `char` → `int`, its UTF-16 unit | |
 | `text.isEmpty` `text.length` | `text` → `bool`, `int`. The length is in UTF-16 units | |
 | `text.startsWith` `text.endsWith` `text.contains` | `text`, `text` → `bool`, unit by unit | |
-| `text.hash` | `text` → `int`: the sum of unit *i* × 31^(length − 1 − *i*), kept to 32 bits | |
-| `enum.name` `enum.ordinal` | `enum E` → `text`, `int`: the name, and its place among the names of `E` from 0 | |
+| `enum.name` | `enum E` → `text`: the name | |
 | `list.size` `list.isEmpty` | `list<T>` → `int`, `bool` | |
 | `list.at(l, i)` | `list<T>`, `int` → `T` | `i` is not from 0 to the size − 1 |
 | `map.get(m, k)` | `map<T>`, a key written in the program → `T?` | |

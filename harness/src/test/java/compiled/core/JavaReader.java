@@ -2065,8 +2065,13 @@ public final class JavaReader {
                 case "name", "toString":
                     return op("enum.name", List.of(need(expr(receiver), site)), site);
                 case "ordinal": {
-                    Core.EnumT type = (Core.EnumT) Core.base(core(typeOf(receiver)));
-                    return op("enum.ordinal", List.of(need(expr(receiver), site), new Core.Const(type.constants(), Core.NullT.NULL)), site);
+                    // a constant's position is a constant of the program; a value's position is no value of the language
+                    E of = expr(receiver);
+                    if (of instanceof Core.Const c && c.value() instanceof String constant) {
+                        Core.EnumT type = (Core.EnumT) Core.base(core(typeOf(receiver)));
+                        return new Core.Const(type.constants().indexOf(constant), Scalar.INT);
+                    }
+                    throw outside("reads the position of an enum value (ordinal): the language has an enum's name, and switch on it", inv);
                 }
                 case "equals": {
                     JT other = typeOf(args.get(0));
@@ -2094,8 +2099,14 @@ public final class JavaReader {
                 throw notAnOperation("java.lang.String", name, inv);
             }
             switch (name) {
-                case "hashCode":
-                    return op("text.hash", List.of(need(expr(receiver), site)), site);
+                case "hashCode": {
+                    // the hash of text written in the program is a constant of the program; of a value, no value of the language
+                    E of = expr(receiver);
+                    if (of instanceof Core.Const c && c.value() instanceof String constant) {
+                        return new Core.Const(constant.hashCode(), Scalar.INT);
+                    }
+                    throw outside("reads the hash of text (hashCode): the language compares text, and switches on it", inv);
+                }
                 case "isEmpty":
                     return op("text.isEmpty", List.of(need(expr(receiver), site)), site);
                 case "length":

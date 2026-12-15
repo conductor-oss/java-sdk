@@ -711,6 +711,60 @@ class CompilerTest {
         }
     }
 
+    /** A text's hash and an enum value's position: not values of the language, read only by the switch javac writes. */
+    public static class HashAndPosition {
+        private final Tasks tasks;
+
+        public HashAndPosition(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_hash", compiled = true)
+        public String hash(@InputParam("name") String name) {
+            return tasks.shout("h" + name.hashCode());
+        }
+
+        @Workflow(name = "ct_position", compiled = true)
+        public String position(Order order) {
+            return tasks.shout("p" + order.region().ordinal());
+        }
+
+        @Workflow(name = "ct_text_switch", compiled = true)
+        public String textSwitch(@InputParam("name") String name) {
+            return switch (name) {
+                case "Aa" -> tasks.shout("first");
+                case "BB" -> tasks.shout("second");
+                default -> tasks.shout("other");
+            };
+        }
+
+        @Workflow(name = "ct_enum_switch", compiled = true)
+        public String enumSwitch(Order order) {
+            return switch (order.region()) {
+                case EU -> tasks.shout("eu");
+                default -> tasks.shout("elsewhere");
+            };
+        }
+
+        @Workflow(name = "ct_constant_hash", compiled = true)
+        public String constantHash(@InputParam("name") String name) {
+            return tasks.shout(name + "abc".hashCode());
+        }
+    }
+
+    @Test
+    void aHashOrAPositionIsReadOnlyByTheSwitchJavacWrites() {
+        assertRefused(HashAndPosition.class, "hash", "hashCode");
+        assertRefused(HashAndPosition.class, "position", "ordinal");
+        for (String method : List.of("textSwitch", "enumSwitch", "constantHash")) {
+            assertNoHostTask(compile(HashAndPosition.class, method));
+        }
+        // the hash of text written in the code is a constant, written into the definition
+        Map<?, ?> inputs = (Map<?, ?>) task(tasks(compile(HashAndPosition.class, "constantHash")), "compute").get("inputParameters");
+        assertTrue(inputs.values().stream().anyMatch(v -> String.valueOf("abc".hashCode()).equals(String.valueOf(v))) && !String.valueOf(inputs.get("expression")).contains("hash("),
+                String.valueOf(inputs));
+    }
+
     @Test
     void textWithAPartTheServerComputesCompilesWhereverItIsWritten() {
         for (String method : List.of("choice", "kept")) {

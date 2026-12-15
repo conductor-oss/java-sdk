@@ -259,10 +259,11 @@ A call is admitted when it is a task method, an accessor of a plain record, a me
 
 ### `call.enum.value`
 
-- **You write:** `tier.name()`, `.toString()`, `.ordinal()` on a run-time value
-- **On the server:** The value itself for `name()` and `toString()`; its position among the enum's constants for `ordinal()`.
+- **You write:** `tier.name()`, `.toString()` on a run-time value; `.ordinal()` only as javac writes it for a `switch` on an enum
+- **On the server:** The value itself for `name()` and `toString()`. A `switch` on the enum is a `switch` on the value itself.
 - **Admitted when:**
   - the enum is a plain enum
+  - `ordinal`: its result is read only as the key of a `switch`, directly or through the table javac makes for one (`field.switch-table`)
 - **Fails:** On null: `NullPointerException` with the site.
 
 ### `call.enum.equals`
@@ -290,13 +291,21 @@ A call is admitted when it is a task method, an accessor of a plain record, a me
 
 ### `call.text`
 
-- **You write:** `s.isEmpty()`, `s.length()`, `s.equals(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, `String.valueOf(x)`; `s.hashCode()` (javac writes it for a `switch` on a `String`)
-- **On the server:** JavaScript with Java's result: `length` counts UTF-16 units, `hashCode` is Java's.
+- **You write:** `s.isEmpty()`, `s.length()`, `s.equals(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, `String.valueOf(x)`
+- **On the server:** JavaScript with Java's result: `length` counts UTF-16 units.
 - **Admitted when:**
   - `equals`: the class of the argument is known when the workflow is compiled; text is equal only to text
   - `String.valueOf(Object)`: the value is one that may be written into text (see `text.concat`)
 - **Fails:** On a null receiver or a null argument where Java throws: `NullPointerException` with the site.
-- **Methods, on run-time values and on constants:** `String.isEmpty()`, `String.length()`, `String.equals(Object)`, `String.startsWith(String)`, `String.endsWith(String)`, `String.contains(CharSequence)`, `String.hashCode()`, `String.valueOf(int)`, `String.valueOf(boolean)`, `String.valueOf(char)`, `String.valueOf(Object)`
+- **Methods, on run-time values and on constants:** `String.isEmpty()`, `String.length()`, `String.equals(Object)`, `String.startsWith(String)`, `String.endsWith(String)`, `String.contains(CharSequence)`, `String.valueOf(int)`, `String.valueOf(boolean)`, `String.valueOf(char)`, `String.valueOf(Object)`
+
+### `call.text.switch`
+
+- **You write:** nothing of its own: `s.hashCode()` as javac writes it for a `switch` on a `String`
+- **On the server:** A `switch` on the text itself: the hash only finds the case sooner, and each case compares the text with its constant.
+- **Admitted when:**
+  - the hash is read only as the key of a switch, and every case of that switch begins by comparing the same text with `equals` to a constant of that hash
+- **Fails:** On null: `NullPointerException` with the site.
 
 ### `call.box`
 
@@ -337,12 +346,12 @@ A call is admitted when it is a task method, an accessor of a plain record, a me
 
 ### `call.constant`
 
-- **You write:** `Duration.ofSeconds(30)`, `Set.of("a", "b").contains("a")`, `String.join(",", List.of("a", "b"))`
+- **You write:** `Duration.ofSeconds(30)`, `Set.of("a", "b").contains("a")`, `String.join(",", List.of("a", "b"))`, `"abc".hashCode()`
 - **On the server:** A constant: the compiler calls the JDK's method. Each gives the same result on every JVM.
 - **Admitted when:**
   - the receiver and every argument are constants
   - the result does not depend on the order a `Set` or a `Map` iterates in
-- **Methods, on constants only:** `Duration.ofMillis(long)`, `Duration.ofSeconds(long)`, `Duration.ofMinutes(long)`, `Duration.ofHours(long)`, `Duration.ofDays(long)`, `Set.of(*)`, `Set.contains(Object)`, `String.join(CharSequence, Iterable)`
+- **Methods, on constants only:** `Duration.ofMillis(long)`, `Duration.ofSeconds(long)`, `Duration.ofMinutes(long)`, `Duration.ofHours(long)`, `Duration.ofDays(long)`, `Set.of(*)`, `Set.contains(Object)`, `String.join(CharSequence, Iterable)`, `String.hashCode()`
 
 ## 8. Text and lambdas
 

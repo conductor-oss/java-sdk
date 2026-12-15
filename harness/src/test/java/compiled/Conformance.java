@@ -435,7 +435,8 @@ public final class Conformance {
             sleep(Duration.ofMillis(1_000));
             boolean known = Set.of("gold", "silver").contains("gold");
             String joined = String.join(",", List.of("a", "b"));
-            return tasks.echo(tag + " " + known + " " + joined);
+            int hash = "polygenelubricants".hashCode();
+            return tasks.echo(tag + " " + known + " " + joined + " " + hash);
         }
 
         @Workflow(name = "cs_constants", compiled = true)
@@ -443,7 +444,8 @@ public final class Conformance {
             sleep(Duration.ofMillis(1_000));
             boolean known = Set.of("gold", "silver").contains("gold");
             String joined = String.join(",", List.of("a", "b"));
-            return tasks.echo(tag + " " + known + " " + joined);
+            int hash = "polygenelubricants".hashCode();
+            return tasks.echo(tag + " " + known + " " + joined + " " + hash);
         }
     }
 

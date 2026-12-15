@@ -78,7 +78,7 @@ public final class Language {
     static final Set<String> FORMS = Set.of(
             "program.method", "type.enum", "type.record", "field.stub", "field.enum", "field.switch-table", "cast.known",
             "cast.checked", "new.record", "call.task", "call.record", "call.enum.constant", "call.enum.value", "call.enum.equals",
-            "call.lambda", "call.branch", "step.fork");
+            "call.lambda", "call.branch", "call.text.switch", "step.fork");
 
     /**
      * The declared types the server's check of a value from outside knows (with enums and records,

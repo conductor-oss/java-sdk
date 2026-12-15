@@ -358,7 +358,7 @@ final class Generator {
             case 16:
                 return "in.m().getOrDefault(\"a\", 0)";
             default:
-                return kind(depth - 1) + ".ordinal()";
+                return kind(depth - 1) + ".name().length()";
         }
     }
 
