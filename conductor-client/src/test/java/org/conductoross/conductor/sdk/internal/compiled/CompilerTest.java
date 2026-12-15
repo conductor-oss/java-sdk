@@ -689,6 +689,36 @@ class CompilerTest {
         }
     }
 
+    /** Text with a part only the server computes, made where a choice is in it too, or kept and used again in text. */
+    public static class TextOfComputedParts {
+        private final Tasks tasks;
+
+        public TextOfComputedParts(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_text_choice", compiled = true)
+        public String choice(@InputParam("n") int n) {
+            return tasks.shout("n=" + n + (n == 1 ? " one" : " other") + " " + (n + 1));
+        }
+
+        @Workflow(name = "ct_text_kept", compiled = true)
+        public String kept(@InputParam("n") int n, @InputParam("name") String name) {
+            String rest = (n % 7) + "12";
+            String same = "eq:" + "ab".equals(name);
+            tasks.shout("between");
+            return tasks.shout("r|" + rest + "|" + same);
+        }
+    }
+
+    @Test
+    void textWithAPartTheServerComputesCompilesWhereverItIsWritten() {
+        for (String method : List.of("choice", "kept")) {
+            Compiler.Compiled c = compile(TextOfComputedParts.class, method);
+            assertNoHostTask(c);
+        }
+    }
+
     private static Compiler.Compiled compile(Class<?> type) {
         return Compiler.compile(WorkflowSpec.of(type).get(0));
     }

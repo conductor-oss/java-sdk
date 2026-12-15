@@ -298,6 +298,32 @@ public final class Conformance {
             String next = "next " + (m.n() + 1) + " mark " + m.mark();
             return tasks.echo(next + " | " + m.n() + " | " + next);
         }
+
+        @Workflow(name = "cs_text_choice_native")
+        public String nativeChoice(Mixed m) {
+            return tasks.echo("n=" + m.n() + (m.n() == 7 ? " seven" : " other") + " " + (m.n() + 1));
+        }
+
+        @Workflow(name = "cs_text_choice", compiled = true)
+        public String compiledChoice(Mixed m) {
+            return tasks.echo("n=" + m.n() + (m.n() == 7 ? " seven" : " other") + " " + (m.n() + 1));
+        }
+
+        @Workflow(name = "cs_text_kept_native")
+        public String nativeKept(Mixed m) {
+            String rest = (m.n() % 7) + "12";
+            String same = "eq:" + "first".equals(m.label());
+            tasks.echo("between");
+            return tasks.echo("r|" + rest + "|" + same);
+        }
+
+        @Workflow(name = "cs_text_kept", compiled = true)
+        public String compiledKept(Mixed m) {
+            String rest = (m.n() % 7) + "12";
+            String same = "eq:" + "first".equals(m.label());
+            tasks.echo("between");
+            return tasks.echo("r|" + rest + "|" + same);
+        }
     }
 
     // ------------------------------------------------------------------ text, lists and enums

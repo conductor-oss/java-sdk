@@ -593,6 +593,10 @@ class CompiledFidelityTest {
                     () -> conductor.start(Conformance.TextForms::compiledLongBesideText, in));
             report.same(() -> conductor.start(Conformance.TextForms::nativeNested, in),
                     () -> conductor.start(Conformance.TextForms::compiledNested, in));
+            report.same(() -> conductor.start(Conformance.TextForms::nativeChoice, in),
+                    () -> conductor.start(Conformance.TextForms::compiledChoice, in));
+            report.same(() -> conductor.start(Conformance.TextForms::nativeKept, in),
+                    () -> conductor.start(Conformance.TextForms::compiledKept, in));
         }
         report.check();
     }
