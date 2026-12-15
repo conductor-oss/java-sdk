@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Future;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 
@@ -53,7 +54,6 @@ import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.NeedsJava
 import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
 import org.conductoross.conductor.sdk.internal.compiled.Value.Closure;
 import org.conductoross.conductor.sdk.internal.compiled.Value.Concrete;
-import org.conductoross.conductor.sdk.internal.compiled.Value.Fresh;
 import org.conductoross.conductor.sdk.internal.compiled.Value.Sym;
 import org.conductoross.conductor.sdk.internal.compiled.Value.Uninit;
 import org.objectweb.asm.ClassReader;
@@ -68,6 +68,7 @@ import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LocalVariableNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
@@ -84,9 +85,14 @@ import org.objectweb.asm.tree.VarInsnNode;
  * are {@link Value}s: constants, which are computed now (only operations known to be pure, and the
  * SDK's own builders); values the server reads at run time ({@link Sym}); and values only Java can
  * compute ({@link Expr.Tainted}). A call becomes a task; a decision on run-time values becomes a
- * SWITCH; values that differ where paths meet are read through a workflow variable that names
- * where to read them. Where only Java can compute what comes next, a glue task runs the method on
- * a host up to that point, with every call it already made answered from the execution.
+ * SWITCH; branches started with async become a fork, a fanOut a dynamic fork and a forEach a loop;
+ * values that differ where paths meet are read through a workflow variable that names where to
+ * read them.
+ *
+ * <p>The language is closed: the definition holds no task that runs the workflow's Java, so what
+ * only Java could compute (a call outside the short list the server has a form for, state that
+ * changes, a loop or a try the running code decides) is refused, at the line that has it. A
+ * method that compiles runs on the server alone.
  */
 final class Evaluator {
 
@@ -97,19 +103,8 @@ final class Evaluator {
 
     final WorkflowSpec spec;
     final Object instance;
-    final String glueType;
     final Graph graph = new Graph();
     final Markers markers = new Markers();
-    final List<String> notes = new ArrayList<>();
-    final Map<String, GluePoint> gluePoints = new LinkedHashMap<>();
-    final Map<String, List<String>> siteRefs = new LinkedHashMap<>();
-    /**
-     * Check tasks: a value decoded into its Java type and encoded again, as a native run decodes it
-     * at the call (failing where the native run fails). By check: the call whose result it decodes;
-     * null for the workflow's input.
-     */
-    final Map<String, Command> checks = new LinkedHashMap<>();
-    private final List<String> callRefs = new ArrayList<>();
     /** Each call's ref and the ref the native engine would give it before numbering: its own name. */
     final Map<String, String> nativeBases = new LinkedHashMap<>();
     private final Deque<List<Map<String, Object>>> outs = new ArrayDeque<>();
@@ -124,27 +119,69 @@ final class Evaluator {
     private int framePc;
     private State frameState;
     Map<String, Object> outputParameters;
-    /** While set, a call is handed here instead of emitted: a glue run's frontier is being found. */
-    private java.util.function.Consumer<Command> capture;
-    /** The frame a captured call was made in. */
-    private Frame capturedIn;
-
-    /** Thrown when a call is captured instead of emitted. */
-    static final class CaptureStop extends RuntimeException {
-        CaptureStop() {
-            super(null, null, false, false);
-        }
-    }
-
     /** Where the instruction being read is, for the SDK's callbacks. */
     String siteNow() {
         return frame == null ? null : frame.site(framePc);
     }
 
-    Evaluator(WorkflowSpec spec, Object instance, String glueType) {
+    Evaluator(WorkflowSpec spec, Object instance, Language language) {
         this.spec = spec;
         this.instance = instance;
-        this.glueType = glueType;
+        this.language = language;
+    }
+
+    // ------------------------------------------------------------------ the specification
+
+    /** The specification of the language: what this compiler may accept. */
+    final Language language;
+
+    /** The entries of the specification this workflow's code was admitted by. */
+    final Set<String> used = new java.util.TreeSet<>();
+
+    /** Of those, the JDK calls written for the server: made on run-time values, not computed here on constants. */
+    final Set<String> translated = new java.util.TreeSet<>();
+
+    static final String NOT_IN_LANGUAGE = "docs/compiled-workflows-java.md lists what a compiled workflow may contain: "
+            + "move it into a task, or keep this workflow native";
+
+    /**
+     * Records the entry of the specification that admits what the compiler is about to accept, or
+     * refuses it: what no rule admits is not in the language. Every accepting path goes through here.
+     */
+    Language.Entry admit(Language.Entry entry, String site, String what) {
+        if (entry == null) {
+            throw new Refused(site, what + ", which is not in the compiled workflow language", NOT_IN_LANGUAGE);
+        }
+        used.add(entry.key());
+        return entry;
+    }
+
+    /**
+     * The refusal of an instruction no rule admits. Where the compiler knows why such code has no
+     * place in a workflow (an array, a field that is set), that is the reason given.
+     */
+    private Refused notAdmitted(Frame f, State s, int pc, AbstractInsnNode insn) {
+        int op = insn.getOpcode();
+        String site = f.site(pc);
+        boolean stepped = !isDecision(insn) && op != Opcodes.GOTO && op != Opcodes.ATHROW && op != Opcodes.JSR && op != Opcodes.RET
+                && !(op >= Opcodes.IRETURN && op <= Opcodes.RETURN);
+        if (stepped) {
+            try {
+                stepIn(f, s.copy(), pc, insn, false);
+            } catch (Refused r) {
+                return r;
+            } catch (NeedsJava nj) {
+                return outside(nj, site);
+            } catch (RuntimeException e) {
+                // no reason of its own: the one below
+            }
+        }
+        String name = Language.name(op);
+        String what = name.equals("INSTANCEOF") ? "tests a value's class (instanceof)"
+                : name.equals("RETURN") ? "returns nothing (a void method)"
+                : name.startsWith("F") || name.endsWith("2F") ? "computes with a float (the JVM instruction " + name + ")"
+                : "uses the JVM instruction " + name;
+        return new Refused(site, what + ", which is not in the compiled workflow language", NOT_IN_LANGUAGE);
     }
 
     // ------------------------------------------------------------------ results
@@ -157,19 +194,6 @@ final class Evaluator {
 
     /** Ended the workflow on every path: returned or threw. */
     record Ended() implements Result {}
-
-    /** A glue task's possible outcomes. */
-    static final class GluePoint {
-        final String ref;
-        /** Site key of a call the glue run can stop at, to the case of the SWITCH that follows. */
-        final Map<String, String> frontiers = new LinkedHashMap<>();
-        boolean mayReturn;
-        boolean mayThrow;
-
-        GluePoint(String ref) {
-            this.ref = ref;
-        }
-    }
 
     /** One method being read. */
     final class Frame {
@@ -194,28 +218,27 @@ final class Evaluator {
             return simple + "." + node.name + ":" + flow.line(pc);
         }
 
-        /**
-         * The call made at {@code pc}, as a running frame names it ({@code Entries.callSite}): its
-         * line and the method it invokes, so calls of different methods on one line are apart.
-         */
-        String callSite(int pc) {
-            return site(pc) + "/" + (code.get(pc) instanceof MethodInsnNode mi ? mi.name : "?");
+        /** The method's first line: where what happens before its first instruction is told to be. */
+        String entry() {
+            for (AbstractInsnNode insn : code) {
+                if (insn instanceof org.objectweb.asm.tree.LineNumberNode line) {
+                    return simple + "." + node.name + ":" + line.line;
+                }
+            }
+            return site(0);
         }
+
     }
 
     /** The operand stack, the locals, and what this path has done so far. */
     static final class State {
         final Value[] locals;
         final ArrayList<Value> stack = new ArrayList<>();
-        final Map<String, Value> fields = new LinkedHashMap<>();
-        final Map<String, Integer> sites = new LinkedHashMap<>();
-        final LinkedHashSet<JsNode> guards = new LinkedHashSet<>();
         /**
-         * Where this path computed, with Java alone, something that may throw, still unchecked:
-         * its next call, decision, return or throw is made by a glue task, which runs that Java
-         * and throws where Java throws. Null when nothing is owed.
+         * The checks this path owes before its next step: where Java would have thrown already
+         * (a null dereferenced, a division by zero), each with the line it is made for.
          */
-        String owes;
+        final LinkedHashSet<JsNode> guards = new LinkedHashSet<>();
 
         State(int maxLocals) {
             this.locals = new Value[Math.max(maxLocals, 1)];
@@ -223,31 +246,10 @@ final class Evaluator {
 
         State copy() {
             State s = new State(locals.length);
-            IdentityHashMap<Fresh, Fresh> copies = new IdentityHashMap<>();
-            for (int i = 0; i < locals.length; i++) {
-                s.locals[i] = copyOf(locals[i], copies);
-            }
-            stack.forEach(v -> s.stack.add(copyOf(v, copies)));
-            fields.forEach((k, v) -> s.fields.put(k, copyOf(v, copies)));
-            s.sites.putAll(sites);
+            System.arraycopy(locals, 0, s.locals, 0, locals.length);
+            s.stack.addAll(stack);
             s.guards.addAll(guards);
-            s.owes = owes;
             return s;
-        }
-
-        private static Value copyOf(Value v, IdentityHashMap<Fresh, Fresh> copies) {
-            if (!(v instanceof Fresh f)) {
-                return v;
-            }
-            Fresh known = copies.get(f);
-            if (known != null) {
-                return known;
-            }
-            Fresh c = new Fresh(f.map, f.javaType);
-            copies.put(f, c);
-            f.items.forEach(x -> c.items.add(copyOf(x, copies)));
-            f.entries.forEach((k, x) -> c.entries.put(k, copyOf(x, copies)));
-            return c;
         }
 
         void push(Value v) {
@@ -270,7 +272,6 @@ final class Evaluator {
                 }
             }
             stack.replaceAll(v -> Objects.equals(v, from) ? to : v);
-            fields.replaceAll((k, v) -> Objects.equals(v, from) ? to : v);
         }
     }
 
@@ -292,20 +293,18 @@ final class Evaluator {
         String[] names = raw.length == 0 || whole ? new String[raw.length] : parameterNames(method);
         Expr.Path inputRoot = new Expr.Path("workflow.input");
         List<Map<String, Object>> out = new ArrayList<>();
-        if (needsInputCheck(method)) {
-            // the input as the code receives it: decoded into the parameters and encoded again
-            String ref = graph.alloc("check_input");
-            checks.put(ref, null);
-            Map<String, Object> in = new LinkedHashMap<>();
-            in.put("check", ref);
-            in.put("value", "${workflow.input}");
-            out.add(graph.glue(ref, glueType, in, f.site(0)));
-            inputRoot = new Expr.Path(ref).field("output").field("value");
-        }
+        // the input has the shape of the parameters' types, or the workflow fails before its first step
+        Inbound check = new Inbound(this, f.entry());
         for (int i = 0; i < raw.length; i++) {
             Expr.Path path = whole ? inputRoot : inputRoot.field(names[i]);
+            if (Inbound.typed(types[i])) {
+                check.add(path, types[i]);
+            }
             s.locals[slot] = new Sym(path, types[i], !whole && !raw[i].isPrimitive());
             slot += raw[i] == long.class || raw[i] == double.class ? 2 : 1;
+        }
+        if (!check.isEmpty()) {
+            out.add(checked(graph.alloc("check_input"), check, f.entry()));
         }
         outs.push(out);
         try {
@@ -313,36 +312,23 @@ final class Evaluator {
         } finally {
             outs.pop();
         }
+        for (Branch<?> branch : started) {
+            if (!branch.joined) {
+                throw new Refused(branch.site, "starts a branch with async that join never waits for", ASYNC_THEN_JOIN);
+            }
+        }
         finishOutput(out);
         return out;
     }
 
-    /** Whether the input could reach the code changed by decoding: anything but maps and objects. */
-    private static boolean needsInputCheck(Method method) {
-        for (java.lang.reflect.Type g : method.getGenericParameterTypes()) {
-            Class<?> p = rawOf(g);
-            if (p == Object.class) {
-                continue;
-            }
-            if (!Map.class.isAssignableFrom(p)) {
-                return true;
-            }
-            // a map of values decoded into a type (Map<String, Integer>: 1.5 is 1) is Java's
-            if (g instanceof ParameterizedType pt && pt.getActualTypeArguments().length == 2
-                    && pt.getActualTypeArguments()[1] != Object.class && !(pt.getActualTypeArguments()[1] instanceof java.lang.reflect.WildcardType)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Whether a call's result reaches the code changed by decoding: a result from outside this code. */
-    private static boolean needsCheck(Command cmd) {
-        if (!cmd.blocking() || cmd.method != null || cmd.kind == Command.Kind.SUB_WORKFLOW || cmd.kind == Command.Kind.WAIT) {
-            return false; // a stub's or a child's result is this code's own type, encoded by it
-        }
-        Class<?> raw = rawOf(cmd.resultType);
-        return raw != void.class && raw != Void.class && raw != Object.class && !Map.class.isAssignableFrom(raw);
+    /**
+     * A SWITCH that lets the workflow go on when the values it checks have the shapes of their
+     * types, and fails it with what is wrong otherwise.
+     */
+    private Map<String, Object> checked(String ref, Inbound check, String site) {
+        Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
+        cases.put(JsNode.OK, new ArrayList<>());
+        return graph.decision(ref, check.program(), check.script.bindings, cases, failWith(ref, site), site);
     }
 
     private static String[] parameterNames(Method method) {
@@ -408,9 +394,14 @@ final class Evaluator {
                 continue;
             }
             if (f.flow.guarded(pc)) {
-                pc = javaOnlyTry(f, s, pc);
-                continue;
+                throw refuse(f, pc, "a try block (try, catch, finally, try-with-resources), which has no form on the server yet",
+                        "let a task that fails fail the workflow, or keep this workflow native");
             }
+            Language.Entry admitted = language.instruction(op);
+            if (admitted == null) {
+                throw notAdmitted(f, s, pc, insn);
+            }
+            used.add(admitted.key());
             if (isDecision(insn)) {
                 Cond c = condition(f, s.copy(), insn);
                 if (c.taken >= 0) {
@@ -419,8 +410,8 @@ final class Evaluator {
                     continue;
                 }
                 if (f.flow.inLoop(pc)) {
-                    pc = javaOnlyLoop(f, s, pc);
-                    continue;
+                    throw refuse(f, pc, "a loop that ends on a value known only when the workflow runs",
+                            "loop a fixed number of times, loop inside a task, or keep this workflow native");
                 }
                 Decided d = decide(f, s, pc);
                 if (d == null) {
@@ -446,7 +437,7 @@ final class Evaluator {
             } catch (EndedHere e) {
                 return new Ended();
             } catch (NeedsJava nj) {
-                throw refuse(f, pc, nj.why + " where the compiler needs it", "compute it in a task");
+                throw outside(nj, f.site(pc));
             }
             pc++;
         }
@@ -466,9 +457,6 @@ final class Evaluator {
         }
         String site = f.site(pc);
         try {
-            if (s.owes != null) {
-                throw new NeedsJava("Java may throw before it: " + s.owes, site);
-            }
             Object output = workflowOutput(v, s, site);
             flushGuards(f, s, pc);
             if (armDepth == 0 && output instanceof Map<?, ?> m) {
@@ -479,7 +467,7 @@ final class Evaluator {
                 out().add(graph.completed(graph.alloc("return"), output, site));
             }
         } catch (NeedsJava nj) {
-            glueToEnd(f, s, pc, nj);
+            throw outside(nj, site);
         }
         return new Ended();
     }
@@ -520,9 +508,6 @@ final class Evaluator {
         Value ex = s.pop();
         String site = f.site(pc);
         try {
-            if (s.owes != null) {
-                throw new NeedsJava("Java may throw before it: " + s.owes, site);
-            }
             if (ex instanceof Concrete c && c.value() instanceof Throwable t) {
                 String reason = t instanceof WorkflowFailedException || t instanceof TaskFailure
                         ? t.getMessage()
@@ -535,9 +520,10 @@ final class Evaluator {
                 out().add(graph.failed(graph.alloc("throw"), placed, site));
                 return;
             }
-            throw new NeedsJava("throws an exception made at run time", site);
+            throw new Refused(site, "throws an exception the compiler did not see made (a caught one, or one from other code)",
+                    "throw a new JDK or SDK exception here: throw new IllegalStateException(\"why\")");
         } catch (NeedsJava nj) {
-            glueToEnd(f, s, pc, nj);
+            throw outside(nj, site);
         }
     }
 
@@ -604,7 +590,11 @@ final class Evaluator {
             JsNode test = referenceEquality(a, b);
             if (test == null) {
                 Expr.Tainted t = taintOf(a) != null ? taintOf(a) : taintOf(b);
-                return tainted(t != null ? t : new Expr.Tainted("compares objects by reference (==)", null));
+                if (t != null) {
+                    return tainted(t);
+                }
+                throw refuse(f, f.code.indexOf(insn), "compares two objects with == or !=, which Java answers by identity",
+                        "use equals for text; == compares numbers, booleans, enum constants and null");
             }
             return new Cond(-1, op == Opcodes.IF_ACMPEQ ? test : new JsNode.Not(test), null, null, null, 0);
         }
@@ -703,27 +693,33 @@ final class Evaluator {
     /** A node of the decision tree: the tests a decision runs before reaching an arm. */
     sealed interface DNode {}
 
-    record Test(JsNode cond, DNode yes, DNode no) implements DNode {}
+    record Test(JsNode cond, DNode yes, DNode no, String site) implements DNode {}
 
-    record Multi(JsNode key, int[] keys, DNode[] targets, DNode dflt) implements DNode {}
+    record Multi(JsNode key, int[] keys, DNode[] targets, DNode dflt, String site) implements DNode {}
 
     record Leaf(int pc, State state, int[] id) implements DNode {}
 
-    record NeedsGlue(Expr.Tainted why) implements DNode {}
+    /** A test on a value the server cannot read: the decision is refused. */
+    record Unreadable(Expr.Tainted why) implements DNode {}
 
     private Decided decide(Frame f, State s, int pc) {
-        if (s.owes != null) {
-            // Java may throw before it decides: Java decides
-            return glueDecision(f, s, pc, new Expr.Tainted("Java may throw before it: " + s.owes, f.site(pc)));
-        }
-        flushGuards(f, s, pc);
         String name = decisionName(f, pc);
         int[] leafCount = {0};
         int[] paths = {0};
         DNode tree = explore(f, s.copy(), pc, leafCount, paths);
-        NeedsGlue glue = firstGlue(tree);
-        if (glue != null) {
-            return glueDecision(f, s, pc, glue.why());
+        // the checks this path owes are made before the decision. The last ones it owes are often
+        // the decision's own first test (if (name.isEmpty()): the test runs first and fails as the
+        // check would, so they are not made twice
+        JsNode first = tree instanceof Test t ? t.cond() : tree instanceof Multi m ? m.key() : null;
+        List<JsNode> owed = new ArrayList<>(s.guards);
+        for (int i = owed.size() - 1; i >= 0 && first != null && evaluates(first, owed.get(i)); i--) {
+            s.guards.remove(owed.get(i));
+        }
+        flushGuards(f, s, pc);
+        Unreadable unreadable = firstUnreadable(tree);
+        if (unreadable != null) {
+            throw new Refused(unreadable.why().site() != null ? unreadable.why().site() : f.site(pc), "decides on " + unreadable.why().why(),
+                    SUGGEST_TASK);
         }
         List<Leaf> leaves = new ArrayList<>();
         collect(tree, leaves);
@@ -848,10 +844,9 @@ final class Evaluator {
         for (int a = 0; a < armPcs.size(); a++) {
             cases.put(keys.get(a), a == flat ? new ArrayList<>() : seqs.get(a));
         }
-        if (canFail(tree) || checks) {
-            cases.put("fail", failArm(f, s, pc));
-        }
-        out().add(graph.decision(ref, JsNode.program(body), script.bindings, cases, new ArrayList<>(), site));
+        // a test that fails where Java throws answers the reason instead of a case: the default takes it
+        List<Map<String, Object>> failed = canFail(tree) || checks ? failWith(ref, site) : new ArrayList<>();
+        out().add(graph.decision(ref, JsNode.program(body), script.bindings, cases, failed, site));
         if (flat >= 0) {
             out().addAll(seqs.get(flat));
         }
@@ -872,6 +867,11 @@ final class Evaluator {
                 pc++;
                 continue;
             }
+            if (language.instruction(op) == null) {
+                // not in the language: the path ends before it, and the arm that runs it refuses it
+                return new Leaf(pc, s, new int[] {leaves[0]++});
+            }
+            used.add(language.instruction(op).key());
             if (isDecision(insn)) {
                 Cond c = condition(f, s, insn);
                 if (c.taken >= 0) {
@@ -879,20 +879,20 @@ final class Evaluator {
                     continue;
                 }
                 if (c.tainted != null) {
-                    return new NeedsGlue(c.tainted);
+                    return new Unreadable(c.tainted);
                 }
                 if (c.keys == null) {
                     // javac jumps on the negation of the source's condition: the fall-through is "true"
                     int target = f.code.indexOf(((JumpInsnNode) insn).label);
                     DNode yes = explore(f, s.copy(), pc + 1, leaves, paths);
                     DNode no = explore(f, s.copy(), target, leaves, paths);
-                    return new Test(negate(c.js), yes, no);
+                    return new Test(negate(c.js), yes, no, f.site(pc));
                 }
                 DNode[] targets = new DNode[c.targets.length];
                 for (int i = 0; i < targets.length; i++) {
                     targets[i] = explore(f, s.copy(), c.targets[i], leaves, paths);
                 }
-                return new Multi(c.js, c.keys, targets, explore(f, s.copy(), c.dflt, leaves, paths));
+                return new Multi(c.js, c.keys, targets, explore(f, s.copy(), c.dflt, leaves, paths), f.site(pc));
             }
             if (op == Opcodes.GOTO) {
                 pc = f.code.indexOf(((JumpInsnNode) insn).label);
@@ -901,10 +901,13 @@ final class Evaluator {
             if (f.flow.guarded(pc) || !pureStep(f, s, insn)) {
                 return new Leaf(pc, s, new int[] {leaves[0]++});
             }
+            // an instruction that is refused ends the path before it, with the state it had: the arm
+            // runs it again and reports the refusal (the step may have taken its operands by then)
+            State before = s.copy();
             try {
                 step(f, s, pc, insn, true);
             } catch (Refused | NeedsJava e) {
-                return new Leaf(pc, s, new int[] {leaves[0]++});
+                return new Leaf(pc, before, new int[] {leaves[0]++});
             }
             pc++;
         }
@@ -914,17 +917,17 @@ final class Evaluator {
         return js instanceof JsNode.Not n ? n.a() : new JsNode.Not(js);
     }
 
-    private static NeedsGlue firstGlue(DNode n) {
+    private static Unreadable firstUnreadable(DNode n) {
         return switch (n) {
-            case NeedsGlue g -> g;
-            case Test t -> firstGlue(t.yes()) != null ? firstGlue(t.yes()) : firstGlue(t.no());
+            case Unreadable g -> g;
+            case Test t -> firstUnreadable(t.yes()) != null ? firstUnreadable(t.yes()) : firstUnreadable(t.no());
             case Multi m -> {
                 for (DNode d : m.targets()) {
-                    if (firstGlue(d) != null) {
-                        yield firstGlue(d);
+                    if (firstUnreadable(d) != null) {
+                        yield firstUnreadable(d);
                     }
                 }
-                yield firstGlue(m.dflt());
+                yield firstUnreadable(m.dflt());
             }
             case Leaf l -> null;
         };
@@ -943,7 +946,7 @@ final class Evaluator {
                 }
                 collect(m.dflt(), out);
             }
-            case NeedsGlue g -> {}
+            case Unreadable g -> {}
         }
     }
 
@@ -981,7 +984,7 @@ final class Evaluator {
     }
 
     private static List<String> dedupe(List<String> keys) {
-        Set<String> seen = new java.util.HashSet<>(Set.of("fail")); // the decision's own case
+        Set<String> seen = new java.util.HashSet<>();
         List<String> out = new ArrayList<>();
         for (String k : keys) {
             String key = k;
@@ -1003,10 +1006,10 @@ final class Evaluator {
                 }
                 yield sb.append("return '").append(keyOf.get(l.pc())).append("';").toString();
             }
-            case Test t -> "if (" + script.js(t.cond()) + ") { " + render(t.yes(), script, keyOf, checksOf) + " } else { "
-                    + render(t.no(), script, keyOf, checksOf) + " }";
+            case Test t -> JsNode.at(t.site()) + "if (" + script.js(t.cond()) + ") { " + render(t.yes(), script, keyOf, checksOf)
+                    + " } else { " + render(t.no(), script, keyOf, checksOf) + " }";
             case Multi m -> {
-                StringBuilder sb = new StringBuilder("switch (" + script.js(m.key()) + ") {");
+                StringBuilder sb = new StringBuilder(JsNode.at(m.site()) + "switch (" + script.js(m.key()) + ") {");
                 for (int i = 0; i < m.keys().length; i++) {
                     sb.append(" case ").append(m.keys()[i]).append(": { ")
                             .append(render(m.targets()[i], script, keyOf, checksOf)).append(" }");
@@ -1014,7 +1017,7 @@ final class Evaluator {
                 sb.append(" default: { ").append(render(m.dflt(), script, keyOf, checksOf)).append(" } }");
                 yield sb.toString();
             }
-            case NeedsGlue g -> throw new IllegalStateException("glue in a decision being rendered");
+            case Unreadable g -> throw new IllegalStateException("an unreadable test in a decision being rendered");
         };
     }
 
@@ -1024,17 +1027,34 @@ final class Evaluator {
             case Leaf l -> false;
             case Test t -> canFail(t.cond()) || canFail(t.yes()) || canFail(t.no());
             case Multi m -> canFail(m.key()) || Arrays.stream(m.targets()).anyMatch(Evaluator::canFail) || canFail(m.dflt());
-            case NeedsGlue g -> false;
+            case Unreadable g -> false;
+        };
+    }
+
+    /** Whether evaluating {@code whole} always evaluates {@code part}: not what only one side of a choice does. */
+    private static boolean evaluates(JsNode whole, JsNode part) {
+        JsNode check = part instanceof JsNode.At a ? a.check() : part;
+        if (whole.equals(check)) {
+            return true;
+        }
+        return switch (whole) {
+            case JsNode.Not n -> evaluates(n.a(), check);
+            case JsNode.Op o -> evaluates(o.a(), check) || !o.op().equals("&&") && !o.op().equals("||") && evaluates(o.b(), check);
+            case JsNode.Call c -> c.args().stream().anyMatch(x -> evaluates(x, check));
+            case JsNode.Cond c -> evaluates(c.test(), check);
+            case JsNode.At a -> evaluates(a.check(), check);
+            default -> false;
         };
     }
 
     static boolean canFail(JsNode n) {
         return switch (n) {
-            case JsNode.Call c -> !Set.of("eq", "oeq", "dcmpl", "dcmpg", "key", "str", "z", "zstr", "cstr", "bothnull", "num").contains(c.fn())
+            case JsNode.Call c -> !Set.of("all", "eq", "oeq", "dcmpl", "dcmpg", "key", "str", "z", "zstr", "cstr", "bothnull", "num", "chn").contains(c.fn())
                     || c.args().stream().anyMatch(Evaluator::canFail);
             case JsNode.Op o -> canFail(o.a()) || canFail(o.b());
             case JsNode.Not x -> canFail(x.a());
             case JsNode.Cond c -> canFail(c.test()) || canFail(c.a()) || canFail(c.b());
+            case JsNode.At a -> canFail(a.check());
             default -> false;
         };
     }
@@ -1060,7 +1080,6 @@ final class Evaluator {
         }
         for (Leaf l : group) {
             merged.guards.addAll(l.state().guards);
-            merged.owes = merged.owes != null ? merged.owes : l.state().owes;
         }
         return merged;
     }
@@ -1071,7 +1090,7 @@ final class Evaluator {
      */
     private void addPathChecks(State merged, DNode tree, Map<Integer, Set<JsNode>> checksOf) {
         if (checksOf.values().stream().anyMatch(c -> !c.isEmpty())) {
-            merged.guards.add(pathChecks(tree, checksOf));
+            merged.guards.add(pathChecks(tree, checksOf)); // each check in it names its own line
         }
     }
 
@@ -1090,7 +1109,7 @@ final class Evaluator {
                 }
                 yield out;
             }
-            case NeedsGlue g -> new JsNode.Const(true);
+            case Unreadable g -> new JsNode.Const(true);
         };
     }
 
@@ -1121,7 +1140,7 @@ final class Evaluator {
                 }
                 yield out;
             }
-            case NeedsGlue g -> new JsNode.Const(null);
+            case Unreadable g -> new JsNode.Const(null);
         };
     }
 
@@ -1164,7 +1183,6 @@ final class Evaluator {
         }
         for (Result r : results) {
             merged.guards.addAll(((Reached) r).state().guards);
-            merged.owes = merged.owes != null ? merged.owes : ((Reached) r).state().owes;
         }
         return merged;
     }
@@ -1197,20 +1215,11 @@ final class Evaluator {
             }
             merged.stack.set(i, phiValue(states.stream().map(x -> x.stack.get(slot)).toList(), seqs, sets, f, site));
         }
-        for (String field : merged.fields.keySet()) {
-            if (!states.stream().allMatch(x -> Value.same(x.fields.get(field), states.get(0).fields.get(field)))) {
-                merged.fields.put(field, new Sym(new Expr.Tainted("a field the arms set differently", site), Object.class, true));
-            }
-        }
         for (int k = 0; k < states.size(); k++) {
             if (!sets.get(k).isEmpty()) {
                 seqs.get(k).add(graph.setVariable(graph.alloc("set_paths"), sets.get(k), site));
             }
             merged.guards.addAll(states.get(k).guards);
-            merged.owes = merged.owes != null ? merged.owes : states.get(k).owes;
-            // a site the paths reached a different number of times: which call comes next there
-            // depends on the path, which a glue task (counting calls by site) could not tell
-            mergeSites(merged.sites, states.get(k).sites);
         }
         return merged;
     }
@@ -1230,10 +1239,15 @@ final class Evaluator {
             nullable |= !(v instanceof Concrete c && c.value() != null) && !(v instanceof Sym s && !s.nullable());
         }
         String var = "phi_" + (++phis);
+        String path = "${workflow.variables." + var + "}";
         for (int k = 0; k < values.size(); k++) {
+            // a double an arm computed is a computed double still, read through the variable
+            if (values.get(k) instanceof Sym s && computedDouble(s)) {
+                computedDoubles.add(path);
+            }
             sets.get(k).put(var, pathOf(values.get(k), seqs.get(k), site));
         }
-        return new Sym(new Expr.Path("${workflow.variables." + var + "}"), type, nullable);
+        return new Sym(new Expr.Path(path), type, nullable);
     }
 
     /** Where a value can be read: its path, or a task that holds it. */
@@ -1249,91 +1263,6 @@ final class Evaluator {
             return ref + ".output.result";
         } finally {
             outs.pop();
-        }
-    }
-
-    // ------------------------------------------------------------------ loops and try blocks
-
-    /**
-     * A loop whose condition is known only at run time: Java runs it (in a glue task, where a value
-     * it computes is needed); every local it sets is Java's from here on.
-     */
-    private int javaOnlyLoop(Frame f, State s, int pc) {
-        int head = pc;
-        for (int i = pc; i >= 0; i--) {
-            if (f.flow.inLoop(i)) {
-                head = i;
-            } else if (f.code.get(i).getOpcode() >= 0) {
-                break;
-            }
-        }
-        int exit = f.flow.ipdom(pc);
-        while (exit != Flow.EXIT && f.flow.inLoop(exit)) {
-            exit = f.flow.ipdom(exit);
-        }
-        refuseCallsBetween(f, head, exit == Flow.EXIT ? f.code.size() : exit, "a loop");
-        taintStores(f, s, head, exit == Flow.EXIT ? f.code.size() : exit, "computed in a loop");
-        s.stack.clear();
-        if (exit == Flow.EXIT) {
-            throw refuse(f, pc, "a loop that the method never leaves", null);
-        }
-        return exit;
-    }
-
-    private int javaOnlyTry(Frame f, State s, int pc) {
-        int end = pc;
-        for (var tc : f.node.tryCatchBlocks) {
-            int from = f.code.indexOf(tc.start);
-            if (from <= pc && pc < f.code.indexOf(tc.end)) {
-                end = Math.max(end, f.code.indexOf(tc.handler));
-            }
-        }
-        int exit = f.flow.ipdom(pc);
-        int stop = exit == Flow.EXIT ? f.code.size() : Math.max(exit, end);
-        refuseCallsBetween(f, pc, stop, "a try block");
-        taintStores(f, s, pc, stop, "computed in a try block");
-        if (exit == Flow.EXIT) {
-            throw refuse(f, pc, "a try block that ends the method", "compute its value in a helper method");
-        }
-        return exit;
-    }
-
-    private void taintStores(Frame f, State s, int from, int to, String why) {
-        for (int i = from; i < to; i++) {
-            AbstractInsnNode insn = f.code.get(i);
-            int slot = insn instanceof VarInsnNode v && v.getOpcode() >= Opcodes.ISTORE && v.getOpcode() <= Opcodes.ASTORE ? v.var
-                    : insn instanceof IincInsnNode inc ? inc.var : -1;
-            if (slot >= 0) {
-                s.locals[slot] = new Sym(new Expr.Tainted(why, f.site(i)), Object.class, true);
-            }
-            if (insn instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.PUTFIELD) {
-                s.fields.put(fi.name, new Sym(new Expr.Tainted(why, f.site(i)), Object.class, true));
-            }
-        }
-    }
-
-    /** Calls the server makes cannot sit in code only Java runs. */
-    private void refuseCallsBetween(Frame f, int from, int to, String what) {
-        for (int i = from; i < to && i < f.code.size(); i++) {
-            if (f.code.get(i) instanceof MethodInsnNode mi && durableOwner(mi.owner)) {
-                throw refuse(f, i, what + " that calls a task or the server is not compiled yet",
-                        "keep this workflow native");
-            }
-        }
-    }
-
-    private boolean durableOwner(String owner) {
-        if (owner.equals(CONDUCTOR)) {
-            return true;
-        }
-        if (owner.startsWith("java/") || owner.startsWith("javax/") || owner.startsWith("jdk/")) {
-            return false;
-        }
-        try {
-            Class<?> c = Class.forName(owner.replace('/', '.'), false, spec.type.getClassLoader());
-            return TaskStubs.isTaskType(c) || c.getName().startsWith(SDK_PACKAGE) && !c.getName().contains(".internal.");
-        } catch (ClassNotFoundException | LinkageError e) {
-            return false;
         }
     }
 
@@ -1387,8 +1316,8 @@ final class Evaluator {
     // ------------------------------------------------------------------ guards
 
     /**
-     * Emits the null checks this path owes before its next step: Java would have thrown already,
-     * so a value that is null sends the run to a glue task that throws Java's own exception.
+     * Emits the checks this path owes before its next step: Java would have thrown already, so a
+     * check that fails ends the workflow there, with the exception Java throws and the line.
      */
     private void flushGuards(Frame f, State s, int pc) {
         if (s.guards.isEmpty()) {
@@ -1396,120 +1325,62 @@ final class Evaluator {
         }
         String site = f.site(pc);
         JsNode.Script script = new JsNode.Script();
-        StringBuilder body = new StringBuilder();
+        StringBuilder body = new StringBuilder(JsNode.at(site));
         for (JsNode g : s.guards) {
             body.append(script.js(g)).append("; ");
         }
-        body.append("return 'ok';");
+        body.append("return '").append(JsNode.OK).append("';");
         s.guards.clear();
         Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
-        cases.put("fail", failArm(f, s, pc));
-        out().add(graph.decision(graph.alloc("check_null"), JsNode.program(body.toString()), script.bindings, cases,
-                new ArrayList<>(), site));
+        cases.put(JsNode.OK, new ArrayList<>());
+        String ref = graph.alloc("check_null");
+        out().add(graph.decision(ref, JsNode.program(body.toString()), script.bindings, cases, failWith(ref, site), site));
     }
 
     /** A check the path owed, made by a step already emitted on it. */
     private static void discharge(State s, JsNode check) {
         if (s != null) {
-            s.guards.remove(check);
+            s.guards.removeIf(g -> g.equals(check) || g instanceof JsNode.At a && a.check().equals(check));
         }
     }
 
-    /** What runs where Java would throw: a glue task reproduces the exception, and the workflow fails with it. */
-    private List<Map<String, Object>> failArm(Frame f, State s, int pc) {
+    /**
+     * What runs where a script answered a reason instead of a case, because Java would have thrown:
+     * the workflow fails with that reason. The compiler wrote it (the exception's name, what failed,
+     * the line): no host runs the code to ask the JVM for its own message.
+     *
+     * <p>The reason is the SWITCH's own result, which the first task of its branch cannot read: the
+     * server works out that task's input before it keeps the SWITCH's output. So a step that reads
+     * nothing goes first, and the TERMINATE after it reads the reason. (Only a failing run takes it.)
+     */
+    private List<Map<String, Object>> failWith(String ref, String site) {
         List<Map<String, Object>> arm = new ArrayList<>();
-        String site = f.site(pc);
-        GluePoint g = newGlue("glue_throw");
-        g.mayThrow = true;
-        arm.add(glueEntry(g, site));
-        arm.add(graph.failed(graph.alloc("throw"), "${" + g.ref + ".output.error}", site));
+        arm.add(graph.setVariable(graph.alloc("failed"), new LinkedHashMap<>(), site));
+        arm.add(graph.failed(graph.alloc("throw"), "${" + ref + ".output.evaluationResult[0]}", site));
         return arm;
     }
 
-    /** Java that may throw, computed here: owed by the path until a glue task runs it. */
-    private void owe(State s, String what) {
-        State t = s != null ? s : current;
-        if (t != null && t.owes == null) {
-            t.owes = what;
-        }
+    static final String SUGGEST_TASK = "move it into a task, or keep this workflow native";
+
+    /** Code outside the compiled language: refused where it is, since no host runs it. */
+    static Refused outside(String site, String what) {
+        return new Refused(site, what + ", which a compiled workflow cannot do: the server runs it, not Java", SUGGEST_TASK);
     }
 
-    private Value owed(State s, Value v, String site) {
-        owe(s, (v instanceof Sym sym && sym.expr() instanceof Expr.Tainted t ? t.why() : "Java") + " at " + site);
-        return v;
+    /** A value only Java would have, needed where the server must write or read it. */
+    static Refused outside(NeedsJava nj, String site) {
+        return new Refused(nj.site != null ? nj.site : site, nj.why, SUGGEST_TASK);
     }
 
-    /** A value that cannot change after the host starts: read once, when compiling. */
-    private static boolean unchanging(Object v, int depth) {
-        if (v == null || v instanceof String || v instanceof Boolean || v instanceof Character || v instanceof Enum<?>
-                || v instanceof Class<?> || v instanceof java.util.regex.Pattern || v instanceof java.math.BigInteger
-                || v instanceof java.math.BigDecimal || v instanceof Number && v.getClass().getName().startsWith("java.lang.")) {
-            return true;
-        }
-        String name = v.getClass().getName();
-        if (name.startsWith("java.time.") || TaskStubs.isStubClass(name) || name.startsWith(SDK_PACKAGE) || name.contains("$$Lambda")) {
-            return true; // immutable values, task stubs, the SDK's own objects, functions
-        }
-        if (depth > 3) {
-            return false;
-        }
-        if (name.startsWith("java.util.ImmutableCollections$")) {
-            Iterable<?> items = v instanceof Map<?, ?> m ? m.entrySet().stream().flatMap(e -> java.util.stream.Stream.of(e.getKey(),
-                    e.getValue())).toList() : (Iterable<?>) v;
-            for (Object x : items) {
-                if (!unchanging(x, depth + 1)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        if (v.getClass().isRecord()) {
-            for (RecordComponent rc : v.getClass().getRecordComponents()) {
-                try {
-                    rc.getAccessor().setAccessible(true);
-                    if (!unchanging(rc.getAccessor().invoke(v), depth + 1)) {
-                        return false;
-                    }
-                } catch (ReflectiveOperationException | RuntimeException e) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        return false;
-    }
-
-    /** Logging, which never throws: it runs whenever a glue task runs the code, and owes nothing. */
-    private static boolean logs(String owner) {
-        return owner.equals("java/io/PrintStream") || owner.startsWith("org/slf4j/") || owner.equals("java/util/logging/Logger")
-                || owner.equals("java/lang/System$Logger") || owner.startsWith("org/apache/logging/log4j/");
+    /** A check with the line being read: where Java would throw if it fails. */
+    JsNode here(JsNode check) {
+        return new JsNode.At(siteNow(), check);
     }
 
     private void guardNotNull(State s, Value v) {
         if (v instanceof Sym sym && sym.nullable() && taintOf(v) == null) {
-            s.guards.add(new JsNode.Call("nn", List.of(jsOf(v))));
+            s.guards.add(here(new JsNode.Call("nn", List.of(jsOf(v)))));
         }
-    }
-
-    // ------------------------------------------------------------------ glue
-
-    private GluePoint newGlue(String base) {
-        GluePoint g = new GluePoint(graph.alloc(base));
-        gluePoints.put(g.ref, g);
-        return g;
-    }
-
-    private Map<String, Object> glueEntry(GluePoint g, String site) {
-        Map<String, Object> in = new LinkedHashMap<>();
-        in.put("at", g.ref);
-        in.put("workflowId", "${workflow.workflowId}");
-        in.put("input", "${workflow.input}");
-        Map<String, Object> outputs = new LinkedHashMap<>();
-        for (String ref : callRefs) {
-            outputs.put(ref, "${" + ref + ".output}");
-        }
-        in.put("outputs", outputs);
-        return graph.glue(g.ref, glueType, in, site);
     }
 
     /**
@@ -1525,341 +1396,10 @@ final class Evaluator {
         ((Map<String, Object>) entry.get("inputParameters")).put("taskToRun", name);
     }
 
-    /** A call whose input only Java computes: a glue task runs the code up to it and hands it the input. */
-    private Value glueCall(Frame f, State s, int pc, Command cmd) {
-        String site = f.site(pc);
-        GluePoint g = newGlue("glue_" + f.flow.line(pc));
-        String key = siteKey(s, f.callSite(pc), false);
-        flushGuards(f, s, pc);
-        s.owes = null; // the glue ran it
-        out().add(glueEntry(g, site));
-        boolean dynamic = Markers.PATTERN.matcher(cmd.name).find();
-        String ref = graph.alloc(dynamic ? "dynamic_task" : cmd.ref());
-        g.frontiers.put(key, ref);
-        Map<String, Object> entry = graph.task(cmd, ref, site);
-        Map<String, Object> input = new LinkedHashMap<>();
-        for (String k : cmd.input.keySet()) {
-            input.put(k, "${" + g.ref + ".output.input" + new Expr.Path("").field(k).path() + "}");
-        }
-        entry.put("inputParameters", input);
-        if (dynamic) {
-            dynamicTask(entry, "${" + g.ref + ".output.name}");
-        }
-        Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
-        cases.put(ref, new ArrayList<>());
-        cases.put("throw", List.of(graph.failed(graph.alloc("throw"), "${" + g.ref + ".output.error}", site)));
-        g.mayThrow = true;
-        out().add(graph.byValue(graph.alloc("glue_path"), "${" + g.ref + ".output.path}", cases, site));
-        return recordCall(s, cmd, ref, key, entry);
-    }
-
-    /** A return or throw whose value only Java computes: a glue task runs the code to the end. */
-    private void glueToEnd(Frame f, State s, int pc, NeedsJava why) {
-        String site = f.site(pc);
-        GluePoint g = newGlue("glue_" + f.flow.line(pc));
-        g.mayReturn = true;
-        g.mayThrow = true;
-        flushGuards(f, s, pc);
-        s.owes = null;
-        out().add(glueEntry(g, site));
-        Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
-        cases.put("return", List.of(graph.completed(graph.alloc("return"), "${" + g.ref + ".output.output}", site)));
-        cases.put("throw", List.of(graph.failed(graph.alloc("throw"), "${" + g.ref + ".output.error}", site)));
-        out().add(graph.byValue(graph.alloc("glue_path"), "${" + g.ref + ".output.path}", cases, site));
-        notes.add(site + ": " + why.why + "; a glue task computes it");
-    }
-
-    /**
-     * A decision only Java can make: a glue task runs the code until its next call, return or
-     * throw, and a SWITCH on where it stopped takes the matching arm. Each arm starts with that
-     * call, its input as Java computed it.
-     */
-    private Decided glueDecision(Frame f, State s, int pc, Expr.Tainted why) {
-        String site = f.site(pc);
-        GluePoint g = newGlue("glue_" + f.flow.line(pc));
-        flushGuards(f, s, pc);
-        s.owes = null;
-        g.mayThrow = true;
-        out().add(glueEntry(g, site));
-        List<Frontier> frontiers = new ArrayList<>();
-        int[] paths = {0};
-        frontiers(f, s.copy(), pc, frontiers, paths);
-        // one arm per call site: paths that reach the same call share it
-        Map<String, List<Frontier>> byKey = new LinkedHashMap<>();
-        for (Frontier fr : frontiers) {
-            byKey.computeIfAbsent(fr.key, k -> new ArrayList<>()).add(fr);
-        }
-        for (List<Frontier> same : byKey.values()) {
-            // a running frame tells a call by its line and the method it invokes: two calls of one
-            // method on one line, which Java chooses between, are one to it
-            if (same.get(0).cmd != null && same.stream().anyMatch(x -> x.pc != same.get(0).pc)) {
-                throw refuse(f, same.get(0).pc, "two calls of " + same.get(0).cmd.name + " on one line, which Java chooses between",
-                        "put each call on a line of its own");
-            }
-        }
-        Set<Integer> stops = new LinkedHashSet<>();
-        for (Frontier fr : frontiers) {
-            if (fr.cmd != null) {
-                stops.add(fr.pc);
-            }
-        }
-        int join = f.flow.join(stops.isEmpty() ? List.of(Flow.EXIT) : stops);
-        Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
-        List<State> reachedStates = new ArrayList<>();
-        List<List<Map<String, Object>>> reachedSeqs = new ArrayList<>();
-        armDepth++;
-        try {
-            for (Map.Entry<String, List<Frontier>> e : byKey.entrySet()) {
-                Frontier fr = e.getValue().get(0);
-                if (fr.cmd == null) {
-                    if (fr.key.equals("return")) {
-                        g.mayReturn = true;
-                        cases.put("return", List.of(graph.completed(graph.alloc("return"), "${" + g.ref + ".output.output}", site)));
-                    } else {
-                        g.mayThrow = true;
-                        cases.put("throw", List.of(graph.failed(graph.alloc("throw"), "${" + g.ref + ".output.error}", site)));
-                    }
-                    continue;
-                }
-                State st = fr.state;
-                for (Frontier other : e.getValue()) {
-                    st = mergeTainted(st, other.state, site);
-                }
-                // the glue ran the Java of the way here: what it dereferenced or may have thrown
-                // on, it checked on the path Java took
-                st.guards.clear();
-                st.owes = null;
-                String ref = graph.alloc(fr.cmd.ref());
-                g.frontiers.put(fr.key, ref);
-                List<Map<String, Object>> seq = new ArrayList<>();
-                outs.push(seq);
-                Result r;
-                try {
-                    Map<String, Object> entry = graph.task(fr.cmd, ref, f.site(fr.pc));
-                    Map<String, Object> input = new LinkedHashMap<>();
-                    for (String k : fr.cmd.input.keySet()) {
-                        input.put(k, "${" + g.ref + ".output.input" + new Expr.Path("").field(k).path() + "}");
-                    }
-                    entry.put("inputParameters", input);
-                    if (Markers.PATTERN.matcher(fr.cmd.name).find()) {
-                        dynamicTask(entry, "${" + g.ref + ".output.name}");
-                    }
-                    // the frontier's key was peeked: count the call on this arm, so a later call
-                    // from the same line and method (the outer of two nested calls) is the next one
-                    siteKey(st, f.callSite(fr.pc), false);
-                    Value result = recordCall(st, fr.cmd, ref, fr.key, entry);
-                    if (fr.pushesResult) {
-                        st.push(result);
-                    }
-                    r = run(f, st, fr.next, join);
-                } finally {
-                    outs.pop();
-                }
-                cases.put(ref, seq);
-                if (r instanceof Reached reached) {
-                    reachedStates.add(reached.state());
-                    reachedSeqs.add(seq);
-                }
-            }
-        } finally {
-            armDepth--;
-        }
-        if (!cases.containsKey("throw")) {
-            g.mayThrow = true;
-            cases.put("throw", List.of(graph.failed(graph.alloc("throw"), "${" + g.ref + ".output.error}", site)));
-        }
-        State after = reachedStates.isEmpty() ? null : reachedStates.size() == 1
-                ? reachedStates.get(0)
-                : phi(reachedStates, reachedSeqs, f, join, site);
-        out().add(graph.byValue(graph.alloc("glue_path"), "${" + g.ref + ".output.path}", cases, site));
-        notes.add(site + ": " + why.why() + "; a glue task decides it");
-        return after == null ? null : new Decided(join, after);
-    }
-
-    /** Where a glue run can stop: a call (with the state just before it), a return, or a throw. */
-    private static final class Frontier {
-        String key;
-        int pc;
-        int next;
-        Command cmd;
-        boolean pushesResult;
-        State state;
-    }
-
-    /** Follows every path from {@code pc}, as Java would run it, to the first call, return or throw. */
-    private void frontiers(Frame f, State s, int pc, List<Frontier> out, int[] paths) {
-        if (++paths[0] > PATH_BUDGET) {
-            throw refuse(f, pc, "the code Java decides here has too many ways through it", null);
-        }
-        while (true) {
-            if (++steps > STEP_BUDGET) {
-                throw refuse(f, pc, "the code runs too long to be read", null);
-            }
-            AbstractInsnNode insn = f.code.get(pc);
-            int op = insn.getOpcode();
-            if (op < 0) {
-                pc++;
-                continue;
-            }
-            if (f.flow.guarded(pc)) {
-                pc = javaOnlyTry(f, s, pc);
-                continue;
-            }
-            if (isDecision(insn)) {
-                Cond c = condition(f, s.copy(), insn);
-                if (c.taken >= 0) {
-                    popOperands(s, insn);
-                    pc = c.taken;
-                    continue;
-                }
-                if (f.flow.inLoop(pc)) {
-                    pc = javaOnlyLoop(f, s, pc);
-                    continue;
-                }
-                popOperands(s, insn);
-                for (int t : f.flow.succ(pc)) {
-                    frontiers(f, s.copy(), t, out, paths);
-                }
-                return;
-            }
-            if (op == Opcodes.GOTO) {
-                pc = f.code.indexOf(((JumpInsnNode) insn).label);
-                continue;
-            }
-            if (op >= Opcodes.IRETURN && op <= Opcodes.RETURN || op == Opcodes.ATHROW) {
-                Frontier fr = new Frontier();
-                fr.key = op == Opcodes.ATHROW ? "throw" : "return";
-                out.add(fr);
-                return;
-            }
-            // a call stops the run: the glue run hands over its input
-            Command cmd = callAt(f, s, pc, insn);
-            if (cmd == null) {
-                pc++;
-                continue;
-            }
-            {
-                Frontier fr = new Frontier();
-                fr.cmd = cmd;
-                fr.pc = pc;
-                fr.next = pc + 1;
-                fr.pushesResult = insn instanceof MethodInsnNode mi && Type.getReturnType(mi.desc) != Type.VOID_TYPE;
-                fr.key = siteKey(s, f.callSite(pc), true);
-                fr.state = s;
-                out.add(fr);
-                return;
-            }
-        }
-    }
-
-    /**
-     * The call an instruction makes, or null when it makes none: what a glue run would stop at.
-     * When it makes a call, the call's arguments are popped; when it makes none, the instruction
-     * has been read into {@code s}.
-     */
-    private Command callAt(Frame f, State s, int pc, AbstractInsnNode insn) {
-        Command[] captured = {null};
-        capturedIn = null;
-        State probe = s.copy();
-        java.util.function.Consumer<Command> before = capture;
-        capture = cmd -> captured[0] = cmd;
-        frame = f;
-        framePc = pc;
-        frameState = probe;
-        try {
-            step(f, probe, pc, insn, false);
-        } catch (CaptureStop stop) {
-            // the call it makes
-        } catch (NeedsJava nj) {
-            if (insn instanceof MethodInsnNode mi && Type.getReturnType(mi.desc) != Type.VOID_TYPE) {
-                popArgs(probe, insn);
-                probe.push(new Sym(new Expr.Tainted(nj.why, nj.site), Object.class, true));
-            } else if (insn instanceof MethodInsnNode) {
-                popArgs(probe, insn);
-            }
-        } finally {
-            capture = before;
-        }
-        if (captured[0] != null && capturedIn != f) {
-            // the call is inside a lambda this instruction runs: a glue task's arm starts at the
-            // call, and the rest of the lambda's code would not run after it
-            throw new Refused(f.site(pc), "a call inside a lambda, right after a decision only Java makes",
-                    "call the task in the workflow's own code, or decide with a task's result");
-        }
-        if (captured[0] == null) {
-            s.stack.clear();
-            s.stack.addAll(probe.stack);
-            System.arraycopy(probe.locals, 0, s.locals, 0, s.locals.length);
-            s.fields.clear();
-            s.fields.putAll(probe.fields);
-            s.guards.addAll(probe.guards);
-            s.owes = s.owes != null ? s.owes : probe.owes;
-            return null;
-        }
-        popArgs(s, insn);
-        return captured[0];
-    }
-
-    private static void popArgs(State s, AbstractInsnNode insn) {
-        if (insn instanceof MethodInsnNode mi) {
-            int n = Type.getArgumentTypes(mi.desc).length + (mi.getOpcode() == Opcodes.INVOKESTATIC ? 0 : 1);
-            for (int i = 0; i < n && !s.stack.isEmpty(); i++) {
-                s.pop();
-            }
-        }
-    }
-
-    private State mergeTainted(State a, State b, String site) {
-        if (a == b) {
-            return a;
-        }
-        State m = a.copy();
-        for (int i = 0; i < m.locals.length; i++) {
-            if (!Value.same(a.locals[i], b.locals[i])) {
-                m.locals[i] = new Sym(new Expr.Tainted("computed by Java on more than one path", site), Object.class, true);
-            }
-        }
-        mergeSites(m.sites, b.sites);
-        return m;
-    }
-
     // ------------------------------------------------------------------ calls
-
-    /** The site key of the next call made at {@code site} on this path: {@code site#n}. */
-    /**
-     * Where paths meet, how often each site was called: a site the paths reached a different
-     * number of times (one of them not at all) is marked -1, for which call comes next there
-     * depends on the path, which a glue task (counting calls by site) could not tell.
-     */
-    private static void mergeSites(Map<String, Integer> into, Map<String, Integer> other) {
-        Set<String> keys = new LinkedHashSet<>(into.keySet());
-        keys.addAll(other.keySet());
-        for (String k : keys) {
-            int a = into.getOrDefault(k, 0);
-            int b = other.getOrDefault(k, 0);
-            into.put(k, a == b ? a : -1);
-        }
-    }
-
-    private static String siteKey(State s, String site, boolean peek) {
-        if (s.sites.getOrDefault(site, 0) < 0) {
-            throw new Refused(site.replaceAll("/[^/]*$", ""), "a call made a different number of times on the paths that lead here",
-                    "call it the same number of times on each path, or from a line of its own");
-        }
-        int n = s.sites.getOrDefault(site, 0) + 1;
-        if (!peek) {
-            s.sites.put(site, n);
-        }
-        return site + "#" + n;
-    }
 
     /** A call: its task, emitted now, and its result, read at run time. */
     Value emitCall(Command cmd) {
-        if (capture != null) {
-            capturedIn = frame;
-            capture.accept(cmd);
-            throw new CaptureStop();
-        }
         Frame f = frame;
         State s = frameState;
         int pc = framePc;
@@ -1870,50 +1410,47 @@ final class Evaluator {
         if (cmd.optional || cmd.timeoutIsEmpty || cmd.emptyIsEmpty) {
             throw refuse(f, pc, "a " + cmd.kind + " call whose result is Optional is not compiled yet", null);
         }
+        if (fanOutCalls != null) {
+            // the body of a fanOut: its call is not made here, it is what each item's branch runs
+            if (cmd.kind != Command.Kind.SIMPLE || !cmd.blocking() || Markers.PATTERN.matcher(cmd.name).find()) {
+                throw new Refused(fanOutSite, "the body of fanOut calls something other than a task of your workers", FAN_OUT_BODY);
+            }
+            fanOutCalls.add(cmd);
+            return new Sym(new Expr.Path(FAN_RESULT), cmd.resultType, true);
+        }
         boolean dynamic = Markers.PATTERN.matcher(cmd.name).find();
         String ref = graph.alloc(dynamic ? (cmd.explicitRef != null && !Markers.PATTERN.matcher(cmd.explicitRef).find()
                 ? cmd.explicitRef : "dynamic_task") : cmd.ref());
         Map<String, Object> entry = graph.task(cmd, ref, site);
         Object input;
         try {
-            if (s.owes != null) {
-                throw new NeedsJava("Java may throw before it: " + s.owes, site);
-            }
             if (dynamic) {
                 dynamicTask(entry, substitute(cmd.name, site));
             }
             input = substitute(entry.get("inputParameters"), site);
         } catch (NeedsJava nj) {
-            graph.release(ref);
-            notes.add(site + ": " + nj.why + "; a glue task computes the call's input");
-            return glueCall(f, s, pc, cmd);
+            throw outside(nj, site);
         }
         flushGuards(f, s, pc);
         entry.put("inputParameters", input);
-        return recordCall(s, cmd, ref, siteKey(s, f.callSite(pc), false), entry);
-    }
-
-    private Value recordCall(State s, Command cmd, String ref, String key, Map<String, Object> entry) {
         out().add(entry);
-        callRefs.add(ref);
         if (!Markers.PATTERN.matcher(cmd.ref()).find()) {
             nativeBases.put(ref, cmd.ref());
         }
-        siteRefs.computeIfAbsent(key, k -> new ArrayList<>()).add(ref);
         if (!cmd.blocking()) {
             return new Concrete(null);
         }
-        if (needsCheck(cmd)) {
-            // decoded as the code would decode it: a value Java's decoder refuses fails the run here
-            String check = graph.alloc("check_" + ref);
-            checks.put(check, cmd);
-            Map<String, Object> in = new LinkedHashMap<>();
-            in.put("check", check);
-            in.put("value", "${" + ref + ".output}");
-            out().add(graph.glue(check, glueType, in, entry.get("metadata") instanceof Map<?, ?> m ? (String) m.get("site") : null));
-            return new Sym(new Expr.Path(check).field("output").field("value"), cmd.resultType, true);
+        Value result = resultOf(cmd, ref);
+        if (result instanceof Sym sym && sym.expr() instanceof Expr.Path where && Inbound.typed(cmd.resultType)) {
+            // a native run decodes the result into its type: here the server checks it has that
+            // type's shape, and fails the workflow at this step when it does not
+            Inbound check = new Inbound(this, site);
+            check.add(where, cmd.resultType);
+            if (!check.isEmpty()) {
+                out().add(checked(graph.alloc("check_" + ref), check, site));
+            }
         }
-        return resultOf(cmd, ref);
+        return result;
     }
 
     /** What a call's result is, read where the server keeps it, as the SDK decodes it. */
@@ -1934,7 +1471,8 @@ final class Evaluator {
             return new Sym(base.field("result"), type, !raw.isPrimitive());
         }
         if (raw == Object.class) {
-            return new Sym(new Expr.Tainted("a result of type Object, which Java reads as the output or its result", null),
+            // Java reads such a result as the output, or as its "result" when that is all it holds
+            return new Sym(new Expr.Tainted("uses a task's result typed Object, whose place in the output only Java tells", null),
                     type, true);
         }
         return new Sym(base, type, false);
@@ -1948,36 +1486,59 @@ final class Evaluator {
     }
 
     /**
-     * A value as a task's input holds it. A double the server holds may have lost its form (3.0
-     * comes back from JavaScript as 3, an int widened to a double is still 5): only where its
-     * type is declared a double ({@code numberSlot}) is it read as Java's, elsewhere Java places it.
+     * A value as a task's input holds it. A double the server computed has lost its form (3.0
+     * comes back from JavaScript as 3, where Java writes 3.0), so it is written nowhere: it may be
+     * compared, and no more. A double from outside that the code only passes on is read where it
+     * is, as it was sent. ({@code compare} is for a value kept only to be compared later.)
      */
-    Object place(Value v, String site, boolean numberSlot) {
+    Object place(Value v, String site, boolean compare) {
+        v = wire(v);
         return switch (v) {
+            case Concrete c when c.value() instanceof Future<?> || c.value() instanceof Future<?>[] ->
+                    throw new Refused(site, "passes on a branch started with async", "join it, then pass its result: branch.resultNow()");
             case Concrete c -> Entries.escape(Json.plain(c.value()));
             case Sym s -> {
                 Expr.Tainted t = Expr.taint(s.expr());
                 if (t != null) {
                     throw new NeedsJava(t.why(), t.site() != null ? t.site() : site);
                 }
-                if (!numberSlot && floating(rawOf(s.type()))) {
-                    throw new NeedsJava("passes a " + rawOf(s.type()).getSimpleName() + " where its type is not declared, which"
-                            + " only Java writes in its own form (3.0, not 3)", site);
+                if (!compare && computedDouble(s)) {
+                    throw new Refused(site, "passes on a double the workflow computed, which the server would write as 3 where Java"
+                            + " writes 3.0", "compute it in a task; a compiled workflow can compare a double it computes, and"
+                            + " pass on one it was given");
                 }
                 yield Expr.server(materialize(s.expr(), s.type(), site));
             }
-            case Fresh fr -> {
-                if (fr.map) {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    fr.entries.forEach((k, x) -> m.put(String.valueOf(k), place(x, site)));
-                    yield m;
-                }
-                List<Object> l = new ArrayList<>();
-                fr.items.forEach(x -> l.add(place(x, site)));
-                yield l;
-            }
             default -> throw new Refused(site, "a lambda or an unfinished object cannot be passed to the server", null);
         };
+    }
+
+    /** Workflow variables that hold a double the server computed: read through one, it is still computed. */
+    private final Set<String> computedDoubles = new java.util.HashSet<>();
+
+    /** A double or float the server computed (in JavaScript), not one read as it was sent. */
+    private boolean computedDouble(Sym s) {
+        Class<?> raw = rawOf(s.type());
+        if (raw != double.class && raw != Double.class && raw != float.class && raw != Float.class) {
+            return false;
+        }
+        return hasJs(s.expr()) || s.expr() instanceof Expr.Path p && computedDoubles.contains(p.path());
+    }
+
+    private static boolean hasJs(Expr e) {
+        return e instanceof Expr.Js;
+    }
+
+    /**
+     * A value as the SDK's encoder writes it. The JVM and the compiled JavaScript hold a char as its
+     * code; JSON holds the character. A char the server computed is turned into its character
+     * wherever it is written: in a task's input, a list, a map, a record, the output.
+     */
+    Value wire(Value v) {
+        if (v instanceof Sym s && (rawOf(s.type()) == char.class || rawOf(s.type()) == Character.class)) {
+            return charOut(v);
+        }
+        return v;
     }
 
     /** JavaScript parts of a value become INLINE tasks; what is left is placeable. */
@@ -1994,7 +1555,15 @@ final class Evaluator {
             case Expr.Obj o -> {
                 LinkedHashMap<String, Expr> fields = new LinkedHashMap<>();
                 o.fields().forEach((k, x) -> fields.put(k, materialize(x, Object.class, site)));
-                yield new Expr.Obj(fields);
+                Expr.Obj built = new Expr.Obj(fields);
+                if (!nullable.containsKey(o)) {
+                    yield built;
+                }
+                // a record with a component that may be null: the encoder leaves a null one out,
+                // so the server drops the keys that are null before the record goes anywhere
+                String ref = graph.alloc("record");
+                out().add(graph.withoutNulls(ref, Expr.server(built), site));
+                yield new Expr.Path(ref + ".output.result");
             }
             case Expr.Arr a -> new Expr.Arr(a.items().stream().map(x -> materialize(x, Object.class, site)).toList());
             default -> e;
@@ -2007,9 +1576,10 @@ final class Evaluator {
         String js = script.js(node);
         if (canFail(node)) {
             Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
-            cases.put("fail", failArm(frame, frameState, framePc));
-            out().add(graph.decision(graph.alloc("check_value"), JsNode.program("var v = " + js + "; return 'ok';"),
-                    script.bindings, cases, new ArrayList<>(), site));
+            cases.put(JsNode.OK, new ArrayList<>());
+            String check = graph.alloc("check_value");
+            out().add(graph.decision(check, JsNode.program(JsNode.at(site) + "var v = " + js + "; return '" + JsNode.OK + "';"),
+                    script.bindings, cases, failWith(check, site), site));
             // the path owed this check since Java computed the value: it is made here, not again later
             discharge(frameState, node);
             discharge(current, node);
@@ -2031,7 +1601,7 @@ final class Evaluator {
                 return s;
             }
             if (m.start() == 0 && m.end() == s.length()) {
-                return place(markers.value(m.group()), site, numberSlots.contains(m.group()));
+                return place(markers.value(m.group()), site);
             }
             List<Object> parts = new ArrayList<>();
             int at = 0;
@@ -2084,36 +1654,27 @@ final class Evaluator {
                 throw new NeedsJava(t.why(), site);
             }
             if (!templateSafe(s)) {
-                throw new NeedsJava("writes a " + rawOf(s.type()).getSimpleName() + " into text, which only Java writes"
-                        + " as Java does", site);
+                throw notText(rawOf(s.type()), site);
             }
             return s.expr() instanceof Expr.Js ? materialize(s.expr(), s.type(), site) : s.expr();
         }
-        throw new NeedsJava("writes an object into text", site);
+        throw notText(Object.class, site);
     }
 
-    /** Markers of values passed where the worker declares a double: its decoder gives the value its form. */
-    private final Set<String> numberSlots = new java.util.HashSet<>();
-
-    private String numberMarker(Sym sym, Class<?> param) {
-        String marker = markers.of(sym);
-        if (floating(param)) {
-            numberSlots.add(marker);
-        }
-        return marker;
-    }
-
-    static boolean floating(Class<?> c) {
-        return c == double.class || c == Double.class || c == float.class || c == Float.class || c == Number.class;
+    /** Text the server would not write as Java does: a double (4 for 4.0), an object, a list of text. */
+    static Refused notText(Class<?> type, String site) {
+        return new Refused(site, "writes a " + type.getSimpleName() + " into text, which the server does not write as Java does",
+                "write only text, int, boolean, char or enum values into text, or build the text in a task");
     }
 
     /** Whether the server's toString of the value's JSON is Java's text for it. */
     boolean templateSafe(Sym s) {
         Class<?> raw = rawOf(s.type());
         if (s.expr() instanceof Expr.Js) {
-            // an INLINE's number comes back as an integer when it is whole: only ints, strings and booleans
+            // an INLINE's number comes back as an integer when it is whole: only ints, strings and
+            // booleans, and an enum constant, which a script holds as its name
             return raw == int.class || raw == Integer.class || raw == String.class || raw == boolean.class
-                    || raw == Boolean.class || raw == short.class || raw == byte.class;
+                    || raw == Boolean.class || raw == short.class || raw == byte.class || raw.isEnum() && plainEnum(raw);
         }
         if (raw == String.class || raw == boolean.class || raw == Boolean.class || raw == int.class || raw == Integer.class
                 || raw == long.class || raw == Long.class || raw == short.class || raw == Short.class
@@ -2159,7 +1720,8 @@ final class Evaluator {
             Class<?> raw = rawOf(sym.type());
             if (raw == double.class || raw == Double.class || raw == float.class || raw == Float.class || taintOf(v) != null
                     || !scalar(v) && !raw.isEnum()) {
-                throw new NeedsJava("switches on a value whose key only Java writes", site);
+                throw new Refused(site, "switches on a value whose text the server does not write as Java does (a double, an object)",
+                        "switch on text, an int, a boolean or an enum");
             }
         }
         flushGuards(f, s, pc);
@@ -2171,42 +1733,28 @@ final class Evaluator {
         Map<String, List<Map<String, Object>>> arms = new LinkedHashMap<>();
         List<Object> results = new ArrayList<>();
         List<List<Map<String, Object>>> seqs = new ArrayList<>();
-        // only one case runs: each starts from the calls made before the switch, as a glue task
-        // rerunning the code counts them, and where the cases meet they are merged as paths are
-        Map<String, Integer> before = new LinkedHashMap<>(s.sites);
-        Map<String, Integer> met = null;
         armDepth++;
         try {
             for (Map.Entry<String, Supplier<?>> e : cases.entrySet()) {
                 List<Map<String, Object>> seq = new ArrayList<>();
-                s.sites.clear();
-                s.sites.putAll(before);
                 Object result = compileArm(seq, e.getValue());
                 results.add(result);
-                met = result == ENDED ? met : meet(met, s.sites);
                 arms.put(e.getKey(), seq);
                 seqs.add(seq);
             }
             List<Map<String, Object>> dflt = new ArrayList<>();
             if (otherwise != null) {
-                s.sites.clear();
-                s.sites.putAll(before);
                 Object result = compileArm(dflt, otherwise);
                 results.add(result);
-                met = result == ENDED ? met : meet(met, s.sites);
                 seqs.add(dflt);
             } else {
-
                 // native fails an unmatched value with this text
-                Map<String, Object> bindings = new LinkedHashMap<>(script.bindings);
                 Object keyText = "switch " + name + " has no case for ${" + ref + ".output.evaluationResult[0]}";
                 dflt.add(graph.failed(graph.alloc("throw"), keyText, site));
             }
             out().add(graph.decision(ref, JsNode.program(body), script.bindings, arms, dflt, site));
         } finally {
             armDepth--;
-            s.sites.clear();
-            s.sites.putAll(met != null ? met : before);
         }
         // the value the taken case returned
         List<Value> values = new ArrayList<>();
@@ -2234,6 +1782,484 @@ final class Evaluator {
         return markers.objectOf(merged);
     }
 
+    // ------------------------------------------------------------------ forks and loops the server runs
+
+    private static final String ASYNC_THEN_JOIN = "start the branches one after another, then join them all:"
+            + " a = async(..); b = async(..); join(a, b)";
+    private static final String FAN_OUT_BODY = "make the body one task call that is given the item and returns the task's result:"
+            + " fanOut(items, item -> tasks.theTask(item))";
+    /** The item and the result as the body of a fanOut sees them: never written, found again in the call the body makes. */
+    private static final String FAN_ITEM = "\u0000item\u0000";
+    private static final String FAN_RESULT = "\u0000result\u0000";
+
+    /** The branches async started that join has not yet put into a fork; and every branch, to find one never joined. */
+    private final List<Branch<?>> waiting = new ArrayList<>();
+    private final List<Branch<?>> started = new ArrayList<>();
+    /** How many checks the branches' own code owed when the last one was compiled: they are made after the join. */
+    private int owed;
+    /** The calls the body of a fanOut makes, while it is read: not made, they are what each item's branch runs. */
+    private List<Command> fanOutCalls;
+    private String fanOutSite;
+
+    /**
+     * async: the body is one lane of a FORK_JOIN, compiled here and placed by {@link #join}. Its
+     * value is what the body ends with, read where the server keeps it once the join has waited.
+     */
+    <T> Future<T> async(Supplier<T> body) {
+        Frame f = frame;
+        State s = frameState;
+        int pc = framePc;
+        String site = f.site(pc);
+        if (waiting.isEmpty()) {
+            // what the code before the fork owes is checked before it
+            flushGuards(f, s, pc);
+        } else {
+            onlyBranches(s, site);
+        }
+        List<Map<String, Object>> steps = new ArrayList<>();
+        Object result;
+        // a branch may fork too: its own branches are started and joined inside it
+        List<Branch<?>> outer = new ArrayList<>(waiting);
+        int outerOwed = owed;
+        int guardFrom = s.guards.size();
+        waiting.clear();
+        armDepth++;
+        try {
+            result = compileArm(steps, body);
+            if (!waiting.isEmpty()) {
+                throw new Refused(waiting.get(0).site, "starts a branch with async that join never waits for", ASYNC_THEN_JOIN);
+            }
+        } finally {
+            armDepth--;
+            waiting.clear();
+            waiting.addAll(outer);
+            owed = outerOwed;
+        }
+        if (result == ENDED) {
+            throw new Refused(site, "starts a branch that always ends the workflow", "end the workflow after join");
+        }
+        Branch<T> branch = new Branch<>(steps, result, out(), out().size(), site, this::siteNow);
+        branch.guardFrom = guardFrom;
+        branch.guardTo = s.guards.size();
+        waiting.add(branch);
+        started.add(branch);
+        owed = s.guards.size();
+        return branch;
+    }
+
+    /**
+     * Between async and join the code only starts other branches: a step there would run beside
+     * the branches, as a native run makes it, and a fork has no lane for it.
+     */
+    private void onlyBranches(State s, String site) {
+        Branch<?> first = waiting.get(0);
+        if (first.lane != out() || first.at != out().size() || s.guards.size() != owed) {
+            throw new Refused(site, "does something else between async and join, which would run beside the branches", ASYNC_THEN_JOIN);
+        }
+    }
+
+    /**
+     * join: the FORK_JOIN of the branches started, and the JOIN that waits for the last step of each.
+     * Every branch runs to its own end: a failure in one ends that branch, not the others. Then the
+     * run fails with the failure of the branch written first, if any failed (the specification's
+     * fork). On the server a branch's task that fails is optional, and the rest of its branch runs
+     * only if it did not fail; a failure the branch's code reaches is kept, not ended with; and after
+     * the JOIN one check reads each branch's failures, branch by branch in the order join is given
+     * them (where Java takes their results), each branch's then what its code owes after its last step.
+     */
+    void join(List<? extends Future<?>> branches) {
+        Frame f = frame;
+        State s = frameState;
+        int pc = framePc;
+        String site = f.site(pc);
+        if (waiting.isEmpty() || branches.size() != waiting.size() || !new java.util.HashSet<Object>(branches).containsAll(waiting)) {
+            throw new Refused(site, "join does not name exactly the branches async started before it", ASYNC_THEN_JOIN);
+        }
+        onlyBranches(s, site);
+        String ref = graph.alloc("fork");
+        List<List<Map<String, Object>>> lanes = new ArrayList<>();
+        List<String> last = new ArrayList<>();
+        Map<Branch<?>, List<JsNode>> checksOf = new IdentityHashMap<>();
+        // the checks the branches' code owes, in the order they were added: each branch's own are a run of them
+        List<JsNode> owedChecks = new ArrayList<>(s.guards);
+        for (Branch<?> branch : waiting) {
+            List<JsNode> checks = new ArrayList<>();
+            checksOf.put(branch, checks);
+            List<Failable> failable = new ArrayList<>();
+            List<Map<String, Object>> steps = toItsEnd(branch.steps, failable);
+            branch.steps.clear();
+            branch.steps.addAll(steps);
+            if (branch.steps.isEmpty() || !failable.isEmpty()) {
+                // a branch that calls nothing: the server needs a step in every lane; one that can
+                // fail ends with a step that always runs, which the JOIN waits for
+                branch.steps.add(graph.setVariable(graph.alloc("branch"), new LinkedHashMap<>(), branch.site));
+            }
+            for (Failable x : failable) {
+                checks.add(x.check());
+            }
+            checks.addAll(owedChecks.subList(branch.guardFrom, branch.guardTo));
+            lanes.add(branch.steps);
+            last.add(String.valueOf(branch.steps.get(branch.steps.size() - 1).get("taskReferenceName")));
+            branch.joined = true;
+        }
+        out().add(graph.fork(ref, lanes, site));
+        out().add(graph.join(graph.alloc(ref + "_join"), last, site));
+        waiting.clear();
+        owed = 0;
+        // the branches' failures and what their code owes, which reads their tasks: checked now
+        // that they have run, in the order join is given the branches
+        s.guards.clear();
+        for (Future<?> branch : branches) {
+            s.guards.addAll(checksOf.get((Branch<?>) branch));
+        }
+        flushGuards(f, s, pc);
+    }
+
+    /**
+     * A step of a branch that can fail: a task, by its status, or a failure the branch's code
+     * reached, by the reason a step kept for it.
+     */
+    private record Failable(String ref, boolean task) {
+
+        /** Whether it did not fail: true for one that did not run. */
+        JsNode ran() {
+            return task ? new JsNode.Call("ran", List.of(new JsNode.Bind(new Expr.Path(ref + ".status"))))
+                    : new JsNode.Call("none", List.of(new JsNode.Bind(new Expr.Path(ref + ".output.result"))));
+        }
+
+        /** The check after the join: fails the run as the failure would have, at once, outside a branch. */
+        JsNode check() {
+            return task ? new JsNode.Call("stepok", List.of(new JsNode.Bind(new Expr.Path(ref + ".status")),
+                    new JsNode.Bind(new Expr.Path(ref + ".taskId")), new JsNode.Bind(new Expr.Path(ref + ".reasonForIncompletion"))))
+                    : new JsNode.Call("thrown", List.of(new JsNode.Bind(new Expr.Path(ref + ".output.result"))));
+        }
+    }
+
+    /** The steps the compiler writes that cannot fail, and those that hold steps of their own (not changed here). */
+    private static final Set<String> CANNOT_FAIL = Set.of("SWITCH", "SET_VARIABLE", "INLINE", "JSON_JQ_TRANSFORM", "WAIT", "JOIN",
+            "TERMINATE");
+    private static final Set<String> HOLDS_STEPS = Set.of("DO_WHILE", "FORK_JOIN", "FORK_JOIN_DYNAMIC");
+
+    /**
+     * A branch's steps as they run to the branch's own end: a task that can fail is optional, a
+     * failure the code reaches keeps its reason in a step instead of ending the run, and the steps
+     * after either run only if it did not fail. What can fail is added to {@code failable}.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> toItsEnd(List<Map<String, Object>> steps, List<Failable> failable) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (int i = 0; i < steps.size(); i++) {
+            Map<String, Object> step = steps.get(i);
+            String type = String.valueOf(step.get("type"));
+            String ref = String.valueOf(step.get("taskReferenceName"));
+            List<Failable> here = new ArrayList<>();
+            if (type.equals("TERMINATE") && ((Map<String, Object>) step.get("inputParameters")).get("terminationStatus").equals("FAILED")) {
+                Object reason = ((Map<String, Object>) step.get("inputParameters")).get("terminationReason");
+                String site = (String) ((Map<String, Object>) step.get("metadata")).get("site");
+                step = graph.carry(ref, reason, site);
+                here.add(new Failable(ref, false));
+            } else if (type.equals("SWITCH")) {
+                Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
+                for (Map.Entry<String, List<Map<String, Object>>> c : ((Map<String, List<Map<String, Object>>>) step.get("decisionCases"))
+                        .entrySet()) {
+                    cases.put(c.getKey(), toItsEnd(c.getValue(), here));
+                }
+                step.put("decisionCases", cases);
+                List<Map<String, Object>> otherwise = (List<Map<String, Object>>) step.get("defaultCase");
+                step.put("defaultCase", toItsEnd(otherwise == null ? List.of() : otherwise, here));
+            } else if (!CANNOT_FAIL.contains(type) && !HOLDS_STEPS.contains(type)) {
+                step.put("optional", true);
+                here.add(new Failable(ref, true));
+            }
+            out.add(step);
+            failable.addAll(here);
+            if (!here.isEmpty() && i + 1 < steps.size()) {
+                // the rest of the branch runs only if this step did not fail
+                List<Map<String, Object>> rest = toItsEnd(steps.subList(i + 1, steps.size()), failable);
+                JsNode.Script script = new JsNode.Script();
+                StringBuilder test = new StringBuilder();
+                for (Failable x : here) {
+                    test.append(test.length() == 0 ? "" : " && ").append(script.js(x.ran()));
+                }
+                Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
+                cases.put(JsNode.OK, rest);
+                String site = (String) ((Map<String, Object>) step.get("metadata")).get("site");
+                out.add(graph.decision(graph.alloc("ran"), JsNode.program("return " + test + " ? '" + JsNode.OK + "' : 'failed';"),
+                        script.bindings, cases, new ArrayList<>(), site));
+                break;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * forEach: one task per item, one after another, as a DO_WHILE over the list (the loop a native
+     * run hands the server, too); then the results in item order, each as its task returned it.
+     */
+    @SuppressWarnings("unchecked")
+    private Value forEach(Frame f, State s, int pc, Value[] args, String site) {
+        String name = args.length == 3 ? stepName(args[0], "forEach", site) : "for_each";
+        Value items = items(s, args[args.length - 2], "forEach", site);
+        Command task = taskOf(args[args.length - 1], new Object[] {null}, "forEach", site);
+        if (task.input.size() != 1) {
+            throw new Refused(site, "forEach over a task that does not take the item as its only parameter", "give the task one parameter");
+        }
+        String itemParameter = task.input.keySet().iterator().next();
+        task.input.clear();
+        String result = resultKey(task, "forEach", site);
+        Object list = place(items, site);
+        flushGuards(f, s, pc);
+        String loopRef = graph.alloc(name);
+        String taskRef = graph.alloc(loopRef + "_task");
+        Map<String, Object> each = graph.task(task, taskRef, site);
+        ((Map<String, Object>) each.get("inputParameters")).put(itemParameter, "${" + loopRef + ".output.loopItem}");
+        out().add(graph.loop(loopRef, list, List.of(each), site));
+        nativeBases.put(loopRef, name);
+        nativeBases.put(taskRef, name + "_task");
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put("loop", "${" + loopRef + ".output}");
+        return gathered(loopRef + "_results", ". as $in | [range(1; (($in.loop.iteration // 0) + 1)) as $i | $in.loop[($i | tostring)]["
+                + jqText(taskRef) + "]" + result + "]", read, task.resultType, site);
+    }
+
+    /**
+     * fanOut: one task per item, all at once, as a FORK_JOIN_DYNAMIC. A jq step before it makes
+     * each item's task and its input, handing the item on as it is; one after the JOIN puts the
+     * results in item order.
+     */
+    private Value fanOut(Frame f, State s, int pc, Value[] args, String site) {
+        String name = args.length == 3 ? stepName(args[0], "fanOut", site) : "fanout";
+        Value items = items(s, args[args.length - 2], "fanOut", site);
+        Value body = args[args.length - 1];
+        Object list = place(items, site);
+        flushGuards(f, s, pc);
+        Sym item = new Sym(new Expr.Path(FAN_ITEM), elementOf(items), false);
+        Command call;
+        if (body instanceof Concrete c && c.value() != null && taskRefs.containsKey(c.value())) {
+            call = taskOf(body, new Object[] {markers.of(item)}, "fanOut", site);
+        } else if (body instanceof Closure closure) {
+            List<Command> calls = new ArrayList<>();
+            List<Map<String, Object>> steps = new ArrayList<>();
+            Object ended;
+            fanOutCalls = calls;
+            fanOutSite = site;
+            outs.push(steps);
+            try {
+                ended = callClosure(closure, new Object[] {markers.of(item)});
+            } catch (EndedHere e) {
+                throw new Refused(site, "the body of fanOut ends the workflow", FAN_OUT_BODY);
+            } finally {
+                outs.pop();
+                fanOutCalls = null;
+            }
+            boolean itsResult = markers.valueOf(ended) instanceof Sym r && r.expr() instanceof Expr.Path p && p.path().equals(FAN_RESULT);
+            if (calls.size() != 1 || !steps.isEmpty() || !itsResult) {
+                throw new Refused(site, "the body of fanOut does more than call one task and return its result", FAN_OUT_BODY);
+            }
+            if (!s.guards.isEmpty()) {
+                // the body runs once per item, and not at all for an empty list: a check has no such place
+                throw new Refused(site, "the body of fanOut reads a value that may be null, or computes one that can fail",
+                        "read or compute it before fanOut, and pass the result to the task");
+            }
+            call = calls.get(0);
+        } else {
+            throw new Refused(site, "the body of fanOut is not a lambda or a method reference written here", FAN_OUT_BODY);
+        }
+        String result = resultKey(call, "fanOut", site);
+        String fanRef = graph.allocFork(name, "_item_");
+        String each = fanRef + "_item_";
+        Map<String, Object> task = graph.task(call, fanRef, site);
+        Object input = task.remove("inputParameters");
+        task.remove("taskReferenceName");
+        Map<String, Object> bound = new LinkedHashMap<>();
+        bound.put("items", list);
+        bound.put("task", task);
+        String itemInput = jqOf(input, bound, site);
+        String itemRef = "(" + jqText(each) + " + (.key | tostring))";
+        String tasksRef = graph.alloc(fanRef + "_items");
+        out().add(graph.jq(tasksRef, ". as $in | $in.items | to_entries | {tasks: map($in.task + {taskReferenceName: " + itemRef
+                + "}), inputs: (map({key: " + itemRef + ", value: " + itemInput + "}) | from_entries)}", bound, site));
+        out().add(graph.dynamicFork(fanRef, "${" + tasksRef + ".output.result.tasks}", "${" + tasksRef + ".output.result.inputs}", site));
+        String joinRef = graph.alloc(fanRef + "_join");
+        out().add(graph.join(joinRef, new ArrayList<>(), site));
+        nativeBases.put(each, call.ref());
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put("join", "${" + joinRef + ".output}");
+        read.put("tasks", "${" + tasksRef + ".output.result.tasks}");
+        return gathered(fanRef + "_results", ". as $in | [range(0; ($in.tasks | length)) as $i | $in.join[" + jqText(each)
+                + " + ($i | tostring)]" + result + "]", read, call.resultType, site);
+    }
+
+    /** The name of a step, which is text written in the code: it names the step in the definition. */
+    private static String stepName(Value name, String what, String site) {
+        if (name instanceof Concrete c && c.value() instanceof String text && !text.isBlank()) {
+            return text;
+        }
+        throw new Refused(site, "names a " + what + " with text known only when the workflow runs", "write the name in the code");
+    }
+
+    /** The list a forEach or a fanOut goes over. A null one fails as Java does when it copies it. */
+    private Value items(State s, Value items, String what, String site) {
+        Expr.Tainted taint = taintOf(items);
+        if (taint != null) {
+            throw new Refused(taint.site() != null ? taint.site() : site, taint.why(), SUGGEST_TASK);
+        }
+        if (!(items instanceof Sym) && !(items instanceof Concrete c && c.value() instanceof List<?>)) {
+            throw new Refused(site, what + " over something that is not a list", "pass a list");
+        }
+        guardNotNull(s, items);
+        return items;
+    }
+
+    /** The type of a list's items, where the code declares it. */
+    private static java.lang.reflect.Type elementOf(Value items) {
+        if (items instanceof Sym sym && sym.type() instanceof ParameterizedType pt && pt.getActualTypeArguments().length == 1) {
+            java.lang.reflect.Type item = pt.getActualTypeArguments()[0];
+            return item instanceof Class<?> || item instanceof ParameterizedType ? item : Object.class;
+        }
+        return Object.class;
+    }
+
+    /** The task a method reference names ({@code tasks::labelItem}), with these arguments: the method is not run. */
+    private Command taskOf(Value ref, Object[] args, String what, String site) {
+        Handle impl = ref instanceof Concrete c && c.value() != null ? taskRefs.get(c.value()) : null;
+        Method method = impl == null ? null : MethodRefs.method(spec.type.getClassLoader(), impl);
+        if (method == null || !method.isAnnotationPresent(com.netflix.conductor.sdk.workflow.task.WorkerTask.class)) {
+            throw new Refused(site, what + " does not name its task with a method reference to a task method",
+                    "write " + what + "(items, tasks::theTask), where the task takes the item as its only parameter");
+        }
+        try {
+            return TaskStubs.taskCommand(method, args);
+        } catch (RuntimeException e) {
+            throw new Refused(site, what + " cannot call " + method.getName() + " with one item (" + e.getMessage() + ")",
+                    "give the task the item as its only parameter");
+        }
+    }
+
+    /** Where a task's result is in its output, as jq reads it: the output itself for a record. */
+    private static String resultKey(Command call, String what, String site) {
+        Class<?> raw = rawOf(call.resultType);
+        if (call.httpBody) {
+            return "[\"response\"][\"body\"]";
+        }
+        if (call.outputKey != null) {
+            return "[" + jqText(call.outputKey) + "]";
+        }
+        if (raw == Object.class) {
+            throw new Refused(site, what + " over a task whose result is typed Object, whose place in the output only Java tells",
+                    "give the task's result a type");
+        }
+        return Json.isWrapped(call.resultType) || raw == void.class || raw == Void.class ? "[\"result\"]" : "";
+    }
+
+    /**
+     * A jq step that puts results into a list, and the check that each has the shape of the task's
+     * result type, as the check of a single call's result is.
+     */
+    private Value gathered(String base, String query, Map<String, Object> input, java.lang.reflect.Type element, String site) {
+        String ref = graph.alloc(base);
+        out().add(graph.jq(ref, query, input, site));
+        java.lang.reflect.Type type = listOf(element);
+        Expr.Path where = new Expr.Path(ref).field("output").field("result");
+        Inbound check = new Inbound(this, site);
+        check.add(where, type);
+        if (!check.isEmpty()) {
+            out().add(checked(graph.alloc("check_" + ref), check, site));
+        }
+        return new Sym(where, type, false);
+    }
+
+    /** {@code List<element>}: the type of a forEach's or a fanOut's results. */
+    private static java.lang.reflect.Type listOf(java.lang.reflect.Type element) {
+        Class<?> raw = rawOf(element);
+        if (raw == void.class || raw == Void.class) {
+            return new ListType(Object.class);
+        }
+        return new ListType(element instanceof Class<?> c && c.isPrimitive() ? MethodType.methodType(c).wrap().returnType() : element);
+    }
+
+    private record ListType(java.lang.reflect.Type item) implements ParameterizedType {
+        @Override
+        public java.lang.reflect.Type[] getActualTypeArguments() {
+            return new java.lang.reflect.Type[] {item};
+        }
+
+        @Override
+        public java.lang.reflect.Type getRawType() {
+            return List.class;
+        }
+
+        @Override
+        public java.lang.reflect.Type getOwnerType() {
+            return null;
+        }
+
+        @Override
+        public String getTypeName() {
+            return "java.util.List<" + item.getTypeName() + ">";
+        }
+    }
+
+    /**
+     * One item's task input as jq builds it: the item where the body passed it, whole, and every
+     * other value bound to the step as it is.
+     */
+    private String jqOf(Object node, Map<String, Object> bound, String site) {
+        if (!mentionsItem(node)) {
+            String key = "b" + bound.size();
+            bound.put(key, substitute(node, site));
+            return "$in." + key;
+        }
+        if (node instanceof Map<?, ?> map) {
+            List<String> fields = new ArrayList<>();
+            map.forEach((k, v) -> fields.add(jqText(String.valueOf(k)) + ": " + jqOf(v, bound, site)));
+            return "{" + String.join(", ", fields) + "}";
+        }
+        if (node instanceof List<?> list) {
+            List<String> each = new ArrayList<>();
+            list.forEach(v -> each.add(jqOf(v, bound, site)));
+            return "[" + String.join(", ", each) + "]";
+        }
+        if (node instanceof String text && Markers.PATTERN.matcher(text).matches() && markers.value(text) instanceof Sym sym
+                && sym.expr() instanceof Expr.Path p && p.path().equals(FAN_ITEM)) {
+            return ".value";
+        }
+        throw new Refused(site, "the body of fanOut builds a value from the item", "pass the item whole, and build the value in the task");
+    }
+
+    private boolean mentionsItem(Object node) {
+        if (node instanceof Map<?, ?> map) {
+            return map.values().stream().anyMatch(this::mentionsItem);
+        }
+        if (node instanceof List<?> list) {
+            return list.stream().anyMatch(this::mentionsItem);
+        }
+        if (node instanceof String text) {
+            Matcher m = Markers.PATTERN.matcher(text);
+            while (m.find()) {
+                if (String.valueOf(markers.value(m.group())).contains(FAN_ITEM)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Text as a jq string. */
+    private static String jqText(String text) {
+        StringBuilder out = new StringBuilder("\"");
+        for (char ch : text.toCharArray()) {
+            if (ch == '"' || ch == '\\') {
+                out.append('\\').append(ch);
+            } else if (ch < 0x20) {
+                out.append(String.format("\\u%04x", (int) ch));
+            } else {
+                out.append(ch);
+            }
+        }
+        return out.append('"').toString();
+    }
+
     private static final Object ENDED = new Object();
 
     /** Thrown through the SDK when every case ended the workflow: the code after it never runs. */
@@ -2241,15 +2267,6 @@ final class Evaluator {
         EndedHere() {
             super(null, null, false, false);
         }
-    }
-
-    /** The call counts of cases met so far, merged with those of one more case. */
-    private static Map<String, Integer> meet(Map<String, Integer> met, Map<String, Integer> arm) {
-        if (met == null) {
-            return new LinkedHashMap<>(arm);
-        }
-        mergeSites(met, arm);
-        return met;
     }
 
     private Object compileArm(List<Map<String, Object>> seq, Supplier<?> body) {
@@ -2292,7 +2309,6 @@ final class Evaluator {
                     && argTypes[i - (impl.getTag() == Opcodes.H_INVOKESTATIC ? 0 : 1)].getSize() == 2;
             slot += wide ? 2 : 1;
         }
-        s.sites.putAll(outerState == null ? Map.of() : outerState.sites);
         Result r;
         try {
             r = run(f, s, 0, Flow.EXIT);
@@ -2306,9 +2322,7 @@ final class Evaluator {
         }
         State end = ((Reached) r).state();
         if (outerState != null) {
-            end.sites.forEach((k, n) -> outerState.sites.merge(k, n, Math::max));
             outerState.guards.addAll(end.guards);
-            outerState.owes = outerState.owes != null ? outerState.owes : end.owes;
         }
         return end.stack.isEmpty() ? null : markers.objectOf(end.peek());
     }
@@ -2350,7 +2364,7 @@ final class Evaluator {
         if (isStatic && mi.owner.equals(CONDUCTOR)) {
             return false;
         }
-        if (recv instanceof Closure || recv instanceof Fresh f && !Set.of("size", "isEmpty", "get").contains(mi.name)) {
+        if (recv instanceof Closure) {
             return false;
         }
         if (recv instanceof Concrete c && c.value() != null
@@ -2365,11 +2379,18 @@ final class Evaluator {
 
     void step(Frame f, State s, int pc, AbstractInsnNode insn, boolean testing) {
         State prev = current;
+        Frame prevFrame = frame;
+        int prevPc = framePc;
         current = s;
+        // the line a check names is this instruction's, also while a decision's paths are explored
+        frame = f;
+        framePc = pc;
         try {
             stepIn(f, s, pc, insn, testing);
         } finally {
             current = prev;
+            frame = prevFrame;
+            framePc = prevPc;
         }
     }
 
@@ -2380,7 +2401,10 @@ final class Evaluator {
             case VarInsnNode v -> {
                 if (op >= Opcodes.ILOAD && op <= Opcodes.ALOAD) {
                     Value x = s.locals[v.var];
-                    s.push(x == null ? new Sym(new Expr.Tainted("a local Java computes", site), Object.class, true) : x);
+                    if (x == null) {
+                        throw new IllegalStateException("reads local " + v.var + ", which holds nothing here");
+                    }
+                    s.push(x);
                 } else {
                     s.locals[v.var] = s.pop();
                 }
@@ -2393,8 +2417,7 @@ final class Evaluator {
             }
             case IntInsnNode i -> {
                 if (op == Opcodes.NEWARRAY) {
-                    s.pop();
-                    s.push(new Sym(new Expr.Tainted("an array", site), Object.class, false));
+                    throw array(site);
                 } else {
                     s.push(new Concrete(i.operand));
                 }
@@ -2407,6 +2430,7 @@ final class Evaluator {
                 if (c instanceof Handle || c instanceof org.objectweb.asm.ConstantDynamic) {
                     throw new Refused(site, "a dynamic constant", null);
                 }
+                admit(language.constant(c), site, c instanceof Float ? "uses a float" : "loads a constant of a kind the server has no form for");
                 s.push(new Concrete(c));
             }
             case TypeInsnNode t -> typeInsn(f, s, t, site);
@@ -2540,8 +2564,9 @@ final class Evaluator {
             }
             case Opcodes.DNEG -> {
                 Value a = s.pop();
+                // -x, not 0 - x: the negation of 0.0 is -0.0
                 s.push(a instanceof Concrete c ? new Concrete(-((Number) c.value()).doubleValue())
-                        : js(new JsNode.Op("-", new JsNode.Const(0), jsOf(a)), double.class, a));
+                        : js(new JsNode.Op("*", new JsNode.Const(-1), jsOf(a)), double.class, a));
             }
             case Opcodes.DCMPL, Opcodes.DCMPG -> {
                 Value b = s.pop();
@@ -2558,11 +2583,22 @@ final class Evaluator {
                 Value a = s.pop();
                 s.push(a instanceof Concrete c ? new Concrete((double) intOf(c.value())) : retype(a, double.class));
             }
+            case Opcodes.AASTORE -> {
+                Value v = s.pop();
+                Value i = s.pop();
+                Value arr = s.pop();
+                if (!(arr instanceof Concrete ca && ca.value() instanceof Future<?>[] branches && i instanceof Concrete ci
+                        && v instanceof Concrete cv && cv.value() instanceof Branch<?> branch)) {
+                    throw array(site);
+                }
+                branches[intOf(ci.value())] = branch;
+            }
             case Opcodes.ARRAYLENGTH -> {
                 Value a = s.pop();
-                s.push(a instanceof Concrete c && c.value() != null && c.value().getClass().isArray()
-                        ? new Concrete(java.lang.reflect.Array.getLength(c.value()))
-                        : owed(s, new Sym(new Expr.Tainted("an array's length", site), int.class, false), site));
+                if (!(a instanceof Concrete c && c.value() != null && c.value().getClass().isArray())) {
+                    throw array(site);
+                }
+                s.push(new Concrete(java.lang.reflect.Array.getLength(((Concrete) a).value())));
             }
             case Opcodes.IALOAD, Opcodes.AALOAD, Opcodes.BALOAD, Opcodes.CALOAD, Opcodes.SALOAD -> {
                 Value i = s.pop();
@@ -2572,44 +2608,129 @@ final class Evaluator {
             case Opcodes.MONITORENTER, Opcodes.MONITOREXIT ->
                     throw new Refused(site, "synchronized in a workflow", "a workflow runs one step at a time: remove it");
             default -> {
-                // anything else computes a value only Java has: longs, floats, conversions, arrays
+                // longs, floats and conversions: computed now on constants, where the JVM defines the
+                // result exactly; on a run-time value the server has no exact form for them
                 int[] effect = stackEffect(op);
+                if (op == Opcodes.MULTIANEWARRAY) {
+                    throw array(site);
+                }
                 if (effect == null) {
-                    throw new Refused(site, "an instruction the compiler does not read (opcode " + op + ")", "move this code to a task");
-                }
-                for (int k = 0; k < effect[0]; k++) {
-                    s.pop();
-                }
-                if (op == Opcodes.LDIV || op == Opcodes.LREM) {
-                    owe(s, "divides longs at " + site); // by zero
+                    throw new Refused(site, "an instruction the compiler does not read (opcode " + op + ")", SUGGEST_TASK);
                 }
                 if (op >= Opcodes.LALOAD && op <= Opcodes.DALOAD || op >= Opcodes.IASTORE && op <= Opcodes.SASTORE) {
-                    owe(s, "reads or writes an array at " + site); // a null, an index out of range
+                    throw array(site);
                 }
-                for (int k = 0; k < effect[1]; k++) {
-                    s.push(new Sym(new Expr.Tainted("computes with longs, floats or conversions (opcode " + op + ")", site),
-                            resultType(op), true));
+                Value[] in = new Value[effect[0]];
+                for (int k = in.length - 1; k >= 0; k--) {
+                    in[k] = s.pop();
                 }
+                Object folded = Arrays.stream(in).allMatch(x -> x instanceof Concrete c && c.value() != null) ? fold(op, in) : null;
+                if (folded == null) {
+                    throw new Refused(site, "computes with a long or a float, or converts between number types, on a value known only"
+                            + " when the workflow runs: the server's numbers are not Java's there",
+                            "use int or double, or compute it in a task");
+                }
+                s.push(new Concrete(folded));
             }
         }
     }
 
-    /** The type of what an instruction read as Java's pushes: a long or a double takes two slots. */
-    private static Class<?> resultType(int op) {
-        return switch (op) {
-            case Opcodes.LADD, Opcodes.LSUB, Opcodes.LMUL, Opcodes.LDIV, Opcodes.LREM, Opcodes.LAND, Opcodes.LOR, Opcodes.LXOR,
-                    Opcodes.LSHL, Opcodes.LSHR, Opcodes.LUSHR, Opcodes.LNEG, Opcodes.I2L, Opcodes.F2L, Opcodes.D2L,
-                    Opcodes.LALOAD -> long.class;
-            case Opcodes.L2D, Opcodes.F2D, Opcodes.DALOAD -> double.class;
-            case Opcodes.FADD, Opcodes.FSUB, Opcodes.FMUL, Opcodes.FDIV, Opcodes.FREM, Opcodes.FNEG, Opcodes.I2F, Opcodes.L2F,
-                    Opcodes.D2F, Opcodes.FALOAD -> float.class;
-            case Opcodes.LCMP, Opcodes.FCMPL, Opcodes.FCMPG, Opcodes.L2I, Opcodes.F2I, Opcodes.D2I, Opcodes.I2B, Opcodes.I2C,
-                    Opcodes.I2S -> int.class;
-            default -> Object.class;
-        };
+    private static Refused array(String site) {
+        return new Refused(site, "uses an array (a call with a variable number of arguments makes one too), which can change after"
+                + " it is made", "use List.of(...)");
     }
 
-    /** How many values an instruction pops and pushes, for those read as Java's. */
+    /** A long, a float or a conversion of constants: null where the compiler does not compute it. */
+    private static Object fold(int op, Value[] in) {
+        Object x = ((Concrete) in[0]).value();
+        Object y = in.length > 1 ? ((Concrete) in[1]).value() : 0;
+        if (!(x instanceof Number || x instanceof Character || x instanceof Boolean)
+                || !(y instanceof Number || y instanceof Character || y instanceof Boolean)) {
+            return null;
+        }
+        Number a = x instanceof Number n ? n : (Number) intOf(x);
+        Number b = y instanceof Number n ? n : (Number) intOf(y);
+        long la = a.longValue();
+        long lb = b.longValue();
+        float fa = a.floatValue();
+        float fb = b.floatValue();
+        switch (op) {
+            case Opcodes.I2L:
+                return (long) a.intValue();
+            case Opcodes.I2F:
+                return (float) a.intValue();
+            case Opcodes.L2I:
+                return (int) la;
+            case Opcodes.L2F:
+                return (float) la;
+            case Opcodes.L2D:
+                return (double) la;
+            case Opcodes.F2I:
+                return (int) fa;
+            case Opcodes.F2L:
+                return (long) fa;
+            case Opcodes.F2D:
+                return (double) fa;
+            case Opcodes.D2I:
+                return (int) a.doubleValue();
+            case Opcodes.D2L:
+                return (long) a.doubleValue();
+            case Opcodes.D2F:
+                return (float) a.doubleValue();
+            case Opcodes.I2B:
+                return (int) (byte) a.intValue();
+            case Opcodes.I2C:
+                return (int) (char) a.intValue();
+            case Opcodes.I2S:
+                return (int) (short) a.intValue();
+            case Opcodes.LNEG:
+                return -la;
+            case Opcodes.FNEG:
+                return -fa;
+            case Opcodes.LADD:
+                return la + lb;
+            case Opcodes.LSUB:
+                return la - lb;
+            case Opcodes.LMUL:
+                return la * lb;
+            case Opcodes.LDIV:
+                return lb == 0 ? null : (Object) (la / lb);
+            case Opcodes.LREM:
+                return lb == 0 ? null : (Object) (la % lb);
+            case Opcodes.LAND:
+                return la & lb;
+            case Opcodes.LOR:
+                return la | lb;
+            case Opcodes.LXOR:
+                return la ^ lb;
+            case Opcodes.LSHL:
+                return la << b.intValue();
+            case Opcodes.LSHR:
+                return la >> b.intValue();
+            case Opcodes.LUSHR:
+                return la >>> b.intValue();
+            case Opcodes.LCMP:
+                return Long.compare(la, lb);
+            case Opcodes.FADD:
+                return fa + fb;
+            case Opcodes.FSUB:
+                return fa - fb;
+            case Opcodes.FMUL:
+                return fa * fb;
+            case Opcodes.FDIV:
+                return fa / fb;
+            case Opcodes.FREM:
+                return fa % fb;
+            case Opcodes.FCMPL:
+                return fa > fb ? 1 : fa == fb ? 0 : -1;
+            case Opcodes.FCMPG:
+                return fa > fb ? 1 : fa == fb ? 0 : fa < fb ? -1 : 1;
+            default:
+                return null;
+        }
+    }
+
+    /** How many values an instruction pops and pushes: longs, floats, conversions and arrays. */
     private static int[] stackEffect(int op) {
         return switch (op) {
             case Opcodes.LADD, Opcodes.LSUB, Opcodes.LMUL, Opcodes.LDIV, Opcodes.LREM, Opcodes.LAND, Opcodes.LOR,
@@ -2635,7 +2756,7 @@ final class Evaluator {
             if (op == Opcodes.IALOAD && taintOf(i) == null) {
                 // a switch map: the array is a constant, read by the index
                 int n = java.lang.reflect.Array.getLength(array);
-                JsNode out = new JsNode.Call("fail", List.of());
+                JsNode out = new JsNode.Call("fail", List.of(new JsNode.Const("ArrayIndexOutOfBoundsException")));
                 for (int k = n - 1; k >= 0; k--) {
                     out = new JsNode.Cond(new JsNode.Op("===", jsInt(i), new JsNode.Const(k)),
                             new JsNode.Const(java.lang.reflect.Array.getInt(array, k)), out);
@@ -2643,16 +2764,16 @@ final class Evaluator {
                 return new Sym(new Expr.Js(out), int.class, false);
             }
         }
-        return owed(current, new Sym(new Expr.Tainted("reads an array", site), Object.class, true), site);
+        throw array(site);
     }
 
     private Value intArith(int op, Value a, Value b, String site) {
-        if (a instanceof Concrete ca && b instanceof Concrete cb) {
+        // constants are computed here, but for a division by zero: it has no result to write, and
+        // fails when the workflow reaches it, as any other division by zero does
+        boolean byZero = (op == Opcodes.IDIV || op == Opcodes.IREM) && b instanceof Concrete zero && intOf(zero.value()) == 0;
+        if (a instanceof Concrete ca && b instanceof Concrete cb && !byZero) {
             int x = intOf(ca.value());
             int y = intOf(cb.value());
-            if ((op == Opcodes.IDIV || op == Opcodes.IREM) && y == 0) {
-                return owed(current, new Sym(new Expr.Tainted("divides by zero", site), int.class, false), site);
-            }
             return new Concrete(switch (op) {
                 case Opcodes.IADD -> x + y;
                 case Opcodes.ISUB -> x - y;
@@ -2722,8 +2843,13 @@ final class Evaluator {
         switch (t.getOpcode()) {
             case Opcodes.NEW -> s.push(new Uninit(t.desc, ++uninits));
             case Opcodes.ANEWARRAY -> {
-                s.pop();
-                s.push(new Sym(new Expr.Tainted("an array", site), Object.class, false));
+                // join(a, b) passes its branches as an array: the one array a compiled workflow makes
+                Value length = s.pop();
+                if (!t.desc.equals("java/util/concurrent/Future") || !(length instanceof Concrete n)) {
+                    throw array(site);
+                }
+                admit(language.form("step.fork"), site, "passes branches to join");
+                s.push(new Concrete(new Future<?>[intOf(n.value())]));
             }
             case Opcodes.CHECKCAST -> {
                 Value v = s.pop();
@@ -2731,12 +2857,16 @@ final class Evaluator {
                 if (v instanceof Sym sym && taintOf(v) == null && to != null && !to.isAssignableFrom(rawOf(sym.type()))) {
                     // a cast Java checks: a value of another class throws ClassCastException
                     if (to == String.class || to == Boolean.class) {
-                        s.guards.add(new JsNode.Call("ck", List.of(jsOf(v), new JsNode.Const(to == String.class ? "string" : "boolean"))));
+                        admit(language.form("cast.checked"), site, "casts a value to " + to.getSimpleName());
+                        s.guards.add(here(new JsNode.Call("ck", List.of(jsOf(v), new JsNode.Const(to == String.class ? "string" : "boolean")))));
                         s.push(new Sym(sym.expr(), to, sym.nullable()));
                     } else {
-                        s.push(owed(s, new Sym(new Expr.Tainted("casts a value to " + to.getSimpleName(), site), to, true), site));
+                        throw new Refused(site, "casts a value to " + to.getSimpleName() + ", which the server cannot check as Java does",
+                                "give the value its type where it comes from (a typed task method, or .as(" + to.getSimpleName()
+                                        + ".class)); a cast to String or Boolean compiles");
                     }
                 } else {
+                    admit(language.form("cast.known"), site, "casts a value");
                     s.push(v);
                 }
             }
@@ -2746,7 +2876,7 @@ final class Evaluator {
                     Class<?> to = loadOrNull(t.desc);
                     s.push(new Concrete(c.value() != null && to != null && to.isInstance(c.value()) ? 1 : 0));
                 } else {
-                    s.push(new Sym(new Expr.Tainted("tests a value's class (instanceof)", site), boolean.class, false));
+                    throw outside(site, "tests a value's class (instanceof)");
                 }
             }
         }
@@ -2757,62 +2887,59 @@ final class Evaluator {
     private void fieldInsn(Frame f, State s, FieldInsnNode fi, String site) {
         switch (fi.getOpcode()) {
             case Opcodes.GETSTATIC -> {
+                // A constant javac inlined is no read at all. What is left is read only where every
+                // host has the same value: an enum's constant, and the table javac makes for a
+                // switch on an enum. Any other static is the compiling host's own value.
                 java.lang.reflect.Field field = field(fi);
                 if (field != null && Modifier.isFinal(field.getModifiers())) {
-                    try {
-                        field.setAccessible(true);
-                        Object v = field.get(null);
-                        // read now only what cannot change: a map filled later is read when the code runs
-                        if (unchanging(v, 0) || field.getDeclaringClass().isSynthetic() || fi.name.startsWith("$")) {
-                            s.push(new Concrete(v instanceof Boolean b ? (b ? 1 : 0) : v instanceof Character c ? (int) c : v));
+                    boolean table = field.getDeclaringClass().isSynthetic() && fi.name.startsWith("$SwitchMap$");
+                    Language.Entry rule = field.isEnumConstant() ? language.form("field.enum")
+                            : table ? language.form("field.switch-table") : null;
+                    if (rule != null) {
+                        try {
+                            field.setAccessible(true);
+                            Object v = field.get(null);
+                            used.add(rule.key());
+                            s.push(new Concrete(v));
                             return;
+                        } catch (ReflectiveOperationException | RuntimeException e) {
+                            // refused below
                         }
-                    } catch (ReflectiveOperationException | RuntimeException e) {
-                        // read as Java's
                     }
                 }
-                notes.add(site + ": reads static field " + fi.name + ", which can differ between hosts");
-                s.push(new Sym(new Expr.Tainted("reads static field " + fi.name, site), typeOf(fi.desc), true));
+                if (fi.name.equals("$assertionsDisabled")) {
+                    throw new Refused(site, "an assert, which runs or not by how the JVM was started", "use if and throw");
+                }
+                throw new Refused(site, "reads static field " + fi.name + ", whose value is the compiling host's, not the code's",
+                        "use a constant javac inlines (a static final int, boolean or String set to a literal), write the value"
+                                + " where it is used, or pass it in the workflow's input");
             }
-            case Opcodes.PUTSTATIC -> {
-                s.pop();
-                notes.add(site + ": sets static field " + fi.name + ", which runs only when a glue task runs the code");
-            }
+            case Opcodes.PUTSTATIC -> throw new Refused(site, "sets static field " + fi.name + ": state that outlives a step",
+                    "keep what the workflow knows in local variables; " + SUGGEST_TASK);
             case Opcodes.GETFIELD -> {
                 Value owner = s.pop();
                 if (owner instanceof Concrete c && c.value() == instance) {
-                    Value written = s.fields.get(fi.name);
-                    if (written != null) {
-                        s.push(written);
-                        return;
-                    }
                     java.lang.reflect.Field field = field(fi);
                     try {
                         field.setAccessible(true);
                         Object v = field.get(instance);
                         if (v != null && TaskStubs.isStubClass(v.getClass().getName())) {
+                            admit(language.form("field.stub"), site, "reads a task stub from field " + fi.name);
                             s.push(new Concrete(v));
                             return;
                         }
                     } catch (ReflectiveOperationException | RuntimeException e) {
-                        // read as Java's
+                        // refused below
                     }
-                    s.push(new Sym(new Expr.Tainted("reads field " + fi.name + " of the workflow object", site), typeOf(fi.desc), true));
-                    return;
+                    throw new Refused(site, "reads field " + fi.name + " of the workflow object, whose value is the compiling host's",
+                            "a compiled workflow reads its task stubs from its fields and nothing else: pass the value in the"
+                                    + " workflow's input, or write it where it is used");
                 }
-                if (owner instanceof Concrete c && c.value() != null) {
-                    s.push(new Sym(new Expr.Tainted("reads a field of an object", site), typeOf(fi.desc), true));
-                    return;
-                }
-                s.push(owed(s, new Sym(new Expr.Tainted("reads a field", site), typeOf(fi.desc), true), site));
+                throw new Refused(site, "reads field " + fi.name + " of an object", "use a record and its accessors");
             }
-            default -> { // PUTFIELD
-                Value v = s.pop();
-                Value owner = s.pop();
-                if (owner instanceof Concrete c && c.value() == instance) {
-                    s.fields.put(fi.name, v);
-                }
-            }
+            default -> // PUTFIELD
+                throw new Refused(site, "sets field " + fi.name + ": state that changes", "use a local variable; "
+                        + SUGGEST_TASK);
         }
     }
 
@@ -2850,23 +2977,55 @@ final class Evaluator {
         }
     }
 
+    /** Lambdas being compiled that were called from inside a loop. */
+    private int loopCalls;
+
+    /**
+     * A step is written once where the code calls it, not once per turn of a Java loop: {@code
+     * forEach} and {@code fanOut} are the loops over steps. Read from the instructions, so it holds
+     * however the loop is laid out in the source.
+     */
+    private void notInALoop(Frame f, int pc, String site) {
+        if (f.flow.inLoop(pc) || loopCalls > 0) {
+            throw new Refused(site, "a loop that calls a task or the server is not compiled yet",
+                    "use forEach or fanOut, or keep this workflow native");
+        }
+    }
+
     private Value dispatch(Frame f, State s, int pc, MethodInsnNode mi, Value recv, Value[] args, Type[] argTypes, Type ret,
             String site, boolean testing) {
+        // a branch async started: read after join, as the value its code ended with
+        if (recv instanceof Concrete c && c.value() instanceof Branch<?> branch) {
+            if (mi.name.equals("resultNow") && args.length == 0) {
+                admit(language.form("call.branch"), site, "reads a branch");
+                return markers.valueOf(branch.read(site));
+            }
+            throw new Refused(site, "calls Future." + mi.name + " on a branch", "join the branch, then read it with resultNow()");
+        }
         // a lambda the code made, called: its body is compiled here
         if (recv instanceof Closure c) {
             if (testing) {
                 throw new NeedsJava("calls a lambda in a condition", site);
             }
+            admit(language.form("call.lambda"), site, "calls a lambda");
             Object[] real = new Object[args.length];
             for (int i = 0; i < args.length; i++) {
                 real[i] = markers.objectOf(args[i]);
             }
-            return fromJava(callClosure(c, real), ret);
+            boolean looped = f.flow.inLoop(pc);
+            loopCalls += looped ? 1 : 0;
+            try {
+                return fromJava(callClosure(c, real), ret);
+            } finally {
+                loopCalls -= looped ? 1 : 0;
+            }
         }
         // a task, through its stub
         if (recv instanceof Concrete c && c.value() != null && TaskStubs.isStubClass(c.value().getClass().getName())) {
             Method m = workerMethod(c.value().getClass(), mi);
             if (m != null) {
+                admit(language.form("call.task"), site, "calls a task");
+                notInALoop(f, pc, site);
                 // the method is never run: its arguments are only encoded, so any value can be a marker
                 Object[] real = new Object[args.length];
                 for (int i = 0; i < args.length; i++) {
@@ -2874,14 +3033,16 @@ final class Evaluator {
                     // the JVM holds a char as its code: a worker, native or Java, is passed the character
                     Value arg = charOutIfChar(args[i], param);
                     real[i] = arg instanceof Concrete k ? toJava(k.value(), param)
-                            : arg instanceof Fresh fr ? realCollection(fr, site)
-                            : arg instanceof Sym sym ? numberMarker(sym, param)
+                            : arg instanceof Sym sym ? markers.of((Sym) wire(sym))
                             : refuseValue(site, "a lambda or an unfinished object");
                 }
                 Command call;
                 try {
                     call = TaskStubs.taskCommand(m, real);
                 } catch (IllegalArgumentException e) {
+                    if (Refused.within(e) != null) {
+                        throw Refused.within(e);
+                    }
                     throw new Refused(site, "passes a value a task's input cannot hold (" + e.getMessage() + ")",
                             "pass a plain value: a record, a list, a map, text or a number");
                 }
@@ -2897,31 +3058,51 @@ final class Evaluator {
             if (testing) {
                 throw new NeedsJava("calls the SDK in a condition", site);
             }
+            admit(language.step(mi.owner, mi.name, mi.desc), site, "calls " + simple(mi.owner) + "." + mi.name);
+            notInALoop(f, pc, site);
             return sdk(f, s, pc, mi, recv, args, ret, site);
         }
-        // a list or map built here
-        if (recv instanceof Fresh fr) {
-            return fresh(fr, mi, args, s, site);
+        // a value the server cannot read, used: refused for what it is, not for the call
+        for (Value v : recv == null ? List.of(args) : java.util.stream.Stream.concat(java.util.stream.Stream.of(recv), Arrays.stream(args)).toList()) {
+            Expr.Tainted t = taintOf(v);
+            if (t != null) {
+                throw new Refused(t.site() != null ? t.site() : site, t.why(), SUGGEST_TASK);
+            }
         }
         Class<?> owner = loadOrNull(mi.owner);
         if (owner != null && owner.isRecord() && recv instanceof Sym sym && args.length == 0) {
             Value read = recordRead(owner, mi, sym, s, site);
             if (read != null) {
+                admit(language.form("call.record"), site, "reads a record's component");
                 return read;
             }
+            if (!plainRecord(owner)) {
+                throw new Refused(site, "reads " + owner.getSimpleName() + ", a record with its own constructor, accessors or"
+                        + " getters, or a Jackson annotation: its JSON form is not its components",
+                        "make it a plain record (components only), or read it in a task");
+            }
         }
-        if (owner != null && owner.isEnum() && recv instanceof Sym sym && taintOf(recv) == null) {
-            if (mi.name.equals("ordinal") && plainEnum(owner)) {
-                guardNotNull(s, recv);
-                return js(ordinal(owner, sym), int.class, recv);
-            }
-            if (mi.name.equals("name") && plainEnum(owner)) {
-                guardNotNull(s, recv);
-                return new Sym(sym.expr(), String.class, false);
-            }
+        // a constant of a plain enum: its name and its position are the code's own, the same on every host
+        boolean enumText = args.length == 0 && (mi.name.equals("ordinal") || mi.name.equals("name") || mi.name.equals("toString"));
+        if (owner != null && owner.isEnum() && recv instanceof Sym && mi.name.equals("ordinal") && args.length == 0
+                && !javacEnumSwitch(mi)) {
+            // a position among the constants is no value of the language: javac's switch on an enum
+            // reads it, as the key of its table, and nothing else may
+            throw new Refused(site, "reads the position of an enum value (ordinal), which is not in the compiled workflow language",
+                    "switch on the enum, or compare it with ==");
+        }
+        if (owner != null && owner.isEnum() && recv instanceof Concrete c && c.value() instanceof Enum<?> constant && enumText
+                && plainEnum(owner)) {
+            admit(language.form("call.enum.constant"), site, "calls " + mi.name + " on an enum constant");
+            return new Concrete(mi.name.equals("ordinal") ? (Object) constant.ordinal() : constant.name());
+        }
+        if (owner != null && owner.isEnum() && recv instanceof Sym sym && taintOf(recv) == null && enumText && plainEnum(owner)) {
+            admit(language.form("call.enum.value"), site, "calls " + mi.name + " on an enum");
+            guardNotNull(s, recv);
+            return mi.name.equals("ordinal") ? js(ordinal(owner, sym), int.class, recv) : new Sym(sym.expr(), String.class, false);
         }
         // a lambda or method reference that calls a task, run by Java code: the compiler does not
-        // follow it there, and the glue task would find a call the graph does not have
+        // follow it there
         if (recv instanceof Concrete rc && rc.value() != null && durableRefs.containsKey(rc.value())) {
             throw new Refused(site, "calls a task through a method reference (" + durableRefs.get(rc.value()) + ")",
                     "call the task's method directly");
@@ -2935,30 +3116,30 @@ final class Evaluator {
         }
         Value pure = Pure.call(this, s, mi, owner, recv, args, ret, site);
         if (pure != null) {
-            if (pure instanceof Sym ps && ps.expr() instanceof Expr.Tainted t && (t.site() == null || t.site().equals(site))) {
-                owe(s, t.why() + " at " + site); // Java runs it: on null, or where it throws
-            }
             return pure;
         }
-        if (!logs(mi.owner)) {
-            owe(s, "calls " + simple(mi.owner) + "." + mi.name + " at " + site);
+        // any other call: there is no host to run it
+        String call = simple(mi.owner) + "." + mi.name;
+        if (mi.owner.equals("java/io/PrintStream") || mi.owner.startsWith("org/slf4j/") || mi.owner.equals("java/util/logging/Logger")
+                || mi.owner.equals("java/lang/System$Logger") || mi.owner.startsWith("org/apache/logging/log4j/")) {
+            throw new Refused(site, "logs with " + call + ", which no host would run: the server runs a compiled workflow, not Java",
+                    "remove it, or log in a task");
         }
-        if (ret.getSort() == Type.VOID) {
-            notes.add(site + ": calls " + simple(mi.owner) + "." + mi.name
-                    + ", which runs only when a glue task runs the code");
-            for (Value a : args) {
-                if (a instanceof Fresh fr) {
-                    s.replace(fr, new Sym(new Expr.Tainted("a list or map passed to " + mi.name, site), fr.javaType, true));
-                }
-            }
-            return null;
+        if (recv instanceof Concrete c && c.value() == instance || mi.owner.equals(Type.getInternalName(spec.type))) {
+            throw new Refused(site, "calls " + call + ", a method of the workflow's own class, which is not compiled yet",
+                    "write its code where it is called, or make it a task");
         }
-        Expr.Tainted why = new Expr.Tainted("calls " + simple(mi.owner) + "." + mi.name, site);
-        if (recv != null && !(recv instanceof Concrete c && c.value() == instance)) {
-            // the call may change its receiver: from here the receiver is Java's
-            s.replace(recv, new Sym(why, typeOf(recv), true));
+        // a method the language has, in a form it does not: the conditions its rule admits it under
+        Language.Entry listed = language.call(mi.owner, mi.name, mi.desc);
+        if (listed == null && owner != null && owner.isEnum() && mi.name.equals("equals")) {
+            listed = language.form("call.enum.equals");
         }
-        return new Sym(why, typeOf(ret.getDescriptor()), true);
+        if (listed != null) {
+            String conditions = language.conditions(listed, mi.name);
+            throw new Refused(site, "calls " + call + " in a form a compiled workflow does not have",
+                    (conditions.isEmpty() ? "" : "it is admitted when " + conditions + ": ") + SUGGEST_TASK);
+        }
+        throw new Refused(site, "calls " + call + ", which is not in the compiled workflow language", NOT_IN_LANGUAGE);
     }
 
     /** A record's component read through its accessor: a path, when the record holds what it was given. */
@@ -2985,56 +3166,7 @@ final class Evaluator {
         return null;
     }
 
-    private Value fresh(Fresh fr, MethodInsnNode mi, Value[] args, State s, String site) {
-        if (fr.held && !Set.of("size", "isEmpty", "get", "contains", "containsKey").contains(mi.name)) {
-            throw new Refused(site, "changes a list or map after putting it in a record or another collection",
-                    "finish the list before you make the record");
-        }
-        for (Value a : args) {
-            if (a instanceof Fresh inner) {
-                inner.held = true;
-            }
-        }
-        switch (mi.name) {
-            case "add" -> {
-                if (args.length == 1 && !fr.map) {
-                    fr.items.add(args[0]);
-                    return new Concrete(1);
-                }
-            }
-            case "put" -> {
-                if (args.length == 2 && fr.map && args[0] instanceof Concrete k) {
-                    Value prev = fr.entries.put(k.value(), args[1]);
-                    return prev == null ? new Concrete(null) : prev;
-                }
-            }
-            case "size" -> {
-                return new Concrete(fr.map ? fr.entries.size() : fr.items.size());
-            }
-            case "isEmpty" -> {
-                return new Concrete(fr.map ? (fr.entries.isEmpty() ? 1 : 0) : (fr.items.isEmpty() ? 1 : 0));
-            }
-            case "get" -> {
-                if (args.length == 1 && args[0] instanceof Concrete k) {
-                    if (fr.map) {
-                        Value v = fr.entries.get(k.value());
-                        return v == null ? new Concrete(null) : v;
-                    }
-                    int i = intOf(k.value());
-                    if (i >= 0 && i < fr.items.size()) {
-                        return fr.items.get(i);
-                    }
-                }
-            }
-            default -> {}
-        }
-        Expr.Tainted why = new Expr.Tainted("changes a list or map with " + mi.name, site);
-        owe(s, why.why() + " at " + site);
-        s.replace(fr, new Sym(why, fr.javaType, true));
-        return Type.getReturnType(mi.desc).getSort() == Type.VOID ? null : new Sym(why, Object.class, true);
-    }
-
-    /** {@code new X(...)}: a record of values, a fresh list or map, an exception, or Java's object. */
+    /** {@code new X(...)}: a plain record of values, or a JDK or SDK exception to throw. Nothing else is made. */
     private void construct(Frame f, State s, MethodInsnNode mi, Value recv, Value[] args, String site) {
         if (!(recv instanceof Uninit u)) {
             return; // a constructor calling its superclass's
@@ -3042,36 +3174,59 @@ final class Evaluator {
         Class<?> type = loadOrNull(u.internalName());
         Value made;
         if (type == null) {
-            made = owed(s, new Sym(new Expr.Tainted("makes a " + simple(u.internalName()), site), Object.class, false), site);
-        } else if (args.length == 0 && (type == ArrayList.class || type == java.util.LinkedList.class)) {
-            made = new Fresh(false, type);
-        } else if (args.length == 0 && (type == HashMap.class || type == LinkedHashMap.class || type == java.util.TreeMap.class)) {
-            made = new Fresh(true, type);
-        } else if (Throwable.class.isAssignableFrom(type) && (type.getName().startsWith("java.") || type.getName().startsWith(SDK_PACKAGE))) {
+            throw outside(site, "makes a new " + simple(u.internalName()));
+        } else if (java.util.Collection.class.isAssignableFrom(type) || Map.class.isAssignableFrom(type)) {
+            throw new Refused(site, "makes a new " + type.getSimpleName() + ", a list or map that can change after it is made",
+                    "use List.of(...) or Map.of(...), or build it in a task");
+        } else if (Throwable.class.isAssignableFrom(type)) {
+            if (!type.getName().startsWith("java.") && !type.getName().startsWith(SDK_PACKAGE)) {
+                throw new Refused(site, "makes a new " + type.getSimpleName() + ", an exception class of your own, whose constructor the"
+                        + " compiler does not run", "throw a JDK exception (IllegalStateException) or the SDK's WorkflowFailedException");
+            }
+            admit(language.make(u.internalName(), mi.desc), site, "makes a new " + type.getSimpleName() + " this way");
             made = newReal(type, mi, args, site);
         } else if (type.isRecord() && plainRecord(type) && isCanonical(type, mi.desc)) {
+            admit(language.form("new.record"), site, "makes a new record");
             if (Arrays.stream(args).allMatch(a -> a instanceof Concrete)) {
                 made = newReal(type, mi, args, site);
             } else {
                 LinkedHashMap<String, Expr> fields = new LinkedHashMap<>();
+                Set<String> maybeNull = new LinkedHashSet<>();
                 RecordComponent[] rcs = type.getRecordComponents();
                 for (int i = 0; i < rcs.length; i++) {
                     Value a = args[i];
                     if (a instanceof Concrete c && c.value() == null) {
-                        continue; // native encoding leaves out nulls
+                        continue; // the encoder leaves out a null component
                     }
-                    if (a instanceof Fresh held) {
-                        held.held = true; // the record holds the list itself: what is added later is in it too
+                    String name = MethodRefs.propertyName(rcs[i].getAccessor());
+                    fields.put(name, exprOf(a, rcs[i].getGenericType(), site));
+                    if (a instanceof Sym sym && sym.nullable() && !rcs[i].getType().isPrimitive()) {
+                        maybeNull.add(name); // left out when it is null as the workflow runs
                     }
-                    fields.put(MethodRefs.propertyName(rcs[i].getAccessor()), exprOf(a, rcs[i].getGenericType(), site));
                 }
-                made = new Sym(new Expr.Obj(fields), type, false);
+                Expr.Obj obj = new Expr.Obj(fields);
+                if (!maybeNull.isEmpty()) {
+                    nullable.put(obj, maybeNull);
+                }
+                made = new Sym(obj, type, false);
             }
+        } else if (type.isRecord()) {
+            throw new Refused(site, "makes a new " + type.getSimpleName() + ", a record with its own constructor, accessors or getters, or a"
+                    + " Jackson annotation: its JSON form is not its components",
+                    "make it a plain record (components only), or build it in a task");
         } else {
-            made = owed(s, new Sym(new Expr.Tainted("makes a " + type.getSimpleName(), site), type, false), site);
+            throw new Refused(site, "makes a new " + type.getSimpleName() + ", an object the server has no form for",
+                    "a compiled workflow makes plain records, List.of(...) and Map.of(...): " + SUGGEST_TASK);
         }
         s.replace(u, made);
     }
+
+    /**
+     * Records made here with components that may be null as the workflow runs, by the object the
+     * server builds for each: the encoder leaves a null component out, so the server drops those
+     * keys when their values are null, before the record is written anywhere.
+     */
+    private final Map<Expr.Obj, Set<String>> nullable = new IdentityHashMap<>();
 
     private Value newReal(Class<?> type, MethodInsnNode mi, Value[] args, String site) {
         try {
@@ -3080,31 +3235,36 @@ final class Evaluator {
             ctor.setAccessible(true);
             return new Concrete(ctor.newInstance(javaArgs(args, params, site)));
         } catch (InvocationTargetException e) {
-            return owed(null, new Sym(new Expr.Tainted("makes a " + type.getSimpleName() + ", which throws", site), type, false), site);
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            return owed(null, new Sym(new Expr.Tainted("makes a " + type.getSimpleName(), site), type, false), site);
+            throw new Refused(site, "makes a new " + type.getSimpleName() + ", whose constructor throws " + e.getCause(), "fix its arguments");
+        } catch (ReflectiveOperationException e) {
+            throw outside(site, "makes a new " + type.getSimpleName() + " in a way the compiler cannot (" + e + ")");
         }
     }
 
     /** A value as part of a server object or list. */
-    private Expr exprOf(Value v, java.lang.reflect.Type type, String site) {
-        v = charOutIfChar(v, type);
+    Expr exprOf(Value v, java.lang.reflect.Type type, String site) {
+        v = wire(charOutIfChar(v, type));
         return switch (v) {
             case Concrete c -> new Expr.Lit(Json.plain(c.value() instanceof Integer i && type == boolean.class ? i != 0 : c.value()));
-            case Sym s -> s.expr();
-            case Fresh fr -> {
-                if (fr.map) {
-                    LinkedHashMap<String, Expr> m = new LinkedHashMap<>();
-                    fr.entries.forEach((k, x) -> m.put(String.valueOf(k), exprOf(x, Object.class, site)));
-                    yield new Expr.Obj(m);
+            case Sym s -> {
+                if (computedDouble(s)) {
+                    throw new Refused(site, "puts a double the workflow computed into a value, which the server would write as 3 where"
+                            + " Java writes 3.0", "compute it in a task; a compiled workflow can compare a double it computes, and"
+                            + " pass on one it was given");
                 }
-                yield new Expr.Arr(fr.items.stream().map(x -> exprOf(x, Object.class, site)).toList());
+                yield s.expr();
             }
-            default -> new Expr.Tainted("a lambda or an unfinished object inside a value", site);
+            default -> throw new Refused(site, "puts a lambda or an unfinished object inside a value", null);
         };
     }
 
     private Value sdk(Frame f, State s, int pc, MethodInsnNode mi, Value recv, Value[] args, Type ret, String site) {
+        if (recv == null && mi.owner.equals(CONDUCTOR) && mi.name.equals("forEach")) {
+            return forEach(f, s, pc, args, site);
+        }
+        if (recv == null && mi.owner.equals(CONDUCTOR) && mi.name.equals("fanOut")) {
+            return fanOut(f, s, pc, args, site);
+        }
         Method m = MethodRefs.method(spec.type.getClassLoader(), new Handle(
                 mi.getOpcode() == Opcodes.INVOKESTATIC ? Opcodes.H_INVOKESTATIC : Opcodes.H_INVOKEVIRTUAL, mi.owner, mi.name, mi.desc,
                 mi.itf));
@@ -3144,9 +3304,6 @@ final class Evaluator {
             if (cause instanceof Command.Capture cap) {
                 return emitCall(cap.command);
             }
-            if (cause instanceof CaptureStop stop) {
-                throw stop; // a call found inside what the SDK ran: its frontier, as any other
-            }
             if (cause instanceof Refused || cause instanceof NeedsJava || cause instanceof EndedHere) {
                 throw (RuntimeException) cause;
             }
@@ -3177,7 +3334,6 @@ final class Evaluator {
             real[i] = switch (v) {
                 case Concrete c -> toJava(c.value(), p);
                 case Closure c -> c.iface() != null && p.isInterface() ? proxy(c, p) : refuseValue(site, "a lambda");
-                case Fresh fr -> realCollection(fr, site);
                 case Uninit u -> refuseValue(site, "an unfinished object");
                 case Sym sym when sym.expr() instanceof Expr.Obj o && p.isAssignableFrom(LinkedHashMap.class) -> realObject(o);
                 case Sym sym when sym.expr() instanceof Expr.Arr a && p.isAssignableFrom(ArrayList.class) -> realList(a);
@@ -3219,17 +3375,6 @@ final class Evaluator {
         };
     }
 
-    private Object realCollection(Fresh fr, String site) {
-        if (fr.map) {
-            Map<Object, Object> m = new LinkedHashMap<>();
-            fr.entries.forEach((k, v) -> m.put(k, markers.objectOf(v)));
-            return m;
-        }
-        List<Object> l = new ArrayList<>();
-        fr.items.forEach(v -> l.add(markers.objectOf(v)));
-        return l;
-    }
-
     /** A lambda the code made, as the interface the SDK expects: calling it compiles its body. */
     private Object proxy(Closure c, Class<?> iface) {
         return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[] {iface}, (p, m, a) -> {
@@ -3254,6 +3399,12 @@ final class Evaluator {
             args[i] = s.pop();
         }
         String bsm = indy.bsm.getOwner();
+        Language.Entry callSite = language.bootstrap(bsm, indy.bsm.getName());
+        if (callSite == null) {
+            throw outside(site, "uses " + simple(bsm) + "." + indy.bsm.getName() + " (a pattern switch, a record's own toString or equals,"
+                    + " or another dynamic call)");
+        }
+        used.add(callSite.key());
         if (bsm.equals("java/lang/invoke/StringConcatFactory") && indy.bsm.getName().equals("makeConcatWithConstants")) {
             s.push(concat((String) indy.bsmArgs[0], Arrays.copyOfRange(indy.bsmArgs, 1, indy.bsmArgs.length), args, argTypes, site));
             return;
@@ -3269,6 +3420,7 @@ final class Evaluator {
                 Object real = realLambda(f, indy, args, site);
                 if (callsTasks(impl, 0)) {
                     durableRefs.put(real, impl.getName()); // the SDK may read it (child, startWorkflow); code may not run it
+                    taskRefs.put(real, impl);
                 }
                 s.push(new Concrete(real));
                 return;
@@ -3276,12 +3428,14 @@ final class Evaluator {
             s.push(new Closure(impl, List.of(args), iface, indy.name));
             return;
         }
-        s.push(owed(s, new Sym(new Expr.Tainted("a dynamic call (" + simple(bsm) + ")", site),
-                typeOf(Type.getReturnType(indy.desc).getDescriptor()), true), site));
+        throw outside(site, "uses " + simple(bsm) + "." + indy.bsm.getName() + " (a pattern switch, a record's own toString or equals,"
+                + " or another dynamic call)");
     }
 
     /** Method references, made for real, to methods that call tasks: what each names. */
     private final Map<Object, String> durableRefs = new IdentityHashMap<>();
+    /** The same references, with the method each names: a forEach's or a fanOut's task is read from it. */
+    private final Map<Object, Handle> taskRefs = new IdentityHashMap<>();
 
     /**
      * Whether a method calls a task: it is a {@code @WorkerTask} method, a workflow, the SDK's, or
@@ -3383,6 +3537,9 @@ final class Evaluator {
                 Value v = args[a];
                 Type t = types[a++];
                 if (v instanceof Concrete cv) {
+                    if (cv.value() instanceof Double || cv.value() instanceof Float) {
+                        throw notText(cv.value().getClass(), site); // its text changed between Java releases
+                    }
                     lit.append(String.valueOf(toJava(cv.value(), loadType(t))));
                 } else {
                     allConcrete = false;
@@ -3396,10 +3553,9 @@ final class Evaluator {
                     Expr e = textValue(v, t, site);
                     if (!(e instanceof Expr.Tainted) && carriesText(v, t)) {
                         if (textInside(v)) {
-                            e = new Expr.Tainted("writes a collection of text into text", site);
-                        } else {
-                            asTemplate = false;
+                            throw notText(rawOf(((Sym) v).type()), site);
                         }
+                        asTemplate = false;
                     }
                     parts.add(e);
                 }
@@ -3425,14 +3581,22 @@ final class Evaluator {
         }
         // made in JavaScript, as Java concatenates: also "" + x alone, which as a template that is
         // one ${...} would be the value itself, raw (a null stays null, a number a number)
+        return new Sym(new Expr.Js(textJs(parts)), String.class, false);
+    }
+
+    /** Text as JavaScript makes it: its parts, each as text, joined. */
+    private static JsNode textJs(List<Object> parts) {
         JsNode node = null;
         for (Object part : parts) {
             JsNode p = part instanceof String str ? new JsNode.Const(str)
                     : part instanceof Expr.Js js ? js.node()
+                    // text built earlier with a part JavaScript computes: the server cannot fill that
+                    // template in by itself, so it is made of its own parts here
+                    : part instanceof Expr.Tmpl inner && !Expr.placeable(inner) ? textJs(inner.parts())
                     : new JsNode.Call("str", List.of(new JsNode.Bind((Expr) part)));
             node = node == null ? p : new JsNode.Op("+", node, p);
         }
-        return new Sym(new Expr.Js(node), String.class, false);
+        return node == null ? new JsNode.Const("") : node;
     }
 
     /** Whether a value written into text is itself text, which may hold $${. */
@@ -3456,7 +3620,7 @@ final class Evaluator {
             }
             Sym typed = rawOf(s.type()) == Object.class && t.getSort() != Type.OBJECT ? new Sym(s.expr(), loadType(t), s.nullable()) : s;
             if (!templateSafe(typed)) {
-                return new Expr.Tainted("writes a " + rawOf(typed.type()).getSimpleName() + " into text", site);
+                throw notText(rawOf(typed.type()), site);
             }
             if (s.expr() instanceof Expr.Js js) {
                 // javac computes a boolean as 1 or 0 and a char as its code: the text is Java's
@@ -3465,7 +3629,7 @@ final class Evaluator {
             }
             return s.expr();
         }
-        return new Expr.Tainted("writes an object into text", site);
+        throw notText(Object.class, site);
     }
 
     // ------------------------------------------------------------------ values and types
@@ -3570,7 +3734,7 @@ final class Evaluator {
             }
         }
         if (current != null && canFail(node)) {
-            current.guards.add(node);
+            current.guards.add(here(node));
         }
         return new Sym(new Expr.Js(node), type, false);
     }
@@ -3590,7 +3754,7 @@ final class Evaluator {
     }
 
     private JsNode ordinalChain(Object[] constants, Sym v) {
-        JsNode out = new JsNode.Call("fail", List.of());
+        JsNode out = new JsNode.Call("fail", List.of(new JsNode.Const("IllegalArgumentException: not a constant of the enum")));
         JsNode read = new JsNode.Call("nn", List.of(jsOf(v)));
         for (int i = constants.length - 1; i >= 0; i--) {
             out = new JsNode.Cond(new JsNode.Op("===", read, new JsNode.Const(String.valueOf(Json.plain(constants[i])))),
@@ -3600,17 +3764,7 @@ final class Evaluator {
     }
 
     static Expr.Tainted taintOf(Value v) {
-        if (v instanceof Sym s) {
-            return Expr.taint(s.expr());
-        }
-        if (v instanceof Fresh fr) {
-            for (Value x : fr.map ? fr.entries.values() : fr.items) {
-                if (taintOf(x) != null) {
-                    return taintOf(x);
-                }
-            }
-        }
-        return null;
+        return v instanceof Sym s ? Expr.taint(s.expr()) : null;
     }
 
     private static Boolean knownNull(Value v) {
@@ -3722,7 +3876,6 @@ final class Evaluator {
         return switch (v) {
             case Sym s -> s.type();
             case Concrete c -> c.value() == null ? Object.class : c.value().getClass();
-            case Fresh fr -> fr.javaType;
             default -> Object.class;
         };
     }
@@ -3777,13 +3930,23 @@ final class Evaluator {
     /** A record that holds exactly what it is given: no logic, no Jackson annotation but names. */
     boolean plainRecord(Class<?> type) {
         return plainRecords.computeIfAbsent(type, t -> {
-            if (jacksonAnnotated(t)) {
+            if (jacksonAnnotated(t) || supertypesAnnotated(t)) {
                 return false;
             }
+            List<String> components = new ArrayList<>();
             for (RecordComponent rc : t.getRecordComponents()) {
                 if (jacksonAnnotated(rc) || jacksonAnnotated(rc.getAccessor())) {
                     return false;
                 }
+                components.add(MethodRefs.propertyName(rc.getAccessor()));
+            }
+            try {
+                // what the encoder writes is the components and nothing else: no getter of the record's own
+                if (!new java.util.HashSet<>(jsonProperties(t)).equals(new java.util.HashSet<>(components))) {
+                    return false;
+                }
+            } catch (RuntimeException e) {
+                return false;
             }
             try {
                 ClassNode node = classNode(t);
@@ -3803,6 +3966,23 @@ final class Evaluator {
                 return false;
             }
         });
+    }
+
+    /** A Jackson annotation on an interface the type implements, or on one of its methods: it changes the JSON too. */
+    private static boolean supertypesAnnotated(Class<?> type) {
+        Deque<Class<?>> todo = new ArrayDeque<>(List.of(type.getInterfaces()));
+        Set<Class<?>> seen = new java.util.HashSet<>();
+        while (!todo.isEmpty()) {
+            Class<?> c = todo.pop();
+            if (!seen.add(c)) {
+                continue;
+            }
+            if (jacksonAnnotated(c) || Arrays.stream(c.getDeclaredMethods()).anyMatch(Evaluator::jacksonAnnotated)) {
+                return true;
+            }
+            todo.addAll(List.of(c.getInterfaces()));
+        }
+        return false;
     }
 
     private static boolean isCanonical(Class<?> record, String desc) {
@@ -3847,10 +4027,98 @@ final class Evaluator {
         return true;
     }
 
-    /** An enum written by its name: no Jackson annotation on it or its constants. */
+    /** An enum written by its name, as JSON and as text: no Jackson annotation on it or its constants, no toString of its own. */
+    /** The next instruction that is code: not a label, a line number or a frame. */
+    static AbstractInsnNode nextCode(AbstractInsnNode x) {
+        AbstractInsnNode n = x.getNext();
+        while (n != null && n.getOpcode() < 0) {
+            n = n.getNext();
+        }
+        return n;
+    }
+
+    /** The code instruction before this one. */
+    static AbstractInsnNode previousCode(AbstractInsnNode x) {
+        AbstractInsnNode p = x.getPrevious();
+        while (p != null && p.getOpcode() < 0) {
+            p = p.getPrevious();
+        }
+        return p;
+    }
+
+    /**
+     * Whether a call of {@code ordinal()} is javac's switch on an enum: the position is read only as
+     * the switch's key, directly (an enum of the same source file) or through the table javac makes
+     * ({@code $SwitchMap$...[e.ordinal()]}). The switch is then on the enum itself, which is in the
+     * language.
+     */
+    static boolean javacEnumSwitch(MethodInsnNode ordinal) {
+        AbstractInsnNode next = nextCode(ordinal);
+        if (next != null && next.getOpcode() == Opcodes.IALOAD) {
+            next = nextCode(next);
+        }
+        return next instanceof TableSwitchInsnNode || next instanceof LookupSwitchInsnNode;
+    }
+
+    /**
+     * Whether a call of {@code String.hashCode()} is javac's switch on a String: the hash is read
+     * only as the key of a switch, and every case of that switch begins by comparing the same text
+     * with {@code equals} to a constant of that hash. The switch is then on the text itself, which
+     * is in the language; the hash only finds the case sooner.
+     */
+    static boolean javacStringSwitch(MethodInsnNode hash) {
+        if (!(previousCode(hash) instanceof VarInsnNode text) || text.getOpcode() != Opcodes.ALOAD) {
+            return false;
+        }
+        AbstractInsnNode next = nextCode(hash);
+        List<LabelNode> labels = new ArrayList<>();
+        List<Integer> keys = new ArrayList<>();
+        LabelNode otherwise;
+        if (next instanceof LookupSwitchInsnNode ls) {
+            labels.addAll(ls.labels);
+            keys.addAll(ls.keys);
+            otherwise = ls.dflt;
+        } else if (next instanceof TableSwitchInsnNode ts) {
+            for (int i = 0; i < ts.labels.size(); i++) {
+                labels.add(ts.labels.get(i));
+                keys.add(ts.min + i);
+            }
+            otherwise = ts.dflt;
+        } else {
+            return false;
+        }
+        for (int i = 0; i < labels.size(); i++) {
+            if (labels.get(i) == otherwise) {
+                continue; // a gap in a table: no case has that hash
+            }
+            AbstractInsnNode load = nextCode(labels.get(i));
+            AbstractInsnNode constant = load == null ? null : nextCode(load);
+            AbstractInsnNode equals = constant == null ? null : nextCode(constant);
+            boolean confirmed = load instanceof VarInsnNode v && v.getOpcode() == Opcodes.ALOAD && v.var == text.var
+                    && constant instanceof LdcInsnNode ldc && ldc.cst instanceof String c && c.hashCode() == keys.get(i)
+                    && equals instanceof MethodInsnNode m && m.owner.equals("java/lang/String") && m.name.equals("equals")
+                    && m.desc.equals("(Ljava/lang/Object;)Z");
+            if (!confirmed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static boolean plainEnum(Class<?> type) {
         if (jacksonAnnotated(type)) {
             return false;
+        }
+        // its text is its name: Java writes a constant into text with toString, which an enum (or
+        // one constant's own body) may override, where the server has only the name
+        for (Object constant : type.getEnumConstants()) {
+            try {
+                if (constant.getClass().getMethod("toString").getDeclaringClass() != Enum.class) {
+                    return false;
+                }
+            } catch (NoSuchMethodException ex) {
+                return false;
+            }
         }
         for (var f : type.getDeclaredFields()) {
             if (f.isEnumConstant() && jacksonAnnotated(f)) {

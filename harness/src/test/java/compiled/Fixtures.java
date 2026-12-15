@@ -14,10 +14,8 @@ package compiled;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.concurrent.Future;
 
 import org.conductoross.conductor.sdk.Functions;
 import org.conductoross.conductor.sdk.Workflow;
@@ -25,9 +23,12 @@ import org.conductoross.conductor.sdk.Workflow;
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
-import com.fasterxml.jackson.annotation.JsonAlias;
 import tools.jackson.databind.ObjectMapper;
 
+import static org.conductoross.conductor.sdk.Conductor.async;
+import static org.conductoross.conductor.sdk.Conductor.fanOut;
+import static org.conductoross.conductor.sdk.Conductor.forEach;
+import static org.conductoross.conductor.sdk.Conductor.join;
 import static org.conductoross.conductor.sdk.Conductor.sleep;
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
 import static org.conductoross.conductor.sdk.Conductor.task;
@@ -61,9 +62,38 @@ public final class Fixtures {
             return text;
         }
 
+        /** Whatever it is given, as text: a list, a map, or a record as its fields. */
+        @WorkerTask("cf_show")
+        public String show(@InputParam("value") Object value) {
+            return String.valueOf(value);
+        }
+
         @WorkerTask("cf_count")
         public int count(@InputParam("text") String text) {
             return text == null ? -1 : text.length();
+        }
+
+        @WorkerTask("cf_total")
+        public long total(@InputParam("count") long count) {
+            return count * 2;
+        }
+
+        /** A JSON value as text, an object's keys in order: the order they arrive in is not part of the value. */
+        @WorkerTask("cf_sorted")
+        public String sorted(@InputParam("value") Object value) {
+            return String.valueOf(sort(value));
+        }
+
+        private static Object sort(Object value) {
+            if (value instanceof Map<?, ?> map) {
+                Map<String, Object> byKey = new java.util.TreeMap<>();
+                map.forEach((k, v) -> byKey.put(String.valueOf(k), sort(v)));
+                return byKey;
+            }
+            if (value instanceof List<?> list) {
+                return list.stream().map(Tasks::sort).toList();
+            }
+            return value;
         }
 
         /** Whatever JSON it is given: a worker of another team, whose output the code decodes. */
@@ -112,7 +142,35 @@ public final class Fixtures {
         public String fail(@InputParam("why") String why) {
             throw new IllegalStateException(why);
         }
+
+        @WorkerTask("cf_price")
+        public Priced price(@InputParam("line") Line line) {
+            return new Priced(line.sku(), line.quantity() * line.price(), line.quantity() > 10);
+        }
+
+        /** The priced lines as text, read as the records they are (the order of a JSON object's keys is not part of it). */
+        @WorkerTask("cf_summary")
+        public String summary(@InputParam("priced") List<Priced> priced) {
+            StringBuilder out = new StringBuilder();
+            for (Priced p : priced) {
+                out.append(p.sku()).append('=').append(p.total()).append(p.bulk() ? "* " : " ");
+            }
+            return out.toString().trim();
+        }
+
+        /** Fails on the text "bad", and says what it was given otherwise. */
+        @WorkerTask(value = "cf_strict", retryCount = 0)
+        public String strict(@InputParam("text") String text) {
+            if ("bad".equals(text)) {
+                throw new IllegalStateException("cannot take " + text);
+            }
+            return "took " + text;
+        }
     }
+
+    public record Line(String sku, int quantity, double price) {}
+
+    public record Priced(String sku, double total, boolean bulk) {}
 
     public enum Region { EU, US, APAC }
 
@@ -200,34 +258,32 @@ public final class Fixtures {
         }
     }
 
-    // ------------------------------------------------------------------ a regex: glue decides
+    // ------------------------------------------------------------------ doubles
 
-    public static class Glue {
-        private static final Pattern CODE = Pattern.compile("\\[(\\w+)\\]");
+    public record Rated(double rate, Double boxed, String label) {}
+
+    /** A double is compared in the workflow, and passed on as it arrived: in a record, a list and the output. */
+    public static class Doubles {
         private final Tasks tasks;
 
-        public Glue(Tasks tasks) {
+        public Doubles(Tasks tasks) {
             this.tasks = tasks;
         }
 
-        @Workflow(name = "cf_glue_native")
-        public String nativeRun(@InputParam("text") String text) {
-            String reply = tasks.echo(text);
-            Matcher m = CODE.matcher(reply);
-            if (m.find()) {
-                return tasks.shout(m.group(1));
-            }
-            return tasks.greet("no code in " + reply);
+        @Workflow(name = "cf_doubles_native")
+        public Rated nativeRun(@InputParam("rate") double rate) {
+            String band = rate > 1.5 ? "high" : -rate < 0 ? "low" : "none";
+            tasks.show(List.of(rate, band));
+            tasks.show(Map.of("rate", rate));
+            return new Rated(rate, rate, tasks.echo(band));
         }
 
-        @Workflow(name = "cf_glue", compiled = true)
-        public String compiledRun(@InputParam("text") String text) {
-            String reply = tasks.echo(text);
-            Matcher m = CODE.matcher(reply);
-            if (m.find()) {
-                return tasks.shout(m.group(1));
-            }
-            return tasks.greet("no code in " + reply);
+        @Workflow(name = "cf_doubles", compiled = true)
+        public Rated compiledRun(@InputParam("rate") double rate) {
+            String band = rate > 1.5 ? "high" : -rate < 0 ? "low" : "none";
+            tasks.show(List.of(rate, band));
+            tasks.show(Map.of("rate", rate));
+            return new Rated(rate, rate, tasks.echo(band));
         }
     }
 
@@ -278,42 +334,32 @@ public final class Fixtures {
         public String nativeRun(@InputParam("text") String text, @InputParam("times") int times) {
             int n = tasks.count(text);
             int big = n * times * 1_000_000;
-            String same = text == "literal" ? "same" : "different";
             if (big < 0) {
-                return tasks.echo("overflow " + big + " " + same);
+                return tasks.echo("overflow " + big);
             }
             if (times == 0) {
                 return tasks.fail("zero times for " + text);
             }
-            return tasks.echo("n=" + n + " big=" + big + " ratio=" + (n / times) + " " + same);
+            return tasks.echo("n=" + n + " big=" + big + " ratio=" + (n / times));
         }
 
         @Workflow(name = "cf_values", compiled = true)
         public String compiledRun(@InputParam("text") String text, @InputParam("times") int times) {
             int n = tasks.count(text);
             int big = n * times * 1_000_000;
-            String same = text == "literal" ? "same" : "different";
             if (big < 0) {
-                return tasks.echo("overflow " + big + " " + same);
+                return tasks.echo("overflow " + big);
             }
             if (times == 0) {
                 return tasks.fail("zero times for " + text);
             }
-            return tasks.echo("n=" + n + " big=" + big + " ratio=" + (n / times) + " " + same);
+            return tasks.echo("n=" + n + " big=" + big + " ratio=" + (n / times));
         }
     }
 
     // ------------------------------------------------------------------ results from outside the code
 
     public record Flag(boolean on, int n, Region region, String label) {}
-
-    public record Norm(String v) {
-        public Norm {
-            v = v == null ? null : v.trim();
-        }
-    }
-
-    public record Aliased(@JsonAlias("nm") String name) {}
 
     public static class Outside {
         private final Tasks tasks;
@@ -325,23 +371,19 @@ public final class Fixtures {
         @Workflow(name = "cf_outside_native")
         public String nativeRun(@InputParam("json") String json) {
             Flag f = task("cf_raw").input("json", json).as(Flag.class);
-            Norm norm = task("cf_raw").ref("norm").input("json", "{\"v\": \"  padded  \"}").as(Norm.class);
-            Aliased a = task("cf_raw").ref("alias").input("json", "{\"nm\": \"aka\"}").as(Aliased.class);
             if (f.on()) {
-                return tasks.echo("on n=" + f.n() + " region=" + f.region() + " label=" + f.label() + " v=[" + norm.v() + "] a=" + a.name());
+                return tasks.echo("on n=" + f.n() + " region=" + f.region() + " label=" + f.label());
             }
-            return tasks.echo("off n=" + f.n() + " " + f + " v=" + norm.v().length());
+            return tasks.echo("off n=" + f.n());
         }
 
         @Workflow(name = "cf_outside", compiled = true)
         public String compiledRun(@InputParam("json") String json) {
             Flag f = task("cf_raw").input("json", json).as(Flag.class);
-            Norm norm = task("cf_raw").ref("norm").input("json", "{\"v\": \"  padded  \"}").as(Norm.class);
-            Aliased a = task("cf_raw").ref("alias").input("json", "{\"nm\": \"aka\"}").as(Aliased.class);
             if (f.on()) {
-                return tasks.echo("on n=" + f.n() + " region=" + f.region() + " label=" + f.label() + " v=[" + norm.v() + "] a=" + a.name());
+                return tasks.echo("on n=" + f.n() + " region=" + f.region() + " label=" + f.label());
             }
-            return tasks.echo("off n=" + f.n() + " " + f + " v=" + norm.v().length());
+            return tasks.echo("off n=" + f.n());
         }
     }
 
@@ -412,8 +454,7 @@ public final class Fixtures {
     // ------------------------------------------------------------------ switchOn cases, and list indexes
 
     /**
-     * Cases that are method references to tasks; one lambda serving several cases, then a step only
-     * Java computes (a glue task, which counts the calls the code made to get there).
+     * Cases that are method references to tasks, and one lambda serving several cases.
      */
     public static class SwitchOnCases {
         private final Tasks tasks;
@@ -429,7 +470,7 @@ public final class Fixtures {
             Functions.CaseBody<String> person = () -> tasks.echo("person for " + team);
             String assigned = switchOn("assign", team).when("billing", person).when("shipping", person)
                     .otherwise(() -> "none").get();
-            return tasks.echo(routed + " / " + assigned.toUpperCase(Locale.ROOT).replaceAll("[AEIOU]", ""));
+            return tasks.echo(routed + " / " + assigned);
         }
 
         @Workflow(name = "cf_switch_on", compiled = true)
@@ -439,7 +480,7 @@ public final class Fixtures {
             Functions.CaseBody<String> person = () -> tasks.echo("person for " + team);
             String assigned = switchOn("assign", team).when("billing", person).when("shipping", person)
                     .otherwise(() -> "none").get();
-            return tasks.echo(routed + " / " + assigned.toUpperCase(Locale.ROOT).replaceAll("[AEIOU]", ""));
+            return tasks.echo(routed + " / " + assigned);
         }
     }
 
@@ -628,12 +669,6 @@ public final class Fixtures {
             tasks.mark(graded);
             char either = n > 2 ? graded : 'C';
             tasks.mark(either);
-            // chars Java computes: the task is passed the character all the same
-            tasks.mark((char) (n + 63));
-            tasks.mark(n > 3 ? (char) (n + 63) : 'Z');
-            int code = tasks.count(text);
-            tasks.mark((char) code);
-            tasks.mark((char) (code * 20));
             tasks.mark((char) ('A' + 2)); // javac folds it to the literal
             return boxed;
         }
@@ -662,19 +697,13 @@ public final class Fixtures {
             tasks.mark(graded);
             char either = n > 2 ? graded : 'C';
             tasks.mark(either);
-            // chars Java computes: the task is passed the character all the same
-            tasks.mark((char) (n + 63));
-            tasks.mark(n > 3 ? (char) (n + 63) : 'Z');
-            int code = tasks.count(text);
-            tasks.mark((char) code);
-            tasks.mark((char) (code * 20));
             tasks.mark((char) ('A' + 2)); // javac folds it to the literal
             return boxed;
         }
     }
 
     /**
-     * A char Java computes, in an object, in a list and as the workflow's output: each is the
+     * A char a task returned, in an object, in a list and as the workflow's output: each is the
      * character, as the native run has it.
      */
     public static class ComputedChars {
@@ -686,22 +715,22 @@ public final class Fixtures {
 
         @Workflow(name = "cf_computed_chars_native")
         public char nativeRun(@InputParam("text") String text) {
-            int n = tasks.count(text);
-            tasks.badge(new Badge((char) (n + 63), text));
-            tasks.marks(List.of((char) (n + 63), 'A'));
-            return (char) (n + 63);
+            char grade = tasks.grade(text);
+            tasks.badge(new Badge(grade, text));
+            tasks.marks(List.of(grade, 'A'));
+            return grade;
         }
 
         @Workflow(name = "cf_computed_chars", compiled = true)
         public char compiledRun(@InputParam("text") String text) {
-            int n = tasks.count(text);
-            tasks.badge(new Badge((char) (n + 63), text));
-            tasks.marks(List.of((char) (n + 63), 'A'));
-            return (char) (n + 63);
+            char grade = tasks.grade(text);
+            tasks.badge(new Badge(grade, text));
+            tasks.marks(List.of(grade, 'A'));
+            return grade;
         }
     }
 
-    /** A negative index: Java throws, where the server's JSONPath reads [-1] as the last element. */
+    /** An index the list may not have: Java throws, and so the compiled run fails, before the server reads it. */
     public static class Indexes {
         private final Tasks tasks;
 
@@ -712,13 +741,13 @@ public final class Fixtures {
         @Workflow(name = "cf_indexes_native")
         public String nativeRun(@InputParam("items") List<String> items) {
             String first = tasks.echo(items.get(0));
-            return tasks.echo(first + " " + items.get(-1));
+            return tasks.echo(first + " " + items.get(2));
         }
 
         @Workflow(name = "cf_indexes", compiled = true)
         public String compiledRun(@InputParam("items") List<String> items) {
             String first = tasks.echo(items.get(0));
-            return tasks.echo(first + " " + items.get(-1));
+            return tasks.echo(first + " " + items.get(2));
         }
     }
 
@@ -728,15 +757,15 @@ public final class Fixtures {
         @Workflow(name = "cf_computed_native")
         public String nativeRun(@InputParam("kind") String kind, @InputParam("text") String text, @InputParam("rate") double rate) {
             String out = task("cf_" + kind).input("text", text).as(String.class);
-            Order o = new Order(text, Region.EU, 3, false);
-            return task("cf_echo").input("text", out + " rate=" + (rate * 2) + " order=" + o).as(String.class);
+            String band = rate * 2 > 10 ? "high" : "low";
+            return task("cf_echo").input("text", out + " rate " + band + " kind=" + kind).as(String.class);
         }
 
         @Workflow(name = "cf_computed", compiled = true)
         public String compiledRun(@InputParam("kind") String kind, @InputParam("text") String text, @InputParam("rate") double rate) {
             String out = task("cf_" + kind).input("text", text).as(String.class);
-            Order o = new Order(text, Region.EU, 3, false);
-            return task("cf_echo").input("text", out + " rate=" + (rate * 2) + " order=" + o).as(String.class);
+            String band = rate * 2 > 10 ? "high" : "low";
+            return task("cf_echo").input("text", out + " rate " + band + " kind=" + kind).as(String.class);
         }
     }
 
@@ -763,6 +792,289 @@ public final class Fixtures {
             boolean empty = text.isEmpty();
             String before = tasks.echo("before");
             return tasks.echo(before + " " + ratio + " " + empty);
+        }
+    }
+
+    // ------------------------------------------------------------------ a loop, a fork, a dynamic fork
+
+    /** forEach: one task per item, one after another (a DO_WHILE over the list). */
+    public static class EachItem {
+        private final Tasks tasks;
+
+        public EachItem(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_for_each_native")
+        public String nativeRun(@InputParam("words") List<String> words, @InputParam("lines") List<Line> lines) {
+            List<String> taken = forEach("take_each", words, tasks::strict);
+            List<Priced> priced = forEach(lines, tasks::price);
+            return tasks.show(taken) + " " + taken.size() + " " + tasks.summary(priced);
+        }
+
+        @Workflow(name = "cf_for_each", compiled = true)
+        public String compiledRun(@InputParam("words") List<String> words, @InputParam("lines") List<Line> lines) {
+            List<String> taken = forEach("take_each", words, tasks::strict);
+            List<Priced> priced = forEach(lines, tasks::price);
+            return tasks.show(taken) + " " + taken.size() + " " + tasks.summary(priced);
+        }
+    }
+
+    /** async and join: branches that run at once (a FORK_JOIN), one of them deciding, one calling nothing. */
+    public static class Branches {
+        private final Tasks tasks;
+
+        public Branches(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fork_native")
+        public String nativeRun(@InputParam("name") String name, @InputParam("loud") boolean loud) {
+            Future<String> greeting = async(() -> tasks.greet(name));
+            Future<Integer> length = async(() -> {
+                String text = loud ? tasks.shout(name) : tasks.echo(name);
+                return tasks.count(text);
+            });
+            Future<String> fixed = async(() -> "no task");
+            join(greeting, length, fixed);
+            return tasks.echo(greeting.resultNow() + " / " + length.resultNow() + " / " + fixed.resultNow());
+        }
+
+        @Workflow(name = "cf_fork", compiled = true)
+        public String compiledRun(@InputParam("name") String name, @InputParam("loud") boolean loud) {
+            Future<String> greeting = async(() -> tasks.greet(name));
+            Future<Integer> length = async(() -> {
+                String text = loud ? tasks.shout(name) : tasks.echo(name);
+                return tasks.count(text);
+            });
+            Future<String> fixed = async(() -> "no task");
+            join(greeting, length, fixed);
+            return tasks.echo(greeting.resultNow() + " / " + length.resultNow() + " / " + fixed.resultNow());
+        }
+    }
+
+    /** fanOut: one task per item, all at once (a FORK_JOIN_DYNAMIC), by a lambda and by a method reference. */
+    public static class FanOut {
+        private final Tasks tasks;
+
+        public FanOut(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fan_out_native")
+        public String nativeRun(@InputParam("ids") List<String> ids, @InputParam("carrier") String carrier,
+                @InputParam("lines") List<Line> lines) {
+            List<String> booked = fanOut("book_each", ids, id -> tasks.book(carrier, id));
+            List<Priced> priced = fanOut(lines, tasks::price);
+            return tasks.show(booked) + " " + booked.size() + " " + tasks.summary(priced);
+        }
+
+        @Workflow(name = "cf_fan_out", compiled = true)
+        public String compiledRun(@InputParam("ids") List<String> ids, @InputParam("carrier") String carrier,
+                @InputParam("lines") List<Line> lines) {
+            List<String> booked = fanOut("book_each", ids, id -> tasks.book(carrier, id));
+            List<Priced> priced = fanOut(lines, tasks::price);
+            return tasks.show(booked) + " " + booked.size() + " " + tasks.summary(priced);
+        }
+    }
+
+    /** A branch whose task fails, and a branch that reads a value that is null. */
+    /**
+     * Branches that fail, where the one written first fails last: a compiled run fails with the
+     * failure of the branch written first, and every branch runs to its own end (the
+     * specification's fork). A native run fails with the failure the server sees first.
+     */
+    public static class ForkOrder {
+        private final Tasks tasks;
+
+        public ForkOrder(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fork_order_tasks_native")
+        public String nativeTasks(@InputParam("word") String word) {
+            Future<String> first = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.fail("first " + word);
+            });
+            Future<String> second = async(() -> tasks.fail("second " + word));
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_tasks", compiled = true)
+        public String tasks(@InputParam("word") String word) {
+            Future<String> first = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.fail("first " + word);
+            });
+            Future<String> second = async(() -> tasks.fail("second " + word));
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_join_native")
+        public String nativeJoinOrder(@InputParam("word") String word) {
+            Future<String> first = async(() -> tasks.fail("first " + word));
+            Future<String> second = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.fail("second " + word);
+            });
+            join(second, first);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_join", compiled = true)
+        public String joinOrder(@InputParam("word") String word) {
+            Future<String> first = async(() -> tasks.fail("first " + word));
+            Future<String> second = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.fail("second " + word);
+            });
+            join(second, first);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_code_native")
+        public String nativeCode(@InputParam("word") String word, @InputParam("customer") Customer customer) {
+            Future<String> first = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.echo(customer.tier());
+            });
+            Future<String> second = async(() -> tasks.fail("second " + word));
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_code", compiled = true)
+        public String code(@InputParam("word") String word, @InputParam("customer") Customer customer) {
+            Future<String> first = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.echo(customer.tier());
+            });
+            Future<String> second = async(() -> tasks.fail("second " + word));
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_to_the_end_native")
+        public String nativeToTheEnd(@InputParam("word") String word) {
+            Future<String> first = async(() -> {
+                String failed = tasks.fail("first " + word);
+                return tasks.shout(failed);
+            });
+            Future<String> second = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.echo(word);
+            });
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_order_to_the_end", compiled = true)
+        public String toTheEnd(@InputParam("word") String word) {
+            Future<String> first = async(() -> {
+                String failed = tasks.fail("first " + word);
+                return tasks.shout(failed);
+            });
+            Future<String> second = async(() -> {
+                sleep(Duration.ofSeconds(2));
+                return tasks.echo(word);
+            });
+            join(first, second);
+            return first.resultNow() + second.resultNow();
+        }
+    }
+
+    public static class BranchFails {
+        private final Tasks tasks;
+
+        public BranchFails(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fork_fails_native")
+        public String nativeRun(@InputParam("word") String word, @InputParam("customer") Customer customer) {
+            Future<String> greeting = async(() -> tasks.greet(word));
+            Future<String> strict = async(() -> tasks.strict(word));
+            Future<String> tier = async(() -> tasks.echo(customer.tier()));
+            join(greeting, strict, tier);
+            return greeting.resultNow() + " / " + strict.resultNow() + " / " + tier.resultNow();
+        }
+
+        @Workflow(name = "cf_fork_fails", compiled = true)
+        public String compiledRun(@InputParam("word") String word, @InputParam("customer") Customer customer) {
+            Future<String> greeting = async(() -> tasks.greet(word));
+            Future<String> strict = async(() -> tasks.strict(word));
+            Future<String> tier = async(() -> tasks.echo(customer.tier()));
+            join(greeting, strict, tier);
+            return greeting.resultNow() + " / " + strict.resultNow() + " / " + tier.resultNow();
+        }
+    }
+
+    /** A dynamic fork one of whose tasks fails. */
+    public static class FanOutFails {
+        private final Tasks tasks;
+
+        public FanOutFails(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_fan_out_fails_native")
+        public String nativeRun(@InputParam("words") List<String> words) {
+            return tasks.show(fanOut("take_all", words, tasks::strict));
+        }
+
+        @Workflow(name = "cf_fan_out_fails", compiled = true)
+        public String compiledRun(@InputParam("words") List<String> words) {
+            return tasks.show(fanOut("take_all", words, tasks::strict));
+        }
+    }
+
+    /** Branches that hold a fork of their own, a loop, a dynamic fork and a timer. */
+    public static class Nested {
+        private final Tasks tasks;
+
+        public Nested(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_nested_native")
+        public String nativeRun(@InputParam("name") String name, @InputParam("words") List<String> words) {
+            Future<String> both = async(() -> {
+                Future<String> greeting = async(() -> tasks.greet(name));
+                Future<String> loud = async(() -> tasks.shout(name));
+                join(greeting, loud);
+                return tasks.echo(greeting.resultNow() + " " + loud.resultNow());
+            });
+            Future<List<String>> inTurn = async(() -> forEach(words, tasks::strict));
+            Future<List<String>> atOnce = async(() -> fanOut(words, word -> tasks.book(name, word)));
+            Future<String> later = async(() -> {
+                sleep(Duration.ofSeconds(1));
+                return tasks.echo("later");
+            });
+            join(both, inTurn, atOnce, later);
+            return tasks.show(inTurn.resultNow()) + " " + tasks.show(atOnce.resultNow()) + " " + both.resultNow() + " "
+                    + later.resultNow();
+        }
+
+        @Workflow(name = "cf_nested", compiled = true)
+        public String compiledRun(@InputParam("name") String name, @InputParam("words") List<String> words) {
+            Future<String> both = async(() -> {
+                Future<String> greeting = async(() -> tasks.greet(name));
+                Future<String> loud = async(() -> tasks.shout(name));
+                join(greeting, loud);
+                return tasks.echo(greeting.resultNow() + " " + loud.resultNow());
+            });
+            Future<List<String>> inTurn = async(() -> forEach(words, tasks::strict));
+            Future<List<String>> atOnce = async(() -> fanOut(words, word -> tasks.book(name, word)));
+            Future<String> later = async(() -> {
+                sleep(Duration.ofSeconds(1));
+                return tasks.echo("later");
+            });
+            join(both, inTurn, atOnce, later);
+            return tasks.show(inTurn.resultNow()) + " " + tasks.show(atOnce.resultNow()) + " " + both.resultNow() + " "
+                    + later.resultNow();
         }
     }
 }

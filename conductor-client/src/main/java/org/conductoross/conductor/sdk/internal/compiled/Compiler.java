@@ -23,9 +23,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.conductoross.conductor.sdk.internal.CodeReader;
-import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
@@ -34,62 +34,75 @@ import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
 
 /**
  * Compiles a {@code @Workflow} method into a regular workflow definition, which the server runs
- * with no code host: the method's calls are its tasks, its decisions SWITCHes, and what only Java
- * can compute runs in glue tasks on a host with this code. See {@code design/native-workflows/compiled.md}.
+ * with no code host: the method's calls are its tasks and its decisions SWITCHes. The language is
+ * closed: a method that needs anything only Java could compute is refused, with the line and what
+ * to do instead. See {@code docs/compiled-workflows.md} and {@code design/native-workflows/compiled.md}.
  */
 public final class Compiler {
 
     /** Changes when what the compiler writes changes: part of the code's hash. */
-    static final String VERSION = "2";
+    static final String VERSION = "4";
 
     private Compiler() {}
 
-    /** A compiled workflow: the definition, and what a host needs to run its glue tasks. */
+    /** A compiled workflow: its definition, which the server runs with no host of this code. */
     public static final class Compiled {
         public final WorkflowSpec spec;
         public final Map<String, Object> definition;
         public final String hash;
-        public final String glueType;
-        public final List<String> notes;
-        final Map<String, Evaluator.GluePoint> gluePoints;
-        final Map<String, List<String>> siteRefs;
-        final Map<String, org.conductoross.conductor.sdk.internal.Command> checks;
+        /** The entries of the language's specification ({@link Language}) the workflow's code was admitted by. */
+        public final Set<String> admittedBy;
+        /** Of those, the JDK calls the compiler wrote for the server: made on run-time values, not computed on constants. */
+        public final Set<String> translated;
+        /** The constructs of the specification ({@link Spec}) the workflow is made of: those its entries are read as. */
+        public final Set<String> reads;
 
-        Compiled(WorkflowSpec spec, Map<String, Object> definition, String hash, String glueType, List<String> notes,
-                Map<String, Evaluator.GluePoint> gluePoints, Map<String, List<String>> siteRefs,
-                Map<String, org.conductoross.conductor.sdk.internal.Command> checks) {
+        Compiled(WorkflowSpec spec, Map<String, Object> definition, String hash, Set<String> admittedBy, Set<String> translated,
+                Set<String> reads) {
             this.spec = spec;
             this.definition = definition;
             this.hash = hash;
-            this.glueType = glueType;
-            this.notes = List.copyOf(notes);
-            this.gluePoints = gluePoints;
-            this.siteRefs = siteRefs;
-            this.checks = checks;
-        }
-
-        /** Whether the definition has glue tasks, so a host with this code must poll for them. */
-        public boolean hasGlue() {
-            return !gluePoints.isEmpty() || !checks.isEmpty();
+            this.admittedBy = admittedBy;
+            this.translated = translated;
+            this.reads = reads;
         }
     }
 
-    /** Compiles, or throws {@link CompileRefusal} with every place that has no graph form yet. */
+    /**
+     * Compiles, or throws {@link CompileRefusal} with every place whose code is not in the compiled
+     * workflow language: what its specification ({@link Language}) does not admit.
+     */
     public static Compiled compile(WorkflowSpec spec) {
+        return compile(spec, Language.get());
+    }
+
+    /** Compiles against a given specification: the compiler accepts what it admits, and nothing else. */
+    public static Compiled compile(WorkflowSpec spec, Language language) {
         List<Refusal> refusals = preflight(spec);
         if (!refusals.isEmpty()) {
             throw new CompileRefusal(spec.name, refusals);
         }
         String hash = hash(spec);
-        String glueType = spec.name + ".v" + spec.version + ".glue." + hash.substring(0, 8);
-        Evaluator ev = new Evaluator(spec, spec.newInstance(), glueType);
+        Evaluator ev = new Evaluator(spec, spec.newInstance(), language);
         List<Map<String, Object>> tasks;
         try {
+            ev.admit(ev.language.form("program.method"), spec.type.getSimpleName() + "." + spec.method.getName(), "a compiled workflow");
             tasks = ev.compile();
         } catch (Refused r) {
             throw new CompileRefusal(spec.name, List.of(r.refusal));
+        } catch (RuntimeException | StackOverflowError e) {
+            Refused inside = Refused.within(e);
+            if (inside != null) {
+                throw new CompileRefusal(spec.name, List.of(inside.refusal));
+            }
+            // the compiler's own failure is a refusal too: the workflow is not hosted on a guess
+            String self = spec.type.getSimpleName() + "." + spec.method.getName();
+            CompileRefusal refusal = new CompileRefusal(spec.name, List.of(new Refusal(ev.siteNow() != null ? ev.siteNow() : self,
+                    "the compiler could not read this code (an internal error: " + e + ")",
+                    "keep this workflow native, and report it")));
+            refusal.initCause(e); // the trace, for the report
+            throw refusal;
         }
-        inlineGlueDefinitions(tasks, glueType);
         Map<String, Object> def = new LinkedHashMap<>();
         def.put("name", spec.name);
         def.put("version", spec.version);
@@ -116,7 +129,10 @@ public final class Compiler {
         meta.put("method", spec.method.getName());
         meta.put("source", className + "#" + spec.method.getName());
         meta.put("hash", hash);
-        meta.put("glueTask", glueType);
+        meta.put("language", language.version());
+        // the specification, and the constructs of it the workflow is made of
+        meta.put("spec", language.spec().version());
+        meta.put("reads", List.copyOf(language.reads(ev.used)));
         // the native engine numbers a ref by the calls of the run (base, base_2, ...), the graph by
         // all of its arms: a failure is told with the run's own numbering
         meta.put("refs", ev.nativeBases);
@@ -124,7 +140,8 @@ public final class Compiler {
         def.put("inputParameters", inputParameters(spec));
         def.put("tasks", tasks);
         def.put("outputParameters", ev.outputParameters == null ? new LinkedHashMap<>() : ev.outputParameters);
-        return new Compiled(spec, def, hash, glueType, ev.notes, ev.gluePoints, ev.siteRefs, ev.checks);
+        return new Compiled(spec, def, hash, java.util.Collections.unmodifiableSet(ev.used),
+                java.util.Collections.unmodifiableSet(ev.translated), java.util.Collections.unmodifiableSet(language.reads(ev.used)));
     }
 
     /** What has no graph form yet, read from the code before compiling. */
@@ -151,10 +168,11 @@ public final class Compiler {
             switch (step) {
                 case CodeReader.InLoops l -> out.add(new Refusal(site, "a loop that calls a task or the server is not compiled yet",
                         "keep this workflow native"));
-                case CodeReader.Loop l -> out.add(new Refusal(site, "forEach and repeatUntil are not compiled yet", "keep this workflow native"));
-                case CodeReader.Fork f -> out.add(new Refusal(site, "async is not compiled yet", "keep this workflow native"));
-                case CodeReader.FanOut f -> out.add(new Refusal(site, "fanOut is not compiled yet", "keep this workflow native"));
-                case CodeReader.Wait w -> out.add(new Refusal(site, "join on async lanes is not compiled yet", "keep this workflow native"));
+                case CodeReader.Loop l -> {
+                    if (!l.perItem()) {
+                        out.add(new Refusal(site, "repeatUntil is not compiled yet", "keep this workflow native"));
+                    }
+                }
                 case CodeReader.Call c -> {
                     String where = site == null ? "" : site.substring(site.indexOf('.') + 1, site.lastIndexOf(':'));
                     if (site != null && !where.equals(method) && !where.startsWith("lambda$")) {
@@ -193,6 +211,8 @@ public final class Compiler {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             md.update(VERSION.getBytes(StandardCharsets.UTF_8));
+            md.update(Language.get().version().getBytes(StandardCharsets.UTF_8));
+            md.update(Spec.get().version().getBytes(StandardCharsets.UTF_8));
             for (Class<?> c = spec.type; c != null && c != Object.class; c = c.getSuperclass()) {
                 md.update(bytes(c));
             }
@@ -236,21 +256,4 @@ public final class Compiler {
         return List.of(MethodRefs.parameterNames(m));
     }
 
-    /** Glue tasks carry their definition: retried when a host dies, never when the Java throws. */
-    private static void inlineGlueDefinitions(List<Map<String, Object>> tasks, String glueType) {
-        Entries.forEachEntry(tasks, e -> {
-            if (glueType.equals(e.get("name")) && !e.containsKey("taskDefinition")) {
-                Map<String, Object> td = new LinkedHashMap<>();
-                td.put("name", glueType);
-                td.put("retryCount", 3);
-                td.put("retryLogic", "EXPONENTIAL_BACKOFF");
-                td.put("retryDelaySeconds", 1);
-                td.put("timeoutSeconds", 0);
-                td.put("responseTimeoutSeconds", 120);
-                td.put("timeoutPolicy", "RETRY");
-                td.put("ownerEmail", "native@conductor.local");
-                e.put("taskDefinition", td);
-            }
-        });
-    }
 }

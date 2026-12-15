@@ -61,16 +61,10 @@ class CompileReportTest {
                 try {
                     Compiler.Compiled c = Compiler.compile(spec);
                     int[] tasks = {0};
-                    int[] glue = {0};
                     @SuppressWarnings("unchecked")
                     List<Map<String, Object>> entries = (List<Map<String, Object>>) c.definition.get("tasks");
-                    Entries.forEachEntry(entries, e -> {
-                        tasks[0]++;
-                        if (c.glueType.equals(e.get("name"))) {
-                            glue[0]++;
-                        }
-                    });
-                    report.add(String.format("COMPILED  %-58s %3d steps, %2d glue", where, tasks[0], glue[0]));
+                    Entries.forEachEntry(entries, e -> tasks[0]++);
+                    report.add(String.format("COMPILED  %-58s %3d steps", where, tasks[0]));
                     compiled++;
                 } catch (CompileRefusal r) {
                     report.add(String.format("REFUSED   %-58s %s", where, r.refusals().get(0)));

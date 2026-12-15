@@ -182,11 +182,13 @@ tasks.register('serverTest', Test) {
 // Differential fuzzing of compiled workflows: random programs run native and compiled, which must
 // end alike. Sources and a report in build/fuzz/seed-<seed>.
 //   ./gradlew :harness:compiledFuzz -PfuzzSeed=7 -PfuzzPrograms=80 -PfuzzInputs=4 -PfuzzRaw=2
+// The programs are written in the compiled language. -PfuzzOutside=true adds code outside it,
+// which the compiler must refuse (and never crash on).
 tasks.register('compiledFuzz', Test) {
     description = 'Runs random programs as native and as compiled workflows, which must end alike'
     againstAServer(it, 'fuzz')
     [fuzzSeed: 'fuzz.seed', fuzzPrograms: 'fuzz.programs', fuzzInputs: 'fuzz.inputs', fuzzRaw: 'fuzz.raw',
-     fuzzOnly: 'fuzz.only'].each { property, key ->
+     fuzzOnly: 'fuzz.only', fuzzOutside: 'fuzz.outside'].each { property, key ->
         def value = providers.gradleProperty(property)
         if (value.isPresent()) {
             systemProperty key, value.get()

@@ -44,9 +44,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Adversarial pairs: each fixture runs as a native workflow and as a compiled one with the same
- * input, and the two must end alike (same result, or same failure reason). Each test reports every
- * pair, then fails on the first that differs. The report is also written to
- * {@code build/adversarial-report.txt}.
+ * input, and the two must end alike (same result, or same failure: see {@link Outcomes}). A fixture
+ * with code outside the compiled language is refused by the compiler: it is not hosted, and the
+ * report says why. Each test reports every pair, then fails on the first that differs. The report
+ * is also written to {@code build/adversarial-report.txt}.
  */
 @Tag("fuzz") // each failing test is an open finding: run with :harness:compiledFuzz
 @Isolated("the shared server is at capacity while the other suites register: this one runs on its own")
@@ -73,9 +74,9 @@ class AdversarialTest {
         AdversarialFixtures.RecordAlias.class, AdversarialFixtures.RefWorkflow.class, AdversarialFixtures.MethodRefCall.class,
         AdversarialFixtures.OptionalMap.class, AdversarialFixtures.NestedNullCheck.class,
         AdversarialFixtures.NarrowingUnbox.class, AdversarialFixtures.EnumFailCase.class, AdversarialFixtures.Coverage.class,
-        AdversarialFixtures.GlueThenLambda.class, AdversarialFixtures.LambdaSiteCount.class, AdversarialFixtures.VoidValidator.class,
+        AdversarialFixtures.RegexThenLambda.class, AdversarialFixtures.LambdaSiteCount.class, AdversarialFixtures.VoidValidator.class,
         AdversarialFixtures.UnusedParse.class, AdversarialFixtures.LateThrow.class, AdversarialFixtures.StaticConfig.class,
-        AdversarialFixtures.NullConcat.class, AdversarialFixtures.CustomExceptions.class, AdversarialFixtures.SealedSwitch.class,
+        AdversarialFixtures.NullConcat.class, AdversarialFixtures.TextOfComputedValues.class, AdversarialFixtures.CustomExceptions.class, AdversarialFixtures.SealedSwitch.class,
     };
 
     /**
@@ -86,7 +87,7 @@ class AdversarialTest {
 
     /** Workflows only compiled, to check the compiler refuses or compiles them, and never crashes. */
     static final Class<?>[] COMPILE_ONLY = {AdversarialFixtures.LongFieldIncrement.class, AdversarialFixtures.OptionalConstant.class,
-        AdversarialFixtures.MultiArray.class, AdversarialFixtures.LongArrayIncrement.class, AdversarialFixtures.GlueThenSwitchOn.class,
+        AdversarialFixtures.MultiArray.class, AdversarialFixtures.LongArrayIncrement.class, AdversarialFixtures.RegexThenSwitchOn.class,
         AdversarialFixtures.TernaryLambda.class};
 
     private static LiveServer.Hosted nativeOnly;
@@ -196,8 +197,7 @@ class AdversarialTest {
                 .path("/workflow/" + workflowId).addQueryParam("includeTasks", "true").build(),
                 new TypeReference<Map<String, Object>>() {}).getData();
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
-        return tasks.stream().filter(t -> String.valueOf(t.get("taskDefName")).startsWith("adv")
-                && !String.valueOf(t.get("taskDefName")).contains(".glue."))
+        return tasks.stream().filter(t -> String.valueOf(t.get("taskDefName")).startsWith("adv"))
                 .map(t -> t.get("taskDefName") + new java.util.TreeMap<>((Map<String, Object>) t.get("inputData")).toString())
                 .toList();
     }
@@ -212,8 +212,13 @@ class AdversarialTest {
             this.name = name;
         }
 
+        /** Why the compiler refused the fixture this is about (its class name starts the name), or null. */
+        String refused() {
+            return REFUSED.get(name.split(" ")[0]);
+        }
+
         void same(String input, Supplier<WorkflowHandle<?>> nativeRun, Supplier<WorkflowHandle<?>> compiledRun) {
-            if (REFUSED.containsKey(name)) {
+            if (refused() != null) {
                 return;
             }
             inputs.add(input);
@@ -221,8 +226,8 @@ class AdversarialTest {
         }
 
         void check() {
-            if (REFUSED.containsKey(name)) {
-                report("REFUSED " + name + ": " + REFUSED.get(name) + "\n");
+            if (refused() != null) {
+                report("REFUSED " + name + ": " + refused() + "\n");
                 return;
             }
             List<String> report = new ArrayList<>();
@@ -231,11 +236,13 @@ class AdversarialTest {
                 WorkflowHandle<?>[] pair = runs.get(i);
                 String n = outcome(pair[0]);
                 String c = outcome(pair[1]);
-                // the same ending, and the same tasks run with the same input
+                // the same ending, and the same tasks run with the same input. A compiled run given a
+                // value its Java type does not admit fails where the value arrives, as specified
                 List<String> nt = ranTasks(pair[0].workflowId());
                 List<String> ct = ranTasks(pair[1].workflowId());
-                boolean same = n.equals(c) && nt.equals(ct);
-                String line = (same ? "SAME " : "DIFF ") + name + " input " + inputs.get(i) + "\n  native:   " + n
+                boolean checked = Outcomes.notAdmitted(c);
+                boolean same = checked || Outcomes.alike(n, c) && nt.equals(ct);
+                String line = (checked ? "CHECKED " : same ? "SAME " : "DIFF ") + name + " input " + inputs.get(i) + "\n  native:   " + n
                         + "\n  compiled: " + c;
                 if (!same) {
                     line += "\n  native tasks:   " + nt + " (" + pair[0].workflowId() + ")"
@@ -634,11 +641,11 @@ class AdversarialTest {
     // ------------------------------------------------------------------ batch 3
 
     @Test
-    void glueThenLambda() {
-        Pairs p = new Pairs("GlueThenLambda");
+    void regexThenLambda() {
+        Pairs p = new Pairs("RegexThenLambda");
         for (String s : new String[] {"see [code]", "nothing"}) {
-            p.same(s, () -> conductor.start(AdversarialFixtures.GlueThenLambda::nativeRun, s),
-                    () -> conductor.start(AdversarialFixtures.GlueThenLambda::compiledRun, s));
+            p.same(s, () -> conductor.start(AdversarialFixtures.RegexThenLambda::nativeRun, s),
+                    () -> conductor.start(AdversarialFixtures.RegexThenLambda::compiledRun, s));
         }
         p.check();
     }
@@ -730,6 +737,10 @@ class AdversarialTest {
     /** Expected to match. Started by name: a method that throws a checked exception has no method reference to start it by. */
     @Test
     void customExceptions() {
+        if (REFUSED.containsKey("CustomExceptions")) {
+            report("REFUSED CustomExceptions: " + REFUSED.get("CustomExceptions") + "\n");
+            return;
+        }
         List<String> report = new ArrayList<>();
         String firstDiff = null;
         for (int n : new int[] {0, 1, 2}) {
@@ -770,6 +781,17 @@ class AdversarialTest {
         for (String s : new String[] {"see [code]", "nothing"}) {
             p.same(s, () -> conductor.start(AdversarialFixtures.RefThrow::nativeRun, s),
                     () -> conductor.start(AdversarialFixtures.RefThrow::compiledRun, s));
+        }
+        p.check();
+    }
+
+    @Test
+    void textOfComputedValues() {
+        Pairs p = new Pairs("TextOfComputedValues");
+        for (Object[] in : List.of(new Object[] {5, "ab"}, new Object[] {-9, "x"}, new Object[] {0, null})) {
+            p.same(java.util.Arrays.toString(in),
+                    () -> conductor.start(AdversarialFixtures.TextOfComputedValues::nativeRun, (Integer) in[0], (String) in[1]),
+                    () -> conductor.start(AdversarialFixtures.TextOfComputedValues::compiledRun, (Integer) in[0], (String) in[1]));
         }
         p.check();
     }

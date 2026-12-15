@@ -20,6 +20,7 @@ import java.util.Set;
 
 import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
+import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
 import org.conductoross.conductor.sdk.internal.compiled.Value.Concrete;
 import org.conductoross.conductor.sdk.internal.compiled.Value.Sym;
 import org.objectweb.asm.Handle;
@@ -28,41 +29,51 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.MethodInsnNode;
 
 /**
- * Calls into the JDK the compiler understands. On constants it runs those that are pure and give
- * the same answer on every host (no locale, clock or randomness); on run-time values it writes the
- * few whose meaning the server shares exactly. Anything else is null: Java's to compute.
+ * Calls into the JDK: the methods the specification lists ({@link Language}), and no other. On
+ * constants the compiler runs the method; on run-time values it writes the method's meaning for
+ * the server. A call the specification does not list, or lists in another form, is null: refused
+ * where it is made.
  */
 final class Pure {
 
     private Pure() {}
 
-    /** Classes whose methods are pure on constants, except those named below. */
-    private static final Set<String> PURE_OWNERS = Set.of(
-            "java/lang/String", "java/lang/Integer", "java/lang/Long", "java/lang/Short", "java/lang/Byte",
-            "java/lang/Double", "java/lang/Float", "java/lang/Boolean", "java/lang/Character", "java/lang/Math",
-            "java/util/Objects", "java/util/List", "java/util/Set", "java/util/Map", "java/time/Duration",
-            "java/lang/Enum", "java/lang/Number", "java/lang/CharSequence", "java/util/Collections");
-
-    /** Methods of those that are not: they read the locale, the clock, randomness, or change state. */
-    private static final Set<String> IMPURE = Set.of(
-            "format", "formatted", "toUpperCase()", "toLowerCase()", "random", "getBytes()", "intern",
-            "shuffle", "sort", "add", "put", "remove", "clear", "set", "addAll", "putAll", "replaceAll");
-
     static Value call(Evaluator ev, Evaluator.State s, MethodInsnNode mi, Class<?> owner, Value recv, Value[] args, Type ret,
             String site) {
+        // the specification lists the JDK's methods a workflow may call: any other is not Pure's to read
+        Language.Entry rule = ev.language.call(mi.owner, mi.name, mi.desc);
+        if (mi.owner.equals("java/lang/String") && mi.name.equals("hashCode") && mi.desc.equals("()I") && recv instanceof Sym
+                && Evaluator.javacStringSwitch(mi)) {
+            // javac's switch on a String: the hash finds the case, and the case compares the text
+            rule = ev.language.form("call.text.switch");
+            if (rule == null) {
+                return null;
+            }
+            ev.used.add(rule.key());
+            return symbolic(ev, s, mi, owner, recv, args, ret, site);
+        }
+        boolean enumEquals = rule == null && owner != null && owner.isEnum() && mi.name.equals("equals")
+                && mi.desc.equals("(Ljava/lang/Object;)Z");
+        if (enumEquals) {
+            rule = ev.language.form("call.enum.equals");
+        }
+        if (rule == null) {
+            return null;
+        }
         boolean allConcrete = (recv == null || recv instanceof Concrete) && java.util.Arrays.stream(args).allMatch(a -> a instanceof Concrete);
-        if (allConcrete && pureOnConstants(mi) && sameOnEveryHost(mi, recv, args)) {
-            return runReal(ev, mi, owner, recv, args, ret);
+        Value result = null;
+        if (allConcrete && !enumEquals && sameOnEveryHost(mi, recv, args)) {
+            result = runReal(ev, mi, owner, recv, args, ret, site);
+        } else if (rule.rule().on() != Language.On.CONSTANTS) {
+            result = symbolic(ev, s, mi, owner, recv, args, ret, site);
+            if (result != null) {
+                ev.translated.add(rule.key());
+            }
         }
-        return symbolic(ev, s, mi, owner, recv, args, ret, site);
-    }
-
-    private static boolean pureOnConstants(MethodInsnNode mi) {
-        if (!PURE_OWNERS.contains(mi.owner)) {
-            return false;
+        if (result != null) {
+            ev.used.add(rule.key());
         }
-        String noArgs = mi.name + (mi.desc.startsWith("()") ? "()" : "");
-        return !IMPURE.contains(mi.name) && !IMPURE.contains(noArgs);
+        return result;
     }
 
     /** Methods whose answer does not depend on the order a set or map iterates in. */
@@ -72,7 +83,7 @@ final class Pure {
 
     /**
      * Whether running the call gives the same answer on every JVM: a definition is registered by
-     * many hosts, and a glue task may run the code on another. Two things vary between JVMs: an
+     * many hosts, and each must write the same one. Two things vary between JVMs: an
      * identity hash (an enum's, an object's), and the order of a set or map whose order the JDK
      * leaves unspecified ({@code Set.of} and {@code Map.of} change it with each JVM's salt).
      */
@@ -94,11 +105,13 @@ final class Pure {
         return ORDER_BLIND.contains(mi.name) || inputs.stream().noneMatch(Pure::unordered);
     }
 
-    /** A value that is, or holds, an object printed as Object prints it: with its identity hash. */
+    /** A value that is, or holds, an object printed as Object prints it (with its identity hash), or by code of the author's. */
     private static boolean identityPrinted(Object v) {
-        if (v == null || v instanceof String || v instanceof Number || v instanceof Boolean || v instanceof Character
-                || v instanceof Enum<?>) {
+        if (v == null || v instanceof String || v instanceof Number || v instanceof Boolean || v instanceof Character) {
             return false;
+        }
+        if (v instanceof Enum<?> constant) {
+            return !Evaluator.plainEnum(constant.getDeclaringClass()); // its own toString is the author's code: not run here
         }
         if (v instanceof java.util.Collection<?> c) {
             return c.stream().anyMatch(Pure::identityPrinted);
@@ -153,7 +166,7 @@ final class Pure {
         return false;
     }
 
-    private static Value runReal(Evaluator ev, MethodInsnNode mi, Class<?> owner, Value recv, Value[] args, Type ret) {
+    private static Value runReal(Evaluator ev, MethodInsnNode mi, Class<?> owner, Value recv, Value[] args, Type ret, String site) {
         Method m = MethodRefs.method(Pure.class.getClassLoader(), new Handle(
                 mi.getOpcode() == Opcodes.INVOKESTATIC ? Opcodes.H_INVOKESTATIC : Opcodes.H_INVOKEVIRTUAL, mi.owner, mi.name, mi.desc,
                 mi.itf));
@@ -167,13 +180,17 @@ final class Pure {
         }
         Object target = recv == null ? null : ((Concrete) recv).value();
         if (target == null && recv != null) {
-            return new Sym(new Expr.Tainted("calls " + mi.name + " on null", null), Object.class, true);
+            throw new Refused(site, "calls " + mi.name + " on null, which always fails", "fix the value it is called on");
         }
         try {
             m.setAccessible(true);
             return ev.fromJava(m.invoke(target, real), ret);
         } catch (InvocationTargetException e) {
-            return new Sym(new Expr.Tainted(mi.name + " throws " + e.getCause().getClass().getSimpleName(), null), Object.class, true);
+            if (Refused.within(e) != null) {
+                throw Refused.within(e); // a refusal of its own, raised by a value the call read
+            }
+            throw new Refused(site, "calls " + mi.name + " on constants, which always throws " + e.getCause().getClass().getSimpleName(),
+                    "fix its arguments");
         } catch (ReflectiveOperationException | RuntimeException e) {
             return null;
         }
@@ -229,27 +246,32 @@ final class Pure {
                 case "hashCode()I" -> {
                     return ev.js(new JsNode.Call("hash", List.of(ev.jsOf(recv))), int.class, recv);
                 }
-                case "toString()Ljava/lang/String;" -> {
-                    nn(ev, s, recv);
-                    return recv;
-                }
                 default -> {
-                    return null;
+                    // String.valueOf(x), below; any other method of String is not in the language
                 }
             }
         }
         if (owner0.equals("java/lang/String") && mi.name.equals("valueOf") && args.length == 1 && args[0] instanceof Sym sym) {
             Sym typed = argTyped(ev, sym, Type.getArgumentTypes(mi.desc)[0]);
-            return ev.templateSafe(typed) ? new Sym(text(typed), String.class, false) : null;
-        }
-        if (mi.name.equals("toString") && args.length == 1 && args[0] instanceof Sym sym && boxOwner(owner0)) {
-            Sym typed = argTyped(ev, sym, Type.getArgumentTypes(mi.desc)[0]);
-            return ev.templateSafe(typed) ? new Sym(text(typed), String.class, false) : null;
+            Class<?> raw = Evaluator.rawOf(typed.type());
+            // javac writes this call for an object in a + of text: a list or a map is not written by
+            // JavaScript as Java writes it ([a, b], {k=v})
+            if (!ev.templateSafe(typed) || List.class.isAssignableFrom(raw) || Map.class.isAssignableFrom(raw)) {
+                throw Evaluator.notText(raw, site);
+            }
+            return new Sym(text(typed), String.class, false);
         }
         // boxing and unboxing
         if (boxOwner(owner0) && mi.name.equals("valueOf") && args.length == 1 && args[0] instanceof Sym sym
                 && Type.getArgumentTypes(mi.desc)[0].getSort() != Type.OBJECT) {
-            return new Sym(sym.expr(), ev.loadType(Type.getReturnType(mi.desc)), false);
+            Class<?> box = ev.loadType(Type.getReturnType(mi.desc));
+            if (box == Character.class && !(sym.expr() instanceof Expr.Js) && Evaluator.rawOf(sym.type()) != char.class
+                    && Evaluator.rawOf(sym.type()) != Character.class) {
+                // a char the server holds as its code (arms that set it to constants): a code still,
+                // told from a character read from outside by being JavaScript
+                return new Sym(new Expr.Js(new JsNode.Bind(sym.expr())), box, false);
+            }
+            return new Sym(sym.expr(), box, false);
         }
         if (boxOwner(owner0) && mi.name.endsWith("Value") && args.length == 0 && recv instanceof Sym sym) {
             Class<?> prim = ev.loadType(ret);
@@ -272,14 +294,27 @@ final class Pure {
                 if (a == null || b == null) {
                     return null; // a class known only at run time: Java tells
                 }
+                if (a == Double.class && b == Double.class) {
+                    // Java's equals of two doubles compares their bits: NaN equals NaN, and 0.0 is not -0.0.
+                    // The server compares their values, and JSON does not keep the sign of a zero
+                    return null;
+                }
                 if (a != b && a != Void.class && b != Void.class) {
                     // values of different classes are never equal: only two nulls are
-                    return ev.js(new JsNode.Call("bothnull", List.of(ev.jsOf(args[0]), ev.jsOf(args[1]))), boolean.class, args);
+                    return ev.js(new JsNode.Call("bothnull", List.of(whole(ev, args[0]), whole(ev, args[1]))), boolean.class, args);
                 }
-                return ev.js(new JsNode.Call("oeq", List.of(ev.jsOf(args[0]), ev.jsOf(args[1]))), boolean.class, args);
+                return ev.js(new JsNode.Call("oeq", List.of(whole(ev, args[0]), whole(ev, args[1]))), boolean.class, args);
             }
-            if (mi.name.equals("requireNonNull") && args.length >= 1) {
+            if (mi.name.equals("requireNonNull") && args.length == 1) {
                 nn(ev, s, args[0]);
+                return args[0] instanceof Sym sym ? new Sym(sym.expr(), sym.type(), false) : args[0];
+            }
+            if (key.equals("requireNonNull(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;")
+                    && args[1] instanceof Concrete text && text.value() instanceof String) {
+                // the reason is the author's own text, as a native run has it
+                if (args[0] instanceof Sym sym && sym.nullable()) {
+                    s.guards.add(ev.here(new JsNode.Call("req", List.of(ev.jsOf(args[0]), new JsNode.Const(text.value())))));
+                }
                 return args[0] instanceof Sym sym ? new Sym(sym.expr(), sym.type(), false) : args[0];
             }
             return null;
@@ -304,7 +339,7 @@ final class Pure {
                     return null; // List.of throws on null: Java's
                 }
                 nn(ev, s, a); // and on a value that is null when it runs
-                items.add(exprOf(a));
+                items.add(ev.exprOf(a, Object.class, site));
             }
             return new Sym(new Expr.Arr(items), List.class, false);
         }
@@ -316,7 +351,7 @@ final class Pure {
                     return null;
                 }
                 nn(ev, s, args[i + 1]);
-                fields.put(name, exprOf(args[i + 1]));
+                fields.put(name, ev.exprOf(args[i + 1], Object.class, site));
             }
             return new Sym(new Expr.Obj(fields), Map.class, false);
         }
@@ -338,9 +373,8 @@ final class Pure {
                     // a negative index is Java's: it throws, where the server's [-1] is the last element
                     int i = Evaluator.intOf(c.value());
                     nn(ev, s, recv);
-                    s.guards.add(new JsNode.Call("nn", List.of(new JsNode.Cond(
-                            new JsNode.Op(">", new JsNode.Bind(new Expr.Path(p.path() + ".length()")), new JsNode.Const(i)),
-                            new JsNode.Const(1), new JsNode.Const(null)))));
+                    s.guards.add(ev.here(new JsNode.Call("idx", List.of(new JsNode.Bind(new Expr.Path(p.path() + ".length()")),
+                            new JsNode.Const(i)))));
                     return new Sym(p.index(i), elementType(sym.type(), 0), true);
                 }
             }
@@ -352,14 +386,6 @@ final class Pure {
             }
         }
         return null;
-    }
-
-    private static Expr exprOf(Value v) {
-        return switch (v) {
-            case Concrete c -> new Expr.Lit(Json.plain(c.value()));
-            case Sym s -> s.expr();
-            default -> new Expr.Tainted("a lambda or a collection inside a list or map", null);
-        };
     }
 
     private static Sym argTyped(Evaluator ev, Sym sym, Type declared) {
@@ -384,8 +410,14 @@ final class Pure {
 
     private static void nn(Evaluator ev, Evaluator.State s, Value v) {
         if (v instanceof Sym sym && sym.nullable()) {
-            s.guards.add(new JsNode.Call("nn", List.of(ev.jsOf(v))));
+            s.guards.add(ev.here(new JsNode.Call("nn", List.of(ev.jsOf(v)))));
         }
+    }
+
+    /** A value as {@code Objects.equals} reads it: null stays null, where reading a char's code would fail. */
+    private static JsNode whole(Evaluator ev, Value v) {
+        JsNode js = ev.jsOf(v);
+        return js instanceof JsNode.Call c && c.fn().equals("chr") ? new JsNode.Call("chn", c.args()) : js;
     }
 
     /**

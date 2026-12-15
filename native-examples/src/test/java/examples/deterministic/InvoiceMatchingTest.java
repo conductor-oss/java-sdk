@@ -46,16 +46,20 @@ class InvoiceMatchingTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void theRegexAndTheComparisonAreDecidedByGlue() {
+    void itCompilesToAGraphWithNoTaskThatRunsTheWorkflowsJava() {
         Map<String, Object> def = Conductor.definitions(InvoiceMatching.class).get(0);
-        String glue = String.valueOf(((Map<String, Object>) ((Map<String, Object>) def.get("metadata")).get("compiled")).get("glueTask"));
-        int[] glueTasks = {0};
+        List<String> workerTasks = new java.util.ArrayList<>();
         Entries.forEachEntry((List<Map<String, Object>>) def.get("tasks"), t -> {
-            if (glue.equals(t.get("name")) && String.valueOf(t.get("taskReferenceName")).matches("glue_\\d+.*")) {
-                glueTasks[0]++;
+            String type = String.valueOf(t.get("type"));
+            if (type.equals("SIMPLE")) {
+                workerTasks.add(String.valueOf(t.get("name")));
+            } else {
+                // the server's own steps: decisions, checks, values
+                assertTrue(List.of("SWITCH", "SET_VARIABLE", "TERMINATE", "INLINE", "JSON_JQ_TRANSFORM").contains(type), t.toString());
             }
         });
-        assertEquals(2, glueTasks[0], def.toString());
-        assertTrue(def.toString().contains("pay_invoice"));
+        // every other task is one of the code's own: the regular expression runs in read_invoice
+        assertEquals(java.util.Set.of("fetch_email", "read_invoice", "find_purchase_order", "pay_invoice", "flag_invoice"),
+                new java.util.HashSet<>(workerTasks));
     }
 }

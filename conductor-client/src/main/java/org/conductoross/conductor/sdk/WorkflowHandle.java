@@ -143,13 +143,12 @@ public final class WorkflowHandle<R> {
     }
 
     private static final java.util.regex.Pattern SERVER_TASK_FAILURE = java.util.regex.Pattern.compile(
-            "Task (\\S+) failed with status: \\S+ and reason: '.*'", java.util.regex.Pattern.DOTALL);
+            "Task (\\S+) failed with status: (\\S+) and reason: '.*'", java.util.regex.Pattern.DOTALL);
 
     /**
      * Why an execution failed, in the native engine's words: a compiled workflow fails on a task as
      * the server words it, {@code Task <id> failed with status: ... and reason: '...'}, which is told
-     * here as the code would have: {@code task <ref> <STATUS>: <reason>}; a glue task's reason is the
-     * code's own exception.
+     * here as the code would have: {@code task <ref> <STATUS>: <reason>}.
      */
     private String reasonOf(Workflow execution) {
         String reason = execution.getReasonForIncompletion();
@@ -168,8 +167,10 @@ public final class WorkflowHandle<R> {
             Map<String, String> nativeRefs = new HashMap<>();
             java.util.Set<String> used = new java.util.HashSet<>();
             for (com.netflix.conductor.common.metadata.tasks.Task t : full.getTasks()) {
-                String ref = t.getReferenceTaskName();
-                if (bases.get(ref) instanceof String base && !nativeRefs.containsKey(ref)) {
+                // a task in a loop is <ref>__<pass>, one of a dynamic fork <ref>_item_<n>: the code names neither
+                String ref = t.getReferenceTaskName().replaceFirst("__\\d+$", "");
+                String named = !bases.containsKey(ref) && ref.matches(".*_item_\\d+") ? ref.replaceFirst("\\d+$", "") : ref;
+                if (bases.get(named) instanceof String base && !nativeRefs.containsKey(ref)) {
                     String nativeRef = base;
                     for (int n = 2; used.contains(nativeRef); n++) {
                         nativeRef = base + "_" + n;
@@ -179,10 +180,11 @@ public final class WorkflowHandle<R> {
                 }
                 if (t.getTaskId().equals(m.group(1))) {
                     String own = t.getReasonForIncompletion();
-                    if (String.valueOf(compiled.get("glueTask")).equals(t.getTaskDefName())) {
-                        return own;
-                    }
-                    return "task " + nativeRefs.getOrDefault(ref, ref) + " " + t.getStatus()
+                    // a branch's task that failed is optional, so that the other branches run on: its
+                    // status is then COMPLETED_WITH_ERRORS, and the reason says how it failed
+                    Object status = t.getStatus() == com.netflix.conductor.common.metadata.tasks.Task.Status.COMPLETED_WITH_ERRORS
+                            ? m.group(2) : t.getStatus();
+                    return "task " + nativeRefs.getOrDefault(ref, ref) + " " + status
                             + (own == null || own.isBlank() ? "" : ": " + own);
                 }
             }

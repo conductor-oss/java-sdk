@@ -20,8 +20,9 @@ import java.util.Map;
  * A JavaScript expression the server evaluates (graaljs), over values bound by name: a value is
  * never written into the script, so no user text is ever code. The {@code J} helpers it calls
  * follow Java: {@code J.nn} fails where Java would throw a NullPointerException, int arithmetic
- * wraps at 32 bits. A failure ends the evaluation with the key {@code fail}, which a SWITCH sends to
- * a glue task that reproduces Java's exception exactly.
+ * wraps at 32 bits. A failure ends the evaluation with the reason the workflow fails with: the
+ * exception Java would throw and where ({@code ArithmeticException: / by zero (Loan.decide:105)}),
+ * written here, since no host runs the code to ask Java for its own message.
  */
 sealed interface JsNode {
 
@@ -43,6 +44,9 @@ sealed interface JsNode {
     /** {@code (test ? a : b)}. */
     record Cond(JsNode test, JsNode a, JsNode b) implements JsNode {}
 
+    /** A check with the place in the code it is made for: a failure in it names that place. */
+    record At(String site, JsNode check) implements JsNode {}
+
     /** Script text and the bindings it reads. */
     final class Script {
         final Map<String, Object> bindings = new LinkedHashMap<>();
@@ -51,6 +55,10 @@ sealed interface JsNode {
         /** The JavaScript for a node, binding what it reads. */
         String js(JsNode node) {
             return switch (node) {
+                // a value JavaScript computes, alone or in text, is computed here: only what the
+                // server can place (constants, paths, text of those) is bound
+                case Bind b when b.value() instanceof Expr.Js computed -> js(computed.node());
+                case Bind b when b.value() instanceof Expr.Tmpl text && !Expr.placeable(text) -> js(concatenation(text));
                 case Bind b -> "$." + bind(Expr.server(b.value()));
                 case Const c -> {
                     Object v = c.value();
@@ -67,6 +75,10 @@ sealed interface JsNode {
                     // a binding is a task input, which the server reads for ${...}: escaped
                     yield "$." + bind(v instanceof String str ? org.conductoross.conductor.sdk.internal.Entries.escape(str) : v);
                 }
+                case Call c when c.fn().equals("nn") && c.args().size() == 1 && c.args().get(0) instanceof Bind b
+                        && b.value() instanceof Expr.Path p ->
+                    // a null read where the server keeps it: the reason says which value
+                    "J.nn(" + js(b) + ", " + quote(p.path()) + ")";
                 case Call c -> {
                     StringBuilder sb = new StringBuilder("J.").append(c.fn()).append('(');
                     for (int i = 0; i < c.args().size(); i++) {
@@ -80,7 +92,23 @@ sealed interface JsNode {
                 case Op o -> "(" + js(o.a()) + " " + o.op() + " " + js(o.b()) + ")";
                 case Not n -> "!(" + js(n.a()) + ")";
                 case Cond c -> "(" + js(c.test()) + " ? " + js(c.a()) + " : " + js(c.b()) + ")";
+                case At a -> a.site() == null ? js(a.check()) : "(AT = " + quote(a.site()) + ", " + js(a.check()) + ")";
             };
+        }
+
+        /**
+         * Text with a computed part, as JavaScript: its parts joined. A computed part is already
+         * text (the template holds it converted); any other part is written as the server writes it.
+         */
+        private static JsNode concatenation(Expr.Tmpl text) {
+            JsNode out = new Const("");
+            for (Object part : text.parts()) {
+                JsNode node = part instanceof String s ? new Const(s)
+                        : part instanceof Expr.Js computed ? computed.node()
+                        : new Call("str", List.of(new Bind((Expr) part)));
+                out = new Op("+", out, node);
+            }
+            return out;
         }
 
         /** Binds a value (its server form) under a short name, once per distinct value. */
@@ -101,8 +129,21 @@ sealed interface JsNode {
 
     private static Map<String, String> helpers() {
         Map<String, String> h = new LinkedHashMap<>();
-        h.put("nn", "function (v) { if (v === null || v === undefined) { throw FAIL; } return v; }");
-        h.put("fail", "function () { throw FAIL; }");
+        h.put("nn", "function (v, what) { if (v === null || v === undefined) { throw new Fail('NullPointerException'"
+                + " + (what ? ': ' + what + ' is null' : '')); } return v; }");
+        h.put("fail", "function (why) { throw new Fail(why); }");
+        // a branch's step that can fail, read after the join: one that failed fails the run as the
+        // server words a task's failure; a reason a branch kept fails it with that reason
+        h.put("ran", "function (s) { return s !== 'COMPLETED_WITH_ERRORS' && s !== 'FAILED' && s !== 'FAILED_WITH_TERMINAL_ERROR'"
+                + " && s !== 'TIMED_OUT' && s !== 'CANCELED'; }");
+        h.put("stepok", "function (s, id, why) { if (s === 'COMPLETED_WITH_ERRORS' || s === 'FAILED' || s === 'FAILED_WITH_TERMINAL_ERROR'"
+                + " || s === 'TIMED_OUT' || s === 'CANCELED') { throw new Fail('Task ' + id + ' failed with status: FAILED and reason: \\''"
+                + " + why + '\\'', true); } return true; }");
+        h.put("none", "function (v) { return v === null || v === undefined; }");
+        h.put("thrown", "function (why) { if (why !== null && why !== undefined) { throw new Fail(why, true); } return true; }");
+        // Objects.requireNonNull with the author's message: the reason is Java's own, with no site
+        h.put("req", "function (v, text) { if (v === null || v === undefined) { throw new Fail('NullPointerException: ' + text, true); }"
+                + " return v; }");
         // checks made for their failure alone, all of them: a path's own, chosen by its tests
         h.put("all", "function () { return true; }");
         h.put("eq", "function (a, b) { return a === b; }");
@@ -114,9 +155,11 @@ sealed interface JsNode {
         h.put("has", "function (s, p) { return J.nn(s).indexOf(J.nn(p)) >= 0; }");
         h.put("hash", "function (s) { s = J.nn(s); var h = 0; for (var i = 0; i < s.length; i++) { h = (31 * h + s.charCodeAt(i)) | 0; } return h; }");
         h.put("chr", "function (s) { return J.nn(s).charCodeAt(0); }");
+        // a boxed Character that is compared, not read: null stays null
+        h.put("chn", "function (s) { return s === null || s === undefined ? null : s.charCodeAt(0); }");
         h.put("imul", "function (a, b) { return Math.imul(a, b); }");
-        h.put("idiv", "function (a, b) { if (b === 0) { throw FAIL; } return (a / b) | 0; }");
-        h.put("irem", "function (a, b) { if (b === 0) { throw FAIL; } return (a % b) | 0; }");
+        h.put("idiv", "function (a, b) { if (b === 0) { throw new Fail('ArithmeticException: / by zero'); } return (a / b) | 0; }");
+        h.put("irem", "function (a, b) { if (b === 0) { throw new Fail('ArithmeticException: / by zero'); } return (a % b) | 0; }");
         h.put("dcmpl", "function (a, b) { return a > b ? 1 : a === b ? 0 : a < b ? -1 : -1; }");
         h.put("dcmpg", "function (a, b) { return a > b ? 1 : a === b ? 0 : a < b ? -1 : 1; }");
         h.put("key", "function (v) { return v === null || v === undefined ? 'null' : String(v); }");
@@ -125,7 +168,11 @@ sealed interface JsNode {
         h.put("z", "function (v) { return v === true || v === 1; }");
         h.put("num", "function (v) { return typeof v === 'string' ? Number(v) : v; }");
         // a cast Java checks: a value of another kind fails where Java throws ClassCastException
-        h.put("ck", "function (v, t) { if (v !== null && v !== undefined && typeof v !== t) { throw FAIL; } return true; }");
+        h.put("ck", "function (v, t) { if (v !== null && v !== undefined && typeof v !== t) { throw new Fail('ClassCastException: not a '"
+                + " + (t === 'string' ? 'String' : 'Boolean')); } return true; }");
+        // List.get: an index out of range fails where Java throws IndexOutOfBoundsException
+        h.put("idx", "function (n, i) { if (!(i >= 0 && i < n)) { throw new Fail('IndexOutOfBoundsException: index ' + i + ', size ' + n); }"
+                + " return true; }");
         // Objects.equals of values of different classes: equal only when both are null
         h.put("bothnull", "function (a, b) { return (a === null || a === undefined) && (b === null || b === undefined); }");
         h.put("zstr", "function (v) { return v === true || v === 1 ? 'true' : 'false'; }");
@@ -147,7 +194,7 @@ sealed interface JsNode {
                 used.add("nn");
             }
         }
-        StringBuilder sb = new StringBuilder("var FAIL = {fail: true};\nvar J = {");
+        StringBuilder sb = new StringBuilder("function Fail(why, exact) { this.why = why; this.exact = exact; }\nvar AT = '';\nvar J = {");
         boolean first = true;
         for (String name : HELPERS.keySet()) {
             if (used.contains(name)) {
@@ -158,14 +205,42 @@ sealed interface JsNode {
         return sb.append("\n};").toString();
     }
 
-    /** Every helper, for a script whose code is not known here. */
-    String PRELUDE = prelude(String.join(" ", HELPERS.keySet().stream().map(n -> "J." + n + "(").toList()));
+    /** The case of a SWITCH whose script ran with no failure and has no case of its own to name. */
+    String OK = "ok";
 
     /**
-     * A script that evaluates {@code body} (statements that {@code return} a value) and answers
-     * {@code fail} where Java would have thrown.
+     * A script that evaluates {@code body} (statements that {@code return} a case) and, where Java
+     * would have thrown, answers the reason the workflow fails with instead: no case has that key,
+     * so the SWITCH takes its default, which ends the workflow with it.
      */
     static String program(String body) {
-        return prelude(body) + "\n(function () { try {\n" + body + "\n} catch (e) { if (e === FAIL) { return 'fail'; } throw e; } })();";
+        return prelude(body) + "\n(function () { try {\n" + body
+                + "\n} catch (e) { if (e instanceof Fail) { return e.exact ? e.why : e.why + ' (' + AT + ')'; } throw e; } })();";
+    }
+
+    /** {@code AT = '<site>';}: where the code that follows is, for the reason of a failure in it. */
+    static String at(String site) {
+        return site == null ? "" : "AT = " + quote(site) + "; ";
+    }
+
+    /** Text as a JavaScript string literal. */
+    static String quote(String text) {
+        StringBuilder sb = new StringBuilder("'");
+        for (char c : text.toCharArray()) {
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '\'' -> sb.append("\\'");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                default -> {
+                    if (c < 0x20 || c == '\u2028' || c == '\u2029') {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.append('\'').toString();
     }
 }

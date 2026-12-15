@@ -29,8 +29,9 @@ import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
 
 /**
  * The engine the SDK's builders see while a workflow is compiled: a call they end with is
- * captured (it becomes a task), a {@code switchOn} becomes a SWITCH, and what has no graph form yet
- * is refused at its line.
+ * captured (it becomes a task), a {@code switchOn} becomes a SWITCH, {@code async} and {@code join}
+ * a FORK_JOIN, and what has no graph form yet is refused at its line. ({@code forEach} and {@code
+ * fanOut} are compiled before the SDK is called: their items may be known only at run time.)
  */
 final class CompileEngine implements Engine {
 
@@ -91,17 +92,18 @@ final class CompileEngine implements Engine {
 
     @Override
     public <T> Future<T> async(Supplier<T> body) {
-        throw notYet("async");
+        return ev.async(body);
     }
 
     @Override
     public void join(List<? extends Future<?>> branches) {
-        throw notYet("join");
+        ev.join(branches);
     }
 
     @Override
     public <I, R> List<R> fanOut(String name, List<I> items, Function<I, R> body) {
-        throw notYet("fanOut");
+        // the compiler reads a fanOut the code writes before the SDK is called: this is one it did not see
+        throw notYet("a fanOut called from outside the workflow method");
     }
 
     @Override
@@ -116,7 +118,8 @@ final class CompileEngine implements Engine {
 
     @Override
     public List<Object> forEach(String name, List<?> items, Command task, String itemParameter) {
-        throw notYet("forEach");
+        // as fanOut: read before the SDK is called
+        throw notYet("a forEach called from outside the workflow method");
     }
 
     @Override

@@ -16,8 +16,9 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Why a workflow method was not compiled: each place in the code that has no graph form yet, with
- * what to do instead. The workflow is not hosted as compiled; it can run as a native workflow.
+ * Why a workflow method was not compiled: each place in the code that is outside the compiled
+ * language, or has no form on the server yet, with what to do instead. The workflow is not hosted
+ * as compiled; it can run as a native workflow.
  */
 public final class CompileRefusal extends RuntimeException {
 
@@ -55,9 +56,19 @@ public final class CompileRefusal extends RuntimeException {
             super(site + ": " + reason, null, false, false);
             this.refusal = new Refusal(site, reason, suggestion);
         }
+
+        /** The refusal a library wrapped in its own exception, or null. */
+        static Refused within(Throwable e) {
+            for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+                if (t instanceof Refused refused) {
+                    return refused;
+                }
+            }
+            return null;
+        }
     }
 
-    /** Thrown while reading: a value or decision only Java computes, which a glue task supplies. */
+    /** Thrown while reading: a value the server cannot read is needed here; the method is refused for it. */
     static final class NeedsJava extends RuntimeException {
         final String why;
         final String site;

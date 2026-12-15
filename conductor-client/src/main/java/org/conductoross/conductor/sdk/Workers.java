@@ -98,10 +98,9 @@ public final class Workers implements AutoCloseable {
     private final Conductor conductor;
     private final TaskClient taskClient;
     private final Map<String, WorkflowSpec> specsByCodeType = new LinkedHashMap<>();
-    /** The compiled workflows, by code type: their definitions and glue tasks. */
+    /** The compiled workflows, by code type: the definitions the server runs. */
     private final Map<String, org.conductoross.conductor.sdk.internal.compiled.Compiler.Compiled> compiled =
             new LinkedHashMap<>();
-    private TaskRunnerConfigurer glueRunner;
     private final List<Object> taskObjects = new ArrayList<>();
     private final List<Object> definedTaskObjects = new ArrayList<>();
     private String workerId;
@@ -283,7 +282,6 @@ public final class Workers implements AutoCloseable {
                 try {
                     var c = org.conductoross.conductor.sdk.internal.compiled.Compiler.compile(e.getValue());
                     compiled.put(e.getKey(), c);
-                    c.notes.forEach(n -> LOGGER.info("Workflow {} (compiled): {}", e.getValue().name, n));
                 } catch (org.conductoross.conductor.sdk.internal.compiled.CompileRefusal r) {
                     notCompiled.add(r.getMessage());
                 }
@@ -338,23 +336,6 @@ public final class Workers implements AutoCloseable {
         }
         if (!codeWorkers.isEmpty()) {
             workflowRunner = runner(codeWorkers, threadCounts, pollTimeouts, null, "conductor-workflow");
-        }
-        List<Worker> glueWorkers = new ArrayList<>();
-        Map<String, Integer> glueThreads = new LinkedHashMap<>();
-        Map<String, Integer> gluePolls = new LinkedHashMap<>();
-        for (Map.Entry<String, org.conductoross.conductor.sdk.internal.compiled.Compiler.Compiled> e : compiled.entrySet()) {
-            if (e.getValue().hasGlue()) {
-                WorkflowSpec spec = e.getValue().spec;
-                Workflow annotation = spec.method.getAnnotation(Workflow.class);
-                String type = e.getValue().glueType;
-                glueWorkers.add(new org.conductoross.conductor.sdk.internal.compiled.GlueWorker(e.getValue(),
-                        setting(spec, "pollingInterval", annotation.pollingInterval())));
-                glueThreads.put(type, setting(spec, "threadCount", annotation.threadCount()));
-                gluePolls.put(type, setting(spec, "pollTimeout", annotation.pollTimeout()));
-            }
-        }
-        if (!glueWorkers.isEmpty()) {
-            glueRunner = runner(glueWorkers, glueThreads, gluePolls, null, "conductor-glue");
         }
         if (!pinnedWorkers.isEmpty()) {
             pinDomain = newPinDomain(workerId);
@@ -448,9 +429,6 @@ public final class Workers implements AutoCloseable {
         }
         if (pinnedRunner != null) {
             pinnedRunner.shutdown();
-        }
-        if (glueRunner != null) {
-            glueRunner.shutdown();
         }
         if (taskExecutor != null) {
             taskExecutor.shutdown();

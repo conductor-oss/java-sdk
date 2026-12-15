@@ -33,6 +33,14 @@ final class Generator {
 
     enum T { INT, STR, BOOL, DBL, KIND, INNER }
 
+    /**
+     * Whether programs also use code outside the compiled language (String methods the server does
+     * not have, doubles written into text, casts between number types...), which the compiler
+     * refuses: {@code -Dfuzz.outside=true}. Off, every form is one the language has, so that most
+     * programs compile and run; on, the round checks that what is refused is refused cleanly.
+     */
+    private static final boolean OUTSIDE = Boolean.getBoolean("fuzz.outside");
+
     private final Random r;
     private final int index;
     private final List<Map<String, T>> scopes = new ArrayList<>();
@@ -240,6 +248,9 @@ final class Generator {
     private String stringResult() {
         StringBuilder s = new StringBuilder("\"r\"");
         for (String[] v : visible()) {
+            if (!OUTSIDE && (T.valueOf(v[1]) == T.DBL || T.valueOf(v[1]) == T.INNER)) {
+                continue; // a double's text and a record's toString are Java's own
+            }
             if (r.nextInt(3) > 0) {
                 s.append(" + \"|\" + ").append(v[0]);
             }
@@ -288,6 +299,15 @@ final class Generator {
         return expr(randomType(), depth);
     }
 
+    /** A value whose text the server writes as Java does: not a double, not a record. */
+    private String textSafe(int depth) {
+        if (OUTSIDE) {
+            return any(depth);
+        }
+        T type = randomType();
+        return expr(type == T.DBL || type == T.INNER ? T.STR : type, depth);
+    }
+
     private String var(T type) {
         List<String> names = new ArrayList<>();
         for (String[] v : visible()) {
@@ -301,6 +321,9 @@ final class Generator {
     private String integer(int depth) {
         String v = var(T.INT);
         int pick = r.nextInt(depth > 0 ? 18 : 4);
+        if (!OUTSIDE && (pick == 10 || pick == 12 || pick == 13 || pick == 15 || pick == 16)) {
+            pick = r.nextInt(4); // Math, parseInt, a cast from double, Map.getOrDefault
+        }
         switch (pick) {
             case 0:
                 return pick(new String[] {"0", "1", "2", "3", "7", "10", "100", "(-1)", "Integer.MAX_VALUE", "Integer.MIN_VALUE"});
@@ -335,13 +358,16 @@ final class Generator {
             case 16:
                 return "in.m().getOrDefault(\"a\", 0)";
             default:
-                return kind(depth - 1) + ".ordinal()";
+                return kind(depth - 1) + ".name().length()";
         }
     }
 
     private String str(int depth) {
         String v = var(T.STR);
         int pick = r.nextInt(depth > 0 ? 20 : 4);
+        if (!OUTSIDE && (pick == 9 || pick == 12 || pick >= 17)) {
+            pick = r.nextInt(4); // String's other methods, String.join, Objects.toString, a record's toString
+        }
         switch (pick) {
             case 0:
                 return pick(new String[] {"\"\"", "\"Aa\"", "\"BB\"", "\"x\"", "\"${workflow.input.s}\"", "\"a\\\"b\"",
@@ -355,20 +381,20 @@ final class Generator {
             case 5:
             case 6:
             case 7:
-                return "(" + str(depth - 1) + " + " + any(depth - 1) + ")";
+                return "(" + str(depth - 1) + " + " + textSafe(depth - 1) + ")";
             case 8:
-                return "(" + any(depth - 1) + " + " + str(depth - 1) + ")";
+                return "(" + textSafe(depth - 1) + " + " + str(depth - 1) + ")";
             case 9:
                 return str(depth - 1) + pick(new String[] {".trim()", ".toUpperCase()", ".toLowerCase()", ".substring(1)",
                     ".strip()", ".repeat(2)", ".intern()"});
             case 10:
-                return "String.valueOf(" + any(depth - 1) + ")";
+                return "String.valueOf(" + textSafe(depth - 1) + ")";
             case 11:
                 return kind(depth - 1) + ".name()";
             case 12:
                 return "String.join(\"-\", in.xs())";
             case 13:
-                return "in.xs().get(" + integer(0) + ")";
+                return "in.xs().get(" + (OUTSIDE ? integer(0) : pick(new String[] {"0", "1", "2"})) + ")";
             case 14:
                 return "(" + bool(depth - 1) + " ? " + str(depth - 1) + " : " + str(depth - 1) + ")";
             case 15:
@@ -387,6 +413,9 @@ final class Generator {
     private String bool(int depth) {
         String v = var(T.BOOL);
         int pick = r.nextInt(depth > 0 ? 22 : 3);
+        if (!OUTSIDE && (pick == 10 || pick >= 20)) {
+            pick = pick == 10 ? 6 : r.nextInt(3); // == on text is identity; a long compared; Boolean.parseBoolean
+        }
         switch (pick) {
             case 0:
                 return r.nextBoolean() ? "true" : "false";
@@ -421,9 +450,9 @@ final class Generator {
             case 16:
                 return "(" + bool(depth - 1) + (r.nextBoolean() ? " && " : " || ") + bool(depth - 1) + ")";
             case 17:
-                return "(" + dbl(depth - 1) + pick(new String[] {" < ", " > ", " == "}) + dbl(depth - 1) + ")";
+                return "(" + computed(depth - 1) + pick(new String[] {" < ", " > ", " == "}) + computed(depth - 1) + ")";
             case 18:
-                return "Objects.equals(" + any(depth - 1) + ", " + any(depth - 1) + ")";
+                return "Objects.equals(" + textSafe(depth - 1) + ", " + textSafe(depth - 1) + ")";
             case 19:
                 return "(in.inner() == null)";
             case 20:
@@ -433,9 +462,25 @@ final class Generator {
         }
     }
 
+    /** A double for a comparison: there, and only there, a compiled workflow may compute one. */
+    private String computed(int depth) {
+        if (OUTSIDE || depth <= 0) {
+            return dbl(depth);
+        }
+        return switch (r.nextInt(6)) {
+            case 0, 1 -> "(" + computed(depth - 1) + " " + pick(new String[] {"+", "-", "*", "/"}) + " " + computed(depth - 1) + ")";
+            case 2 -> "(" + integer(depth - 1) + " / 2.0)";
+            case 3 -> "(-" + dbl(depth - 1) + ")";
+            default -> dbl(depth);
+        };
+    }
+
     private String dbl(int depth) {
         String v = var(T.DBL);
         int pick = r.nextInt(depth > 0 ? 9 : 3);
+        if (!OUTSIDE && pick >= 3 && pick <= 7) {
+            pick = r.nextInt(3); // a double the workflow computes is passed on nowhere: only compared
+        }
         switch (pick) {
             case 0:
                 return pick(new String[] {"0.5", "1.5", "2.0", "(-0.0)", "1e10", "0.1", "3.0"});
@@ -460,6 +505,9 @@ final class Generator {
     private String kind(int depth) {
         String v = var(T.KIND);
         int pick = r.nextInt(depth > 0 ? 6 : 3);
+        if (!OUTSIDE && pick >= 4) {
+            pick = r.nextInt(3); // Kind.valueOf and Kind.values()
+        }
         switch (pick) {
             case 0:
                 return "Kind." + pick(new String[] {"RED", "GREEN", "BLUE"});

@@ -40,10 +40,11 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
  * </ul>
  *
  * <p>The compiled run ends as the native run of this code would: the same result, or the same
- * failure. An application with {@code months = 0} fails with {@code ArithmeticException: / by zero},
- * as Java does: the server sees the zero, and a glue task runs the Java to throw it.
+ * failure. An application with {@code months = 0} fails where Java throws, with
+ * {@code ArithmeticException: / by zero} and the line: the server sees the zero and fails the
+ * workflow there, with a reason the compiler wrote (no host runs the code to ask the JVM).
  * {@code Conductor.definitions(LoanDecision.class)} prints the graph; see
- * {@code design/native-workflows/compiled.md}.
+ * {@code docs/compiled-workflows.md}.
  */
 public class LoanDecision {
 

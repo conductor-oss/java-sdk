@@ -60,7 +60,7 @@ class TicketTriageTest {
         Map<String, Object> def = Conductor.definitions(TicketTriage.class).get(0);
         List<String> refs = new ArrayList<>();
         Entries.forEachEntry((List<Map<String, Object>>) def.get("tasks"), t -> refs.add(String.valueOf(t.get("taskReferenceName"))));
-        // the model's answer is decoded as Java decodes it, by a check, before anything reads it
+        // the model's answer is checked against Route on the server, before anything reads it
         assertTrue(refs.indexOf("classify") < refs.indexOf("check_classify"), refs.toString());
         assertTrue(refs.contains("open_billing_case") && refs.contains("trace_shipment") && refs.contains("page_on_call"),
                 refs.toString());

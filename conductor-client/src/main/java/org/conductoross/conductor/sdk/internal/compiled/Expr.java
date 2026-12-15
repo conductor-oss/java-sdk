@@ -23,7 +23,7 @@ import org.conductoross.conductor.sdk.internal.Entries;
 /**
  * A value as the server computes it: where it is read from ({@code ${...}}), a string built from
  * such reads, an object or list of them, or a JavaScript expression. {@link Tainted} is a value
- * only Java can compute: the workflow reaches it through a glue task.
+ * the server cannot read: the method is refused where the code uses it.
  */
 sealed interface Expr {
 
@@ -60,7 +60,7 @@ sealed interface Expr {
     /** A value computed by a JavaScript expression of other values; an INLINE task makes it readable. */
     record Js(JsNode node) implements Expr {}
 
-    /** A value only the Java code can compute. */
+    /** A value the server cannot read (why, and where the code made it): using it is refused. */
     record Tainted(String why, String site) implements Expr {}
 
     /** Whether the server can place this value in a task's input as it is, with no task to compute it. */
@@ -124,7 +124,7 @@ sealed interface Expr {
                 yield l;
             }
             case Js j -> throw new IllegalStateException("a JavaScript value needs a task to compute it");
-            case Tainted t -> throw new IllegalStateException("a value only Java computes needs a glue task");
+            case Tainted t -> throw new IllegalStateException("a value the server cannot read: " + t.why());
         };
     }
 }

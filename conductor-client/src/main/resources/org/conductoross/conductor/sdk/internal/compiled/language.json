@@ -1,0 +1,551 @@
+{
+  "title": "The compiled workflow language: the Java binding",
+  "version": "1",
+  "summary": [
+    "The language itself is defined without Java in [the specification](compiled-workflows-spec.md). This page is its Java binding: the Java a compiled workflow (`@Workflow(compiled = true)`, Beta) may contain, and what each is. The compiler reads it from `language.json`, the file this page is generated from, and accepts nothing else: an instruction, a call, a type or a step that no rule below admits is refused when the host starts, with the line it is on. Each rule is read as the constructs of the specification it names (**Is read as**), by their ids there; the compiler reads the specification too, and a rule is in force only for constructs it has.",
+    "The compiler reads a workflow method from its class file, so each rule names what it admits as the class file has it: JVM instructions, the methods that are called, the classes that are made. Each rule also shows the Java that produces it, what it becomes on the server, the conditions it is admitted under, and how it fails when the workflow runs.",
+    "A rule admits a construct; its conditions narrow it. A construct that meets a rule but not its conditions is refused too. Nothing is run as Java to make up for a missing rule.",
+    "What Java computes from constants alone (a local variable set to a constant, arithmetic on constants, an `if` on a constant, a loop that ends on constants, a lambda called where it is written) is computed when the workflow is compiled, and what is left is the program. A division of constants by zero is left in the program, and fails when the run reaches it. Beside the limits of [the Conductor binding](compiled-workflows-conductor.md), the Java binding does not translate: a loop on constants whose body calls a step; the task of `forEach` given as a lambda, not a reference to a task method; and an operation on constants other than a division that has no result."
+  ],
+  "terms": [
+    {"term": "constant", "means": "A value the compiler knows when it compiles: a literal, an enum constant, or the result of a rule applied to constants only. The compiler computes with constants itself, as the JVM would."},
+    {"term": "run-time value", "means": "A value known only when the workflow runs: the workflow's input, the result of a step, or the result of a rule applied to at least one run-time value. It lives on the server; the compiler writes where it is read from."},
+    {"term": "plain record", "means": "A record that holds exactly what it is given: the compiler-made constructor and accessors, no other method named like a getter, and no Jackson annotation on it, its components or what it implements."},
+    {"term": "plain enum", "means": "An enum whose text is its name: no `toString` of its own, on the enum or on a constant, and no Jackson annotation."},
+    {"term": "task method", "means": "A method annotated `@WorkerTask`, called through a task stub: the object `Conductor.tasks(...)` returns, held in a field of the workflow object."},
+    {"term": "step", "means": "A call that becomes a task of the workflow's definition: a task method, or one of the SDK calls of the Steps section."},
+    {"term": "site", "means": "The class, method and line of the code a rule was applied to, written `Class.method:line`. Refusals and run-time failures name it."}
+  ],
+  "sections": [
+    {
+      "id": "program",
+      "title": "The workflow",
+      "rules": [
+        {
+          "id": "program.method",
+          "java": "`@Workflow(name = \"...\", compiled = true)` on a method",
+          "reads": ["stmt:workflow", "check:variables", "check:types", "check:operations", "check:order", "check:branches", "check:return"],
+          "server": "One workflow definition, registered when the host starts. Its `metadata.compiled` holds this specification's version and a hash of the code.",
+          "when": [
+            "the class has no signal, update or query handler and no `@Variable` field",
+            "the method contains no `try` block (`try`, `catch`, `finally`, try-with-resources)",
+            "every instruction of the method, and of each lambda it gives to a step, is admitted by a rule of this specification",
+            "a step is called from the method itself or from such a lambda, not from another method of the class"
+          ],
+          "form": true
+        }
+      ]
+    },
+    {
+      "id": "types",
+      "title": "Value types",
+      "text": "The types a value that comes from outside the workflow may be declared with: the workflow's input, a step's result, and each part of them. The server checks every such value against its declared type where it arrives and fails the workflow there when it does not fit: `<where>: expected <type>, got <kind> (<site>)`.",
+      "rules": [
+        {"id": "type.text", "java": "`String`", "reads": ["type:text"], "server": "A JSON string.", "types": ["java.lang.String"]},
+        {"id": "type.number", "java": "`int`, `long`, `double` and their boxes", "reads": ["type:int", "type:long", "type:double", "type:nullable"], "server": "A JSON number: whole and in range for `int` and `long`.", "types": ["int", "long", "double", "java.lang.Integer", "java.lang.Long", "java.lang.Double"]},
+        {"id": "type.boolean", "java": "`boolean`, `Boolean`", "reads": ["type:bool", "type:nullable"], "server": "A JSON boolean.", "types": ["boolean", "java.lang.Boolean"]},
+        {"id": "type.char", "java": "`char`, `Character`", "reads": ["type:char", "type:nullable"], "server": "A JSON string of one character.", "types": ["char", "java.lang.Character"]},
+        {"id": "type.enum", "java": "an enum", "reads": ["type:enum"], "server": "A JSON string that is the name of one of its constants.", "when": ["the enum is a plain enum"], "form": true},
+        {"id": "type.record", "java": "a record", "reads": ["type:record"], "server": "A JSON object with the record's components.", "when": ["the record is a plain record", "each component has a value type"], "form": true},
+        {"id": "type.list", "java": "`List<T>`", "reads": ["type:list"], "server": "A JSON array whose elements are checked as `T`.", "types": ["java.util.List"]},
+        {"id": "type.map", "java": "`Map<String, T>`", "reads": ["type:map"], "server": "A JSON object whose values are checked as `T`.", "when": ["the keys are `String`"], "types": ["java.util.Map"]},
+        {"id": "type.any", "java": "`Object`, a type variable, a wildcard", "reads": ["type:any"], "server": "Any JSON value, not checked.", "when": ["the value is passed along to a step, returned, compared with `null`, or cast by `cast.checked`; any other rule that reads it is refused"], "types": ["java.lang.Object"]}
+      ]
+    },
+    {
+      "id": "values",
+      "title": "Literals and local variables",
+      "rules": [
+        {
+          "id": "value.literal",
+          "java": "a literal: `42`, `7L`, `1.5`, `\"text\"`, `'c'`, `true`, `null`, `Order.class`",
+          "reads": ["expr:constant"],
+          "server": "A constant.",
+          "opcodes": ["ACONST_NULL", "ICONST_M1", "ICONST_0", "ICONST_1", "ICONST_2", "ICONST_3", "ICONST_4", "ICONST_5", "LCONST_0", "LCONST_1", "DCONST_0", "DCONST_1", "BIPUSH", "SIPUSH", "LDC"],
+          "constants": ["String", "int", "long", "double", "class"]
+        },
+        {
+          "id": "value.local",
+          "java": "a parameter or a local variable, read and assigned; `i++`, `i += 2`",
+          "reads": ["expr:variable", "stmt:let"],
+          "server": "Nothing of its own: the compiler follows the value to where it is used.",
+          "opcodes": ["ILOAD", "LLOAD", "DLOAD", "ALOAD", "ISTORE", "LSTORE", "DSTORE", "ASTORE", "IINC"]
+        },
+        {
+          "id": "value.stack",
+          "java": "nothing of its own: javac writes these for `new`, for a result that is not used, and for `a = b = c`",
+          "reads": ["expr:variable"],
+          "server": "Nothing.",
+          "opcodes": ["POP", "POP2", "DUP", "DUP2"]
+        }
+      ]
+    },
+    {
+      "id": "numbers",
+      "title": "Numbers",
+      "rules": [
+        {
+          "id": "number.int",
+          "java": "`+ - * / %`, unary `-`, `& | ^ << >> >>>` on `int`; `& | ^` on `boolean`",
+          "reads": ["op:int.add", "op:int.sub", "op:int.mul", "op:int.div", "op:int.rem", "op:int.neg", "op:int.and", "op:int.or", "op:int.xor", "op:int.shl", "op:int.shr", "op:int.ushr", "op:char.code", "op:bool.and", "op:bool.or", "op:bool.xor"],
+          "server": "JavaScript that gives Java's result: 32-bit, wrapping on overflow, `/` and `%` rounding toward zero.",
+          "fails": "`/` or `%` by zero fails the workflow: `ArithmeticException: / by zero (<site>)`.",
+          "opcodes": ["IADD", "ISUB", "IMUL", "IDIV", "IREM", "INEG", "IAND", "IOR", "IXOR", "ISHL", "ISHR", "IUSHR"]
+        },
+        {
+          "id": "number.double",
+          "java": "`+ - * / %`, unary `-` on `double`; an `int` used as a `double`; `< <= > >= == !=` on `double`",
+          "reads": ["op:double.add", "op:double.sub", "op:double.mul", "op:double.div", "op:double.rem", "op:double.neg", "op:int.toDouble", "op:double.lt", "op:double.le", "op:double.gt", "op:double.ge", "op:double.eq"],
+          "server": "JavaScript numbers, which are Java's doubles.",
+          "when": ["a `double` computed from run-time values is only compared: it is not given to a step, returned, or written into text"],
+          "opcodes": ["DADD", "DSUB", "DMUL", "DDIV", "DREM", "DNEG", "I2D", "DCMPL", "DCMPG"]
+        },
+        {
+          "id": "number.constant",
+          "java": "`+ - * / %`, unary `-` and comparisons on `long`; the casts `(long)`, `(int)`, `(char)`, `(double)` between `int`, `long`, `char` and `double`",
+          "reads": ["type:long", "front:constants"],
+          "server": "A constant: the compiler computes it.",
+          "when": ["every operand is a constant"],
+          "opcodes": ["LADD", "LSUB", "LMUL", "LDIV", "LREM", "LNEG", "LCMP", "I2L", "L2I", "I2C", "L2D", "D2I", "D2L"]
+        }
+      ]
+    },
+    {
+      "id": "flow",
+      "title": "Decisions, loops and ends",
+      "rules": [
+        {
+          "id": "flow.branch",
+          "java": "`if`/`else`, `?:`, `&&`, `||`, `!`; `switch` on an `int`, a `String` or an enum; `== != < <= > >=` on `int`; `==` and `!=` with `null` and between enum constants; `for`, `while`, `do`",
+          "reads": ["stmt:if", "stmt:switch", "expr:choice", "op:bool.not", "op:int.lt", "op:int.le", "op:int.gt", "op:int.ge", "op:eq.int", "op:eq.bool", "op:eq.char", "op:eq.enum", "op:isnull", "front:constants"],
+          "server": "A decision on constants is taken by the compiler. A decision on run-time values that only chooses a value is computed in JavaScript, in an `INLINE` task. One whose arms call steps, return or throw is a `SWITCH` whose JavaScript gives the arm, with the code of each arm in its case.",
+          "when": [
+            "a loop decides on constants only, its end and every decision inside it: each turn is decided when the workflow is compiled, and the loop's body is written once per turn",
+            "a loop's body calls no step and no lambda that calls one (`forEach` and `fanOut` are the loops over steps)",
+            "the values of a `switch` are an `int`, a `char`, a `String` or a plain enum",
+            "a value that `?:`, `&&` or `||` chooses, with no step in its arms, is text, a number, a boolean, a `char` or a plain enum. A list or a map is not chosen that way (assign it in the arms of an `if`), nor built in the same expression from a value chosen that way (give that value a variable of its own first)"
+          ],
+          "opcodes": ["IFEQ", "IFNE", "IFLT", "IFGE", "IFGT", "IFLE", "IF_ICMPEQ", "IF_ICMPNE", "IF_ICMPLT", "IF_ICMPGE", "IF_ICMPGT", "IF_ICMPLE", "IF_ACMPEQ", "IF_ACMPNE", "IFNULL", "IFNONNULL", "GOTO", "TABLESWITCH", "LOOKUPSWITCH"]
+        },
+        {
+          "id": "flow.return",
+          "java": "`return value`",
+          "reads": ["stmt:return"],
+          "server": "The workflow's output. A `return` inside a decision is a `TERMINATE` with status `COMPLETED` and that output.",
+          "when": [
+            "the workflow method returns a value: it is not `void`",
+            "the value returned has a form on the server: a constant, a run-time value, or a record, list or map of them"
+          ],
+          "opcodes": ["IRETURN", "LRETURN", "DRETURN", "ARETURN"]
+        },
+        {
+          "id": "flow.throw",
+          "java": "`throw new IllegalStateException(\"why\")`, with one of the exception classes below",
+          "reads": ["stmt:fail"],
+          "server": "A `TERMINATE` with status `FAILED`. The reason is `<class name>: <message>`, as a native run gives it; for `WorkflowFailedException` it is the message alone.",
+          "when": ["the exception is made with `new` by the workflow method, with a message that is text: a constant, a run-time value, or text built by the Text rules"],
+          "opcodes": ["ATHROW"],
+          "makes": {
+            "java.lang.IllegalStateException": ["(String)"],
+            "java.lang.IllegalArgumentException": ["(String)"],
+            "java.lang.RuntimeException": ["(String)"],
+            "java.lang.UnsupportedOperationException": ["(String)"],
+            "org.conductoross.conductor.sdk.WorkflowFailedException": ["(String)"],
+            "java.lang.MatchException": ["(String, Throwable)"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members",
+      "title": "Fields, casts and objects",
+      "text": "An instruction that names a class, a field, a method or a call site is admitted only when a rule admits what it names.",
+      "rules": [
+        {
+          "id": "member.instruction",
+          "java": "a call, `new`, a field read, a cast, a lambda, `+` on text",
+          "reads": ["expr:operation", "expr:field", "expr:make", "expr:text"],
+          "server": "What the rule for the named class, field, method or call site says.",
+          "when": ["a rule of this specification admits what the instruction names"],
+          "opcodes": ["INVOKEVIRTUAL", "INVOKESTATIC", "INVOKEINTERFACE", "INVOKESPECIAL", "INVOKEDYNAMIC", "NEW", "GETFIELD", "GETSTATIC", "CHECKCAST", "ANEWARRAY", "AASTORE", "IALOAD"]
+        },
+        {
+          "id": "field.stub",
+          "java": "`tasks`, a field of the workflow object that holds a task stub",
+          "reads": ["step:task"],
+          "server": "Nothing: it names the tasks that are called.",
+          "when": ["the field holds a task stub; no other field of the workflow object, and no field of another object, is read", "no field is assigned"],
+          "form": true
+        },
+        {
+          "id": "field.enum",
+          "java": "`Tier.GOLD`, an enum constant",
+          "reads": ["expr:constant", "type:enum"],
+          "server": "A constant: its name.",
+          "form": true
+        },
+        {
+          "id": "field.switch-table",
+          "java": "nothing of its own: the table javac makes for a `switch` on an enum",
+          "reads": ["stmt:switch"],
+          "server": "A constant.",
+          "form": true
+        },
+        {
+          "id": "cast.known",
+          "java": "a cast javac writes around a generic call, or one to the type the value already has",
+          "reads": ["check:types"],
+          "server": "Nothing.",
+          "when": ["the value is a constant, or its declared type already is the type cast to"],
+          "form": true
+        },
+        {
+          "id": "cast.checked",
+          "java": "`(String) value`, `(Boolean) value`",
+          "reads": ["op:as.text", "op:as.bool"],
+          "server": "A check on the server that the value is a string, or a boolean.",
+          "fails": "A value of another kind fails the workflow: `ClassCastException: not a String (<site>)`.",
+          "when": ["the cast is to `String` or `Boolean`"],
+          "form": true
+        },
+        {
+          "id": "new.record",
+          "java": "`new Receipt(order.id(), total)`",
+          "reads": ["expr:make", "type:record"],
+          "server": "A JSON object with the record's components. A component that is null is left out, as the SDK writes a record.",
+          "when": ["the record is a plain record", "each argument has a form on the server"],
+          "form": true
+        }
+      ]
+    },
+    {
+      "id": "calls",
+      "title": "Calls",
+      "text": "A call is admitted when it is a task method, an accessor of a plain record, a method of a plain enum named below, a lambda or a branch the code made, one of the JDK methods listed here, or a step of the next section. A call of any other method, the workflow class's own methods included, is refused.",
+      "rules": [
+        {
+          "id": "call.task",
+          "java": "`tasks.charge(order)`",
+          "reads": ["step:task", "stmt:step"],
+          "server": "A `SIMPLE` task named as the `@WorkerTask`, its input the arguments by parameter name, its options those of `@Task`. The result is read from the task's output.",
+          "fails": "A task that fails, after its retries, fails the workflow with the task's reason.",
+          "when": ["the method is a task method", "each argument has a form on the server"],
+          "form": true
+        },
+        {
+          "id": "call.record",
+          "java": "`order.id()`",
+          "reads": ["expr:field"],
+          "server": "The component, read where the record is on the server.",
+          "fails": "Reading a component of a record that is null fails the workflow: `NullPointerException: <where> is null (<site>)`.",
+          "when": ["the record is a plain record"],
+          "form": true
+        },
+        {
+          "id": "call.enum.constant",
+          "java": "`Tier.GOLD.name()`, `.toString()`, `.ordinal()`",
+          "reads": ["front:constants"],
+          "server": "A constant.",
+          "when": ["the enum is a plain enum"],
+          "form": true
+        },
+        {
+          "id": "call.enum.value",
+          "java": "`tier.name()`, `.toString()` on a run-time value; `.ordinal()` only as javac writes it for a `switch` on an enum",
+          "reads": ["op:enum.name", "stmt:switch"],
+          "server": "The value itself for `name()` and `toString()`. A `switch` on the enum is a `switch` on the value itself.",
+          "fails": "On null: `NullPointerException` with the site.",
+          "when": [
+            "the enum is a plain enum",
+            "`ordinal`: its result is read only as the key of a `switch`, directly or through the table javac makes for one (`field.switch-table`)"
+          ],
+          "form": true
+        },
+        {
+          "id": "call.enum.equals",
+          "java": "`tier.equals(Tier.GOLD)`",
+          "reads": ["op:eq.enum"],
+          "server": "`===` on the names; `false` for a value that is not of this enum.",
+          "fails": "On a null receiver: `NullPointerException` with the site.",
+          "when": ["the enum is a plain enum", "the class of the argument is known when the workflow is compiled"],
+          "form": true
+        },
+        {
+          "id": "call.lambda",
+          "java": "`body.get()` on a lambda the workflow method made",
+          "reads": ["front:inline"],
+          "server": "The lambda's code, compiled where it is called.",
+          "when": ["the lambda was made by the workflow method"],
+          "form": true
+        },
+        {
+          "id": "call.branch",
+          "java": "`branch.resultNow()` on a branch `async` started",
+          "reads": ["stmt:fork"],
+          "server": "The value the branch's code ended with.",
+          "when": ["`join` has waited for the branch"],
+          "form": true
+        },
+        {
+          "id": "call.text",
+          "java": "`s.isEmpty()`, `s.length()`, `s.equals(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, `String.valueOf(x)`",
+          "reads": ["op:text.isEmpty", "op:text.length", "op:eq.text", "op:text.startsWith", "op:text.endsWith", "op:text.contains", "expr:text"],
+          "server": "JavaScript with Java's result: `length` counts UTF-16 units.",
+          "fails": "On a null receiver or a null argument where Java throws: `NullPointerException` with the site.",
+          "when": [
+            "`equals`: the class of the argument is known when the workflow is compiled; text is equal only to text",
+            "`String.valueOf(Object)`: the value is one that may be written into text (see `text.concat`)"
+          ],
+          "on": "values",
+          "calls": {
+            "java.lang.String": ["isEmpty()", "length()", "equals(Object)", "startsWith(String)", "endsWith(String)", "contains(CharSequence)", "valueOf(int)", "valueOf(boolean)", "valueOf(char)", "valueOf(Object)"]
+          }
+        },
+        {
+          "id": "call.text.switch",
+          "java": "nothing of its own: `s.hashCode()` as javac writes it for a `switch` on a `String`",
+          "reads": ["stmt:switch"],
+          "server": "A `switch` on the text itself: the hash only finds the case sooner, and each case compares the text with its constant.",
+          "fails": "On null: `NullPointerException` with the site.",
+          "when": ["the hash is read only as the key of a switch, and every case of that switch begins by comparing the same text with `equals` to a constant of that hash"],
+          "form": true
+        },
+        {
+          "id": "call.box",
+          "java": "nothing of its own: javac writes these where a primitive is used as its box, or a box as its primitive",
+          "reads": ["type:nullable", "op:need"],
+          "server": "The same value.",
+          "fails": "Unboxing null: `NullPointerException` with the site.",
+          "on": "values",
+          "calls": {
+            "java.lang.Integer": ["valueOf(int)", "intValue()"],
+            "java.lang.Long": ["valueOf(long)", "longValue()"],
+            "java.lang.Double": ["valueOf(double)", "doubleValue()"],
+            "java.lang.Boolean": ["valueOf(boolean)", "booleanValue()"],
+            "java.lang.Character": ["valueOf(char)", "charValue()"]
+          }
+        },
+        {
+          "id": "call.list",
+          "java": "`List.of(a, b)`, `list.size()`, `list.isEmpty()`, `list.get(0)`",
+          "reads": ["expr:make", "op:list.size", "op:list.isEmpty", "op:list.at", "op:need"],
+          "server": "A JSON array for `List.of`; the array's length; the element at the index.",
+          "fails": "On a null list: `NullPointerException`. An index past the end: `IndexOutOfBoundsException: index <i>, size <n>`. `List.of` with a null element: `NullPointerException`. Each with the site.",
+          "when": [
+            "`get`: the index is a constant, 0 or more",
+            "`List.of`: the fixed-argument forms, not the one that takes an array"
+          ],
+          "on": "values",
+          "calls": {
+            "java.util.List": ["of(*)", "size()", "isEmpty()", "get(int)"]
+          }
+        },
+        {
+          "id": "call.map",
+          "java": "`Map.of(\"key\", value)`, `map.get(\"key\")`",
+          "reads": ["expr:make", "op:map.get", "op:need"],
+          "server": "A JSON object for `Map.of`; the value at the key, null when the map has no such key.",
+          "fails": "On a null map, or `Map.of` with a null value: `NullPointerException` with the site.",
+          "when": [
+            "the keys are `String` constants, each once",
+            "`Map.of`: the fixed-argument forms"
+          ],
+          "on": "values",
+          "calls": {
+            "java.util.Map": ["of(*)", "get(Object)"]
+          }
+        },
+        {
+          "id": "call.objects",
+          "java": "`Objects.equals(a, b)`, `Objects.requireNonNull(x)`, `Objects.requireNonNull(x, \"message\")`",
+          "reads": ["op:eq.int", "op:eq.bool", "op:eq.char", "op:eq.text", "op:eq.enum", "op:need"],
+          "server": "JavaScript with Java's result for `equals`; a check that the value is not null for `requireNonNull`.",
+          "fails": "`requireNonNull` on null: `NullPointerException`, with the message when one is given, and the site.",
+          "when": [
+            "`equals`: both values are text, `int`s, booleans, `char`s or plain enums (or the boxes of these), each of a class known when the workflow is compiled",
+            "`requireNonNull`: the message is a `String` constant"
+          ],
+          "on": "values",
+          "calls": {
+            "java.util.Objects": ["equals(Object, Object)", "requireNonNull(Object)", "requireNonNull(Object, String)"]
+          }
+        },
+        {
+          "id": "call.constant",
+          "java": "`Duration.ofSeconds(30)`, `Set.of(\"a\", \"b\").contains(\"a\")`, `String.join(\",\", List.of(\"a\", \"b\"))`, `\"abc\".hashCode()`",
+          "reads": ["front:constants"],
+          "server": "A constant: the compiler calls the JDK's method. Each gives the same result on every JVM.",
+          "when": [
+            "the receiver and every argument are constants",
+            "the result does not depend on the order a `Set` or a `Map` iterates in"
+          ],
+          "on": "constants",
+          "calls": {
+            "java.time.Duration": ["ofMillis(long)", "ofSeconds(long)", "ofMinutes(long)", "ofHours(long)", "ofDays(long)"],
+            "java.util.Set": ["of(*)", "contains(Object)"],
+            "java.lang.String": ["join(CharSequence, Iterable)", "hashCode()"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "sites",
+      "title": "Text and lambdas",
+      "rules": [
+        {
+          "id": "text.concat",
+          "java": "`\"order \" + order.id() + \" x\" + count`",
+          "reads": ["expr:text"],
+          "server": "Text with the values in their places, written as Java writes them; a part that is null is written as `null`. Text with a run-time value in it is a template the server fills in, or is built in JavaScript in an `INLINE` task where a template would not write it as Java does.",
+          "when": [
+            "each part is text, an `int`, a `long`, a `boolean`, a `char` or a plain enum",
+            "a `double`, a list, a map, a record and a value of type `Object` are not written into text: the server does not write them as Java does"
+          ],
+          "bootstraps": ["java.lang.invoke.StringConcatFactory#makeConcatWithConstants"]
+        },
+        {
+          "id": "lambda",
+          "java": "`() -> tasks.audit(order)`, `tasks::pack`, `Billing::charge`",
+          "reads": ["front:inline"],
+          "server": "Nothing of its own: the step it is given to says what its code becomes.",
+          "when": [
+            "it is a case of `switchOn`, a branch of `async`, the body of `fanOut`, the task of `forEach`, or the workflow method that `child` or `startWorkflow` names",
+            "it is not given to any other method, and not called by code that is not the workflow method's"
+          ],
+          "bootstraps": ["java.lang.invoke.LambdaMetafactory#metafactory", "java.lang.invoke.LambdaMetafactory#altMetafactory"]
+        }
+      ]
+    },
+    {
+      "id": "steps",
+      "title": "Steps",
+      "text": "The SDK calls that become tasks. A builder's methods run when the workflow is compiled; the call that ends the builder becomes the task.",
+      "rules": [
+        {
+          "id": "step.task",
+          "java": "`task(\"name\").input(\"key\", value).as(Result.class)`",
+          "reads": ["step:task", "stmt:step"],
+          "server": "A `SIMPLE` task with that name; a `DYNAMIC` task when the name is built from run-time values.",
+          "fails": "A task that fails, after its retries, fails the workflow with the task's reason.",
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["task(String)"],
+            "org.conductoross.conductor.sdk.TaskCall": ["input(String, Object)", "ref(String)", "as(Class)", "asMap()"]
+          }
+        },
+        {
+          "id": "step.http",
+          "java": "`http(\"ref\").get(url).header(\"k\", \"v\").as(Reply.class)`",
+          "reads": ["step:http", "stmt:step"],
+          "server": "An `HTTP` task. The result is the response's body.",
+          "fails": "A response that is not a success, after the retries, fails the workflow.",
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["http(String)"],
+            "org.conductoross.conductor.sdk.HttpCall": ["get(String)", "post(String)", "header(String, String)", "body(Object)", "retries(int, Duration)", "as(Class)", "asJson()"]
+          }
+        },
+        {
+          "id": "step.llm",
+          "java": "`llm(\"ref\").model(\"provider:model\").system(text).prompt(text).as(Reply.class)`",
+          "reads": ["step:llm", "stmt:step"],
+          "server": "An `LLM_CHAT_COMPLETE` task.",
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["llm(String)"],
+            "org.conductoross.conductor.sdk.LlmCall": ["model(String)", "system(String)", "prompt(String)", "retries(int, Duration)", "as(Class)"]
+          }
+        },
+        {
+          "id": "step.child",
+          "java": "`child(Billing::charge, order)`",
+          "reads": ["step:child", "stmt:step"],
+          "server": "A `SUB_WORKFLOW` task that runs the named workflow and gives its output.",
+          "fails": "A child that fails fails the workflow.",
+          "when": ["the workflow is named by a method reference to its workflow method, with one argument"],
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["child(Functions.Fn1, Object)"]
+          }
+        },
+        {
+          "id": "step.start",
+          "java": "`startWorkflow(Audit::record, entry)`, `startWorkflow(\"name\", 1, Map.of(...))`",
+          "reads": ["step:start"],
+          "server": "A `START_WORKFLOW` task: the workflow is started and not waited for.",
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["startWorkflow(Functions.Fn1, Object)", "startWorkflow(String, int, Map)"]
+          }
+        },
+        {
+          "id": "step.sleep",
+          "java": "`sleep(Duration.ofMinutes(5))`",
+          "reads": ["step:sleep"],
+          "server": "A `WAIT` task with that duration.",
+          "when": ["the duration is a constant"],
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["sleep(Duration)"]
+          }
+        },
+        {
+          "id": "step.switch",
+          "java": "`switchOn(\"route\", order.tier()).when(Tier.GOLD, () -> ...).otherwise(() -> ...).get()`",
+          "reads": ["stmt:switch"],
+          "server": "A `SWITCH` task on the value, with a case per `when` and the default case for `otherwise`.",
+          "when": ["each case is a lambda or a method reference written there", "the value is text, an `int`, a `boolean`, a `char` or a plain enum"],
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["switchOn(String, Object)"],
+            "org.conductoross.conductor.sdk.Conductor$SwitchStart": ["when(Object, Functions.CaseBody)"],
+            "org.conductoross.conductor.sdk.Conductor$Switch": ["when(Object, Functions.CaseBody)", "otherwise(Functions.CaseBody)", "get()"]
+          }
+        },
+        {
+          "id": "step.fork",
+          "java": "`var a = async(() -> tasks.x(o)); var b = async(() -> tasks.y(o)); join(a, b); a.resultNow()`",
+          "reads": ["stmt:fork", "check:branches"],
+          "server": "A `FORK_JOIN` with a lane per branch, then a `JOIN` on the last task of each lane.",
+          "fails": "A task that fails in a branch ends the workflow at once, with that task's reason; a native run waits for the other branches first.",
+          "when": [
+            "`join` names exactly the branches `async` started since the last `join`, and nothing else happens between the first `async` and its `join`",
+            "a branch is read with `resultNow()` after `join`, and is not passed on",
+            "a branch does not always end the workflow"
+          ],
+          "form": true,
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["async(Supplier)", "join(Future[])"]
+          }
+        },
+        {
+          "id": "step.fanout",
+          "java": "`fanOut(order.skus(), sku -> tasks.reserve(sku))`",
+          "reads": ["stmt:all"],
+          "server": "A `FORK_JOIN_DYNAMIC` with one task per item, then a `JOIN`. The result is the list of the tasks' results, in the items' order.",
+          "fails": "On a null list: `NullPointerException` with the site. A task that fails ends the workflow at once; a native run waits for the other items first.",
+          "when": [
+            "the body is a lambda or a method reference written there",
+            "the body is one call of a task method, given the item as it is, and returns that call's result"
+          ],
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["fanOut(List, Function)", "fanOut(String, List, Function)"]
+          }
+        },
+        {
+          "id": "step.foreach",
+          "java": "`forEach(order.skus(), tasks::pack)`",
+          "reads": ["stmt:each"],
+          "server": "A `DO_WHILE` that runs the task once per item, in turn. The result is the list of the task's results, in the items' order.",
+          "fails": "On a null list: `NullPointerException` with the site. A task that fails ends the workflow at once; a native run finishes the loop first.",
+          "when": ["the task is a method reference to a task method with one parameter"],
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["forEach(List, Functions.TaskOf)", "forEach(String, List, Functions.TaskOf)"]
+          }
+        },
+        {
+          "id": "step.workflow-id",
+          "java": "`workflowId()`",
+          "reads": ["expr:run.id"],
+          "server": "The id of the running workflow.",
+          "steps": {
+            "org.conductoross.conductor.sdk.Conductor": ["workflowId()"]
+          }
+        }
+      ]
+    }
+  ]
+}

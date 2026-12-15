@@ -33,10 +33,10 @@ import static org.conductoross.conductor.sdk.Conductor.llm;
  * a SWITCH with a case per team, and the page in a case of its own. The model is free in what it
  * says, not in what the workflow does with it.
  *
- * <p>The model's answer reaches the code as Java decodes it: a check task decodes it into {@code
- * Route} and encodes it again, as the native run would at the call. An answer that does not fit
- * {@code Route} (a team that is an object, {@code urgent: "maybe"}) fails the run with the decoder's
- * message, as the native run fails.
+ * <p>The model's answer is checked where it arrives: a step on the server checks it against {@code
+ * Route} (a team that is text, an {@code urgent} that is true or false). An answer that does not
+ * fit (a team that is an object, {@code urgent: "maybe"}) fails the run there, with a reason that
+ * names the value; nothing in the workflow reads it first.
  *
  * <p>Runs against the stand-in model {@code router} of {@code native-examples/stubs/ai_stub.py}, which
  * routes by the words a ticket uses; see LlmCalls.
