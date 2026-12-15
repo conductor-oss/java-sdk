@@ -12,6 +12,7 @@ dependencies {
     // test dependencies
     testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
     testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${versions.junit}"
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testImplementation "ch.qos.logback:logback-classic:1.5.32"
 
     // LLM frameworks: not imported by the suites directly, but the SDK's bridge
