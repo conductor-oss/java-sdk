@@ -1079,17 +1079,25 @@ public final class Workers implements AutoCloseable {
         }
         List<Map<String, Object>> releases = new ArrayList<>();
         Object instance = spec.newInstance();
-        Replayer.Outcome outcome = new Replayer(spec, instance, exec).process(null, 0);
-        spec.restoreVariables(instance, vars);
-        for (Map.Entry<String, BooleanSupplier> c : outcome.pendingConditions.entrySet()) {
-            if (holds(c.getValue(), exec.workflowId, c.getKey())) {
-                releases.add(release(c.getKey(), null, Map.of("satisfied", true)));
+        Replayer replayer = new Replayer(spec, instance, exec);
+        try {
+            // The conditions are read while the lanes wait where the replay left them. Torn down
+            // (close), the code around each wait runs on, in a finally block or a catch, and what
+            // it then changes is not the execution's: a condition must not read it.
+            Replayer.Outcome outcome = replayer.begin(null, 0);
+            spec.restoreVariables(instance, vars);
+            for (Map.Entry<String, BooleanSupplier> c : outcome.pendingConditions.entrySet()) {
+                if (holds(c.getValue(), exec.workflowId, c.getKey())) {
+                    releases.add(release(c.getKey(), null, Map.of("satisfied", true)));
+                }
             }
-        }
-        for (Map.Entry<String, BooleanSupplier> c : outcome.pendingHumanConditions.entrySet()) {
-            if (holds(c.getValue(), exec.workflowId, c.getKey())) {
-                releases.add(release(c.getKey(), "SKIPPED", Map.of(Entries.ENDED_BY, Entries.ENDED_BY_CONDITION)));
+            for (Map.Entry<String, BooleanSupplier> c : outcome.pendingHumanConditions.entrySet()) {
+                if (holds(c.getValue(), exec.workflowId, c.getKey())) {
+                    releases.add(release(c.getKey(), "SKIPPED", Map.of(Entries.ENDED_BY, Entries.ENDED_BY_CONDITION)));
+                }
             }
+        } finally {
+            replayer.close();
         }
         return releases;
     }
