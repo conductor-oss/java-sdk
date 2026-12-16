@@ -22,7 +22,6 @@ import org.conductoross.conductor.sdk.testing.TestRun;
 import org.junit.jupiter.api.Test;
 
 import examples.TripBooking.Itinerary;
-import examples.TripBooking.Tasks;
 import examples.TripBooking.Trip;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -42,8 +41,7 @@ class TripBookingChaosTest {
 
         try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()
                 .hosts(3)
-                .workflows(TripBooking.class)
-                .tasks(new Tasks())) {
+                .workflows(TripBooking.class)) {
             try (Chaos chaos = env.chaos(42).every(Duration.ofMillis(30)).start()) {
                 List<TestRun<Itinerary>> runs = new ArrayList<>();
                 for (Trip trip : trips) {
@@ -62,8 +60,7 @@ class TripBookingChaosTest {
     void aHostKilledHalfwayLeavesItsTripsToTheOthers() {
         try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()
                 .hosts(2)
-                .workflows(TripBooking.class)
-                .tasks(new Tasks())) {
+                .workflows(TripBooking.class)) {
             Trip trip = new Trip("ana", "lisbon", 3);
             TestRun<Itinerary> run = env.start(TripBooking::book, trip);
             env.host(0).kill(); // whatever host-0 held is gone; host-1 takes it over
@@ -76,8 +73,7 @@ class TripBookingChaosTest {
     void aHostPartitionedHalfwayStillCompletesItsTrips() {
         try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()
                 .hosts(2)
-                .workflows(TripBooking.class)
-                .tasks(new Tasks())) {
+                .workflows(TripBooking.class)) {
             Trip trip = new Trip("bob", "tokyo", 2);
             TestRun<Itinerary> run = env.start(TripBooking::book, trip);
             env.host(0).partition(); // host-0 is cut off; host-1 takes over its lease

@@ -30,7 +30,7 @@ public class RepeatUntilOutputParam {
 
     public record ReportStatus(boolean done, int checks) {}
 
-    public static class Tasks {
+    public static class Report {
 
         private final AtomicInteger checks = new AtomicInteger();
 
@@ -39,20 +39,11 @@ public class RepeatUntilOutputParam {
             int n = checks.incrementAndGet();
             return new ReportStatus(n >= 2, n);
         }
-    }
-
-    public static class Report {
-
-        private final Tasks tasks;
-
-        public Report(Tasks tasks) {
-            this.tasks = tasks;
-        }
 
         @Workflow(name = "report_wait")
         public int waitForReport(String report) {
             return repeatUntil(
-                            () -> tasks.reportStatus(report),
+                            () -> reportStatus(report),
                             ReportStatus::done,
                             Backoff.every(Duration.ofSeconds(1)).attempts(5))
                     .checks();
@@ -62,11 +53,15 @@ public class RepeatUntilOutputParam {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Report.class).tasks(new Tasks()).init();
-            WorkflowHandle<Integer> run = conductor.start(Report::waitForReport, "sales");
+            conductor.workflows(Report.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Report report = conductor.workflowStub(Report.class);
+            WorkflowHandle<Integer> run = conductor.start(() -> report.waitForReport("sales"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("checks:    " + run.result(Duration.ofSeconds(60)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

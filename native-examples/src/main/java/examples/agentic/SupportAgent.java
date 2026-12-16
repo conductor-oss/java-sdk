@@ -40,8 +40,8 @@ import static org.conductoross.conductor.sdk.Conductor.llm;
  * {@code if}. A crash mid-loop loses nothing: the replay reads each answer and tool result back.
  *
  * <pre>
- *   Tool.of(Tasks::orderStatus, "...")   a @WorkerTask method as a tool: its name, and the JSON
- *                                        Schema of its parameters, read from the method
+ *   Tool.of(SupportAgent::orderStatus, "...")   a @WorkerTask method as a tool: its name, and the
+ *                                        JSON Schema of its parameters, read from the method
  *   llm(ref)...tools(TOOLS).reply()      the model's reply: its text, or the tools it asks for
  *   reply.wantsTools(), toolCalls()      what it asks for; call.run() runs one, as its task
  *   Message.toolCalls(reply)             the turn of the model's request, and
@@ -62,22 +62,20 @@ public class SupportAgent {
 
     public record Answer(String text, List<String> toolsUsed, int steps, int tokens) {}
 
-    /** The tools: ordinary workers. The model sees their names, descriptions and parameters. */
-    public static class Tasks {
-        @WorkerTask("order_status")
-        public String orderStatus(@InputParam("orderId") String orderId) {
-            return "order " + orderId + " shipped on Monday, arriving Friday";
-        }
+    static final List<Tool> TOOLS = List.of(
+            Tool.of(SupportAgent::orderStatus, "Where an order is and when it arrives. Takes the order's id."),
+            Tool.of(SupportAgent::refund, "Refunds an order. Takes the order's id and why the customer wants a refund."));
 
-        @WorkerTask("issue_refund")
-        public String refund(@InputParam("orderId") String orderId, @InputParam("reason") String reason) {
-            return "refund R-" + orderId + " issued";
-        }
+    // the tools: ordinary tasks of this class; the model sees their names, descriptions and parameters
+    @WorkerTask("order_status")
+    public String orderStatus(@InputParam("orderId") String orderId) {
+        return "order " + orderId + " shipped on Monday, arriving Friday";
     }
 
-    static final List<Tool> TOOLS = List.of(
-            Tool.of(Tasks::orderStatus, "Where an order is and when it arrives. Takes the order's id."),
-            Tool.of(Tasks::refund, "Refunds an order. Takes the order's id and why the customer wants a refund."));
+    @WorkerTask("issue_refund")
+    public String refund(@InputParam("orderId") String orderId, @InputParam("reason") String reason) {
+        return "refund R-" + orderId + " issued";
+    }
 
     @Workflow(name = "support_assistant")
     public Answer answer(Question question) {
@@ -110,12 +108,16 @@ public class SupportAgent {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(SupportAgent.class).tasks(new Tasks()).init();
+            conductor.workflows(SupportAgent.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            SupportAgent supportAgent = conductor.workflowStub(SupportAgent.class);
             Question question = new Question("ana", "Where is order 1042? It arrived broken, I want a refund.");
-            WorkflowHandle<Answer> run = conductor.start(SupportAgent::answer, question);
+            WorkflowHandle<Answer> run = conductor.start(() -> supportAgent.answer(question));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

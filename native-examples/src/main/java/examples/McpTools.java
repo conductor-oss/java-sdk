@@ -72,10 +72,14 @@ public class McpTools {
         try (Conductor conductor = Conductor.of(client)) {
             conductor.workflows(McpTools.class).init();
 
-            WorkflowHandle<Used> run = conductor.start(McpTools::use, new Request(stub + "/mcp", "Lisbon"));
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            McpTools mcpTools = conductor.workflowStub(McpTools.class);
+
+            WorkflowHandle<Used> run = conductor.start(() -> mcpTools.use(new Request(stub + "/mcp", "Lisbon")));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

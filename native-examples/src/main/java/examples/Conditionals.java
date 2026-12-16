@@ -53,51 +53,42 @@ public class Conditionals {
 
     public record Shipment(String carrier, String label, String delivery) {}
 
-    public static class Tasks {
-
-        @WorkerTask("book_carrier")
-        public String bookCarrier(String carrier, String orderId) {
-            return carrier;
-        }
-
-        @WorkerTask("print_label")
-        public String printLabel(String format, String orderId) {
-            return format + " label for " + orderId;
-        }
-
-        @WorkerTask("schedule_delivery")
-        public String scheduleDelivery(String window, String orderId) {
-            return window;
-        }
+    @WorkerTask("book_carrier")
+    public String bookCarrier(String carrier, String orderId) {
+        return carrier;
     }
 
-    private final Tasks tasks;
+    @WorkerTask("print_label")
+    public String printLabel(String format, String orderId) {
+        return format + " label for " + orderId;
+    }
 
-    public Conditionals(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("schedule_delivery")
+    public String scheduleDelivery(String window, String orderId) {
+        return window;
     }
 
     @Workflow(name = "conditionals")
     public Shipment ship(Order order) {
         // a switch expression in plain Java: each arm returns what its task returned
         String carrier = switch (order.region()) {
-            case EU -> tasks.bookCarrier("dhl", order.id());
-            case US -> tasks.bookCarrier("ups", order.id());
-            default -> tasks.bookCarrier("local post", order.id());
+            case EU -> bookCarrier("dhl", order.id());
+            case US -> bookCarrier("ups", order.id());
+            default -> bookCarrier("local post", order.id());
         };
 
         // if / else in plain Java
         String label;
         if (order.weightKg() > 30) {
-            label = tasks.printLabel("freight", order.id());
+            label = printLabel("freight", order.id());
         } else {
-            label = tasks.printLabel("parcel", order.id());
+            label = printLabel("parcel", order.id());
         }
 
         // switchOn: the same kind of decision, as a SWITCH named "delivery_speed"
         String delivery = switchOn("delivery_speed", order.express() ? "express" : "standard")
-                .when("express", () -> tasks.scheduleDelivery("next day", order.id()))
-                .otherwise(() -> tasks.scheduleDelivery("3 to 5 days", order.id()))
+                .when("express", () -> scheduleDelivery("next day", order.id()))
+                .otherwise(() -> scheduleDelivery("3 to 5 days", order.id()))
                 .get();
 
         return new Shipment(carrier, label, delivery);
@@ -106,16 +97,20 @@ public class Conditionals {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Conditionals.class).tasks(new Tasks()).init();
+            conductor.workflows(Conditionals.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Conditionals conditionals = conductor.workflowStub(Conditionals.class);
 
             for (Order order : List.of(
                     new Order("A-1", Region.EU, 2, true),
                     new Order("B-2", Region.APAC, 45, false))) {
-                WorkflowHandle<Shipment> run = conductor.start(Conditionals::ship, order);
+                WorkflowHandle<Shipment> run = conductor.start(() -> conditionals.ship(order));
                 System.out.println("execution: " + run.workflowId());
                 System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
             }
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

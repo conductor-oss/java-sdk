@@ -223,15 +223,19 @@ public class CodingAgent {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             conductor.workflows(CodingAgent.class).tasks(new Workspace()).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            CodingAgent codingAgent = conductor.workflowStub(CodingAgent.class);
             Assignment assignment = new Assignment("Write a Java class with a static method that reverses a string,"
                     + " and a main that prints it for \"conductor\".", "feature/reverse",
                     System.getenv().getOrDefault("CODER_MODEL", MODEL));
-            WorkflowHandle<Result> run = conductor.start(CodingAgent::code, assignment);
+            WorkflowHandle<Result> run = conductor.start(() -> codingAgent.code(assignment));
             System.out.println("execution: " + run.workflowId());
             Result result = run.result(Duration.ofMinutes(5));
             result.log().forEach(line -> System.out.println("  " + line));
             System.out.println("result:    " + result.summary());
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

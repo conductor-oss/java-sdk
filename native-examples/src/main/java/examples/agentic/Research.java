@@ -75,10 +75,14 @@ public class Research {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             conductor.workflows(Research.class).init();
-            WorkflowHandle<Report> run = conductor.start(Research::research, "durable execution");
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Research research = conductor.workflowStub(Research.class);
+            WorkflowHandle<Report> run = conductor.start(() -> research.research("durable execution"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

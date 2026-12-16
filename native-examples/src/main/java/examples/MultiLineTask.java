@@ -28,7 +28,7 @@ public class MultiLineTask {
 
     public record Label(String parcel, String carrier) {}
 
-    public static class Tasks {
+    public static class Shipping {
 
         @WorkerTask("print_label")
         public Label printLabel(@InputParam("parcel") String parcel, @InputParam("carrier") String carrier) {
@@ -44,15 +44,6 @@ public class MultiLineTask {
         public String ship(String parcel, String carrier) {
             return parcel + " shipped via " + carrier;
         }
-    }
-
-    public static class Shipping {
-
-        private final Tasks tasks;
-
-        public Shipping(Tasks tasks) {
-            this.tasks = tasks;
-        }
 
         @Workflow(name = "label_ship")
         public String ship(Parcel parcel) {
@@ -61,20 +52,24 @@ public class MultiLineTask {
                     .input("carrier", "truck")
                     .as(Label.class);
             if (parcel.fragile()) {
-                tasks.wrap(parcel.id());
+                wrap(parcel.id());
             }
-            return tasks.ship(label.parcel(), label.carrier());
+            return ship(label.parcel(), label.carrier());
         }
     }
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Shipping.class).tasks(new Tasks()).init();
-            WorkflowHandle<String> run = conductor.start(Shipping::ship, new Parcel("lamp", false));
+            conductor.workflows(Shipping.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Shipping shipping = conductor.workflowStub(Shipping.class);
+            WorkflowHandle<String> run = conductor.start(() -> shipping.ship(new Parcel("lamp", false)));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

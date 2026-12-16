@@ -28,8 +28,7 @@ class SubWorkflowsTest {
     void paysThenShipsEveryParcel() {
         DurableTestEnvironment env = DurableTestEnvironment.inMemory()
                 .workflows(SubWorkflows.class, SubWorkflows.Payment.class, SubWorkflows.Shipping.class,
-                        SubWorkflows.Receipt.class)
-                .tasks(new SubWorkflows.Tasks());
+                        SubWorkflows.Receipt.class);
 
         Done done = env.start(SubWorkflows::fulfil, new Order("A-1", 4250, List.of("box 1", "box 2"))).result();
 

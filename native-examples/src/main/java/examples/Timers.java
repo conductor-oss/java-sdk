@@ -53,30 +53,21 @@ public class Timers {
     /** Who to remind, how often and how many times; a real trial would wait days, not seconds. */
     public record Trial(String user, int reminders, int everySeconds) {}
 
-    public static class Tasks {
-
-        @WorkerTask("send_reminder")
-        public String sendReminder(String user, int reminder) {
-            return "reminder " + reminder + " sent to " + user;
-        }
-    }
-
-    private final Tasks tasks;
-
-    public Timers(Tasks tasks) {
-        this.tasks = tasks;
-    }
-
     // registered paused, so that it shows in the UI's schedules without starting runs on its own
     @Schedule(cron = "0 0 9 * * MON-FRI", zone = "UTC", name = "trial_reminders_weekdays",
             input = "{\"user\": \"everyone\", \"reminders\": 1, \"everySeconds\": 1}", paused = true)
+    @WorkerTask("send_reminder")
+    public String sendReminder(String user, int reminder) {
+        return "reminder " + reminder + " sent to " + user;
+    }
+
     @Workflow(name = "trial_reminders")
     public List<String> remind(Trial trial) {
         Instant started = now();
         List<String> sent = new ArrayList<>();
         for (int n = 1; n <= trial.reminders(); n++) {
             sleep(Duration.ofSeconds(trial.everySeconds()));
-            sent.add(tasks.sendReminder(trial.user(), n));
+            sent.add(sendReminder(trial.user(), n));
         }
         sent.add("waited " + Duration.between(started, now()).toSeconds() + "s in all");
         return sent;
@@ -85,12 +76,16 @@ public class Timers {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Timers.class).tasks(new Tasks()).init();
+            conductor.workflows(Timers.class).init();
 
-            WorkflowHandle<List<String>> run = conductor.start(Timers::remind, new Trial("ana", 3, 2));
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Timers timers = conductor.workflowStub(Timers.class);
+
+            WorkflowHandle<List<String>> run = conductor.start(() -> timers.remind(new Trial("ana", 3, 2)));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofMinutes(1)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

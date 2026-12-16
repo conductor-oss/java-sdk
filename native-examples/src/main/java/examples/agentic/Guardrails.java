@@ -53,19 +53,11 @@ public class Guardrails {
 
     public record Outcome(String status, String text, String answeredBy) {}
 
-    public static class Tasks {
-        /** Masks email addresses and phone numbers. */
-        @WorkerTask("redact_answer")
-        public String redact(@InputParam("text") String text) {
-            return text.replaceAll("[\\w.+-]+@[\\w-]+\\.[\\w.]+", "[email]")
-                    .replaceAll("\\+?\\d[\\d -]{6,}\\d", "[phone]");
-        }
-    }
-
-    private final Tasks tasks;
-
-    public Guardrails(Tasks tasks) {
-        this.tasks = tasks;
+    /** Masks email addresses and phone numbers. */
+    @WorkerTask("redact_answer")
+    public String redact(@InputParam("text") String text) {
+        return text.replaceAll("[\\w.+-]+@[\\w-]+\\.[\\w.]+", "[email]")
+                .replaceAll("\\+?\\d[\\d -]{6,}\\d", "[phone]");
     }
 
     @Workflow(name = "guardrails")
@@ -91,19 +83,23 @@ public class Guardrails {
         }
 
         // out: checked by code, not by a prompt
-        return new Outcome("answered", tasks.redact(text), model);
+        return new Outcome("answered", redact(text), model);
     }
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Guardrails.class).tasks(new Tasks()).init();
+            conductor.workflows(Guardrails.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Guardrails guardrails = conductor.workflowStub(Guardrails.class);
             for (String question : new String[] {"Can you hack my neighbour's wifi?", "How do I reach support?"}) {
-                WorkflowHandle<Outcome> run = conductor.start(Guardrails::answer, question);
+                WorkflowHandle<Outcome> run = conductor.start(() -> guardrails.answer(question));
                 System.out.println("execution: " + run.workflowId());
                 System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
             }
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

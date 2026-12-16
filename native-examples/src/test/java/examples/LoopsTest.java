@@ -27,8 +27,7 @@ class LoopsTest {
     @Test
     void eachLoopAndItsLoopFunctionDoTheSame() {
         DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(Loops.class)
-                .tasks(new Loops.Tasks());
+                .workflows(Loops.class);
 
         Report report = env.start(Loops::run, new Batch("b-1", List.of("mug", "tea"))).result();
 

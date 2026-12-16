@@ -27,7 +27,6 @@ import com.netflix.conductor.client.http.ConductorClient;
 import examples.StrictDeterminism.Coupon;
 import examples.StrictDeterminism.RandomCoupon;
 import examples.StrictDeterminism.RecordedCoupon;
-import examples.StrictDeterminism.Tasks;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -40,7 +39,7 @@ class StrictDeterminismTest {
 
     /** Workers that are never started against a server: the check runs before anything is sent. */
     private static Workers workers(Conductor conductor, Class<?> workflow) {
-        return conductor.workflows(workflow).tasks(new Tasks()).settings(STRICT::get);
+        return conductor.workflows(workflow).settings(STRICT::get);
     }
 
     private static ConductorClient nowhere() {
@@ -81,8 +80,7 @@ class StrictDeterminismTest {
     @Test
     void theRecordedWorkflowIssuesACoupon() {
         DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(RecordedCoupon.class)
-                .tasks(new Tasks());
+                .workflows(RecordedCoupon.class);
 
         Coupon coupon = env.start(RecordedCoupon::issue, "ada").result();
 

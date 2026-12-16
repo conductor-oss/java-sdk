@@ -24,8 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ConditionalsTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-            .workflows(Conditionals.class)
-            .tasks(new Conditionals.Tasks());
+            .workflows(Conditionals.class);
 
     @Test
     void aLightExpressOrderInTheEu() {

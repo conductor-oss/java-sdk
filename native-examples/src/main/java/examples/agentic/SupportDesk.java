@@ -51,28 +51,33 @@ public class SupportDesk {
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
-        conductor.workflows(SupportDesk.class).init();
+        boolean routed;
+        try (Conductor conductor = Conductor.of(client)) {
+            conductor.workflows(SupportDesk.class).init();
 
-        String agents = System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765");
-        List<Ticket> inbox = List.of(
-                new Ticket("B-1", "ana", "I was charged twice for order 1042, please refund one.", agents),
-                new Ticket("T-2", "raj", "Urgent: the app shows an error every time I sign in.", agents),
-                new Ticket("S-3", "lee", "My package has not arrived and the tracking page is empty.", agents),
-                new Ticket("H-4", "kim", "Do you have a store in Lisbon?", agents));
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            SupportDesk supportDesk = conductor.workflowStub(SupportDesk.class);
 
-        WorkflowHandle<List<Resolution>> run = conductor.start(SupportDesk::handle, inbox);
-        System.out.println("execution: " + run.workflowId());
-        // the ticket no team fits waits for a person: answered here, as a support lead would in the UI
-        run.completeTask("support_lead", new Answer("Mia", "Yes, on Rua Augusta since May."), Duration.ofMinutes(2));
-        List<Resolution> resolutions = run.result(Duration.ofMinutes(3));
-        resolutions.forEach(r -> System.out.println("  " + r));
+            String agents = System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765");
+            List<Ticket> inbox = List.of(
+                    new Ticket("B-1", "ana", "I was charged twice for order 1042, please refund one.", agents),
+                    new Ticket("T-2", "raj", "Urgent: the app shows an error every time I sign in.", agents),
+                    new Ticket("S-3", "lee", "My package has not arrived and the tracking page is empty.", agents),
+                    new Ticket("H-4", "kim", "Do you have a store in Lisbon?", agents));
 
-        boolean routed = resolutions.stream().map(Resolution::team).toList()
-                .equals(List.of("billing", "technical", "shipping", "human"));
-        System.out.println(routed ? "SUPPORTDESK PASSED" : "SUPPORTDESK FAILED: unexpected routing");
-        conductor.close();
-        client.shutdown();
+            WorkflowHandle<List<Resolution>> run = conductor.start(() -> supportDesk.handle(inbox));
+            System.out.println("execution: " + run.workflowId());
+            // the ticket no team fits waits for a person: answered here, as a support lead would in the UI
+            run.completeTask("support_lead", new Answer("Mia", "Yes, on Rua Augusta since May."), Duration.ofMinutes(2));
+            List<Resolution> resolutions = run.result(Duration.ofMinutes(3));
+            resolutions.forEach(r -> System.out.println("  " + r));
+
+            routed = resolutions.stream().map(Resolution::team).toList()
+                    .equals(List.of("billing", "technical", "shipping", "human"));
+            System.out.println(routed ? "SUPPORTDESK PASSED" : "SUPPORTDESK FAILED: unexpected routing");
+        } finally {
+            client.shutdown();
+        }
         System.exit(routed ? 0 : 1);
     }
 }

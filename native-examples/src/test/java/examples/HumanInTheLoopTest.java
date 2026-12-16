@@ -27,8 +27,7 @@ class HumanInTheLoopTest {
     private static final Expense TRAVEL = new Expense("EXP-7", "ana", "mia", 840, "travel");
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-            .workflows(HumanInTheLoop.class)
-            .tasks(new HumanInTheLoop.Tasks());
+            .workflows(HumanInTheLoop.class);
 
     @Test
     void approvedThenPaid() {

@@ -29,8 +29,7 @@ class ParallelTest {
     @Test
     void picksTheCheapestOfAllQuotes() {
         DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(Parallel.class)
-                .tasks(new Parallel.Tasks());
+                .workflows(Parallel.class);
 
         Checked checked = env.start(Parallel::check, new Order("A-1", 3, List.of("fedex", "ups"))).result();
 

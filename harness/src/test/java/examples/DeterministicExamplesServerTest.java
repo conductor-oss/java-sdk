@@ -54,7 +54,6 @@ class DeterministicExamplesServerTest {
             CustomerOnboarding.IdentityCheck.class, CustomerOnboarding.Provisioning.class, CustomerOnboarding.Welcome.class};
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
-                .tasks(new LoanDecision.Tasks(), new TicketTriage.Tasks(), new InvoiceMatching.Tasks(), new CustomerOnboarding.Tasks())
                 .init();
         hosted.awaitDefinitions(workflows);
     }

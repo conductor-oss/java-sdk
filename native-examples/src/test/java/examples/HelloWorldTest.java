@@ -30,8 +30,7 @@ class HelloWorldTest {
     @Test
     void greetsSleepsThenShouts() {
         DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(HelloWorld.class)
-                .tasks(new HelloWorld.Tasks());
+                .workflows(HelloWorld.class);
 
         TestRun<String> run = env.start(HelloWorld::hello, "World");
 

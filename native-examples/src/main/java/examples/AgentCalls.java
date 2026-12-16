@@ -86,11 +86,15 @@ public class AgentCalls {
         try (Conductor conductor = Conductor.of(client)) {
             conductor.workflows(AgentCalls.class).init();
 
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            AgentCalls agentCalls = conductor.workflowStub(AgentCalls.class);
+
             Request request = new Request(stub + "/.well-known/agent-card.json", "Why was order 1042 charged twice?");
-            WorkflowHandle<List<String>> run = conductor.start(AgentCalls::ask, request);
+            WorkflowHandle<List<String>> run = conductor.start(() -> agentCalls.ask(request));
             System.out.println("execution: " + run.workflowId());
             run.result(Duration.ofMinutes(2)).forEach(line -> System.out.println("  " + line));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

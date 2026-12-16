@@ -92,11 +92,15 @@ public class Handbook {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             conductor.workflows(Handbook.class).init();
-            System.out.println("added:  " + conductor.execute(Handbook::ingest, HANDBOOK, Duration.ofSeconds(60)));
-            WorkflowHandle<Answer> run = conductor.start(Handbook::ask, "How long do refunds take?");
+
+            // a stub: a call of its method runs the workflow on Conductor, not here, and waits for its result
+            Handbook handbook = conductor.workflowStub(Handbook.class, Duration.ofSeconds(60));
+            System.out.println("added:  " + handbook.ingest(HANDBOOK));
+            WorkflowHandle<Answer> run = conductor.start(() -> handbook.ask("How long do refunds take?"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

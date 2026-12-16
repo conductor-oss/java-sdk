@@ -110,16 +110,20 @@ public class SupportTicket {
     /** Handles one ticket: the text given, or a billing one. */
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
-        conductor.workflows(SupportTicket.class).init();
+        try (Conductor conductor = Conductor.of(client)) {
+            conductor.workflows(SupportTicket.class).init();
 
-        String message = args.length > 0 ? args[0] : "I was charged twice for order 1042, please refund one.";
-        Ticket ticket = new Ticket("T-1", "ana", message, System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765"));
-        WorkflowHandle<Resolution> run = conductor.start(SupportTicket::handle, ticket);
-        System.out.println("execution: " + run.workflowId());
-        System.out.println("result:    " + run.result(Duration.ofMinutes(2)));
-        conductor.close();
-        client.shutdown();
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            SupportTicket supportTicket = conductor.workflowStub(SupportTicket.class);
+
+            String message = args.length > 0 ? args[0] : "I was charged twice for order 1042, please refund one.";
+            Ticket ticket = new Ticket("T-1", "ana", message, System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765"));
+            WorkflowHandle<Resolution> run = conductor.start(() -> supportTicket.handle(ticket));
+            System.out.println("execution: " + run.workflowId());
+            System.out.println("result:    " + run.result(Duration.ofMinutes(2)));
+        } finally {
+            client.shutdown();
+        }
         System.exit(0);
     }
 }

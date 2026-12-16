@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class GuardrailsTest {
 
     private final DurableTestEnvironment env =
-            DurableTestEnvironment.inMemory().workflows(Guardrails.class).tasks(new Guardrails.Tasks());
+            DurableTestEnvironment.inMemory().workflows(Guardrails.class);
 
     @Test
     void aRefusedRequestNeverReachesTheMainModel() {

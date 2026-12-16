@@ -53,43 +53,34 @@ public class LoanDecision {
 
     public record Decision(String outcome, String reason, String reference) {}
 
-    public static class Tasks {
-
-        /** A credit bureau stand-in. */
-        @WorkerTask("credit_report")
-        public CreditReport creditReport(String applicant) {
-            return switch (applicant) {
-                case "ana" -> new CreditReport(780, 1, false);
-                case "bo" -> new CreditReport(680, 3, false);
-                case "cy" -> new CreditReport(700, 0, true);
-                default -> new CreditReport(600, 5, false);
-            };
-        }
-
-        /** An underwriter's review, for applications on the line. */
-        @WorkerTask("underwriter_review")
-        public String manualReview(String applicant, int score) {
-            return score >= 670 ? "approved" : "declined";
-        }
-
-        @WorkerTask("notify_applicant")
-        public String notifyApplicant(String applicant, String outcome) {
-            return "letter-" + applicant + "-" + outcome;
-        }
+    /** A credit bureau stand-in. */
+    @WorkerTask("credit_report")
+    public CreditReport creditReport(String applicant) {
+        return switch (applicant) {
+            case "ana" -> new CreditReport(780, 1, false);
+            case "bo" -> new CreditReport(680, 3, false);
+            case "cy" -> new CreditReport(700, 0, true);
+            default -> new CreditReport(600, 5, false);
+        };
     }
 
-    private final Tasks tasks;
+    /** An underwriter's review, for applications on the line. */
+    @WorkerTask("underwriter_review")
+    public String manualReview(String applicant, int score) {
+        return score >= 670 ? "approved" : "declined";
+    }
 
-    public LoanDecision(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("notify_applicant")
+    public String notifyApplicant(String applicant, String outcome) {
+        return "letter-" + applicant + "-" + outcome;
     }
 
     @Workflow(name = "loan_decision", version = 1, compiled = true)
     public Decision decide(Application application) {
-        CreditReport credit = tasks.creditReport(application.applicant());
+        CreditReport credit = creditReport(application.applicant());
         if (credit.bankrupt()) {
             return new Decision("declined", "a bankruptcy is on file",
-                    tasks.notifyApplicant(application.applicant(), "declined"));
+                    notifyApplicant(application.applicant(), "declined"));
         }
         int monthly = application.amount() / application.months();
         boolean affordable = monthly * 3 <= application.income();
@@ -97,11 +88,11 @@ public class LoanDecision {
         if (credit.score() >= 720 && affordable) {
             outcome = "approved";
         } else if (credit.score() >= 620 && affordable) {
-            outcome = tasks.manualReview(application.applicant(), credit.score());
+            outcome = manualReview(application.applicant(), credit.score());
         } else {
             outcome = "declined";
         }
-        String reference = tasks.notifyApplicant(application.applicant(), outcome);
+        String reference = notifyApplicant(application.applicant(), outcome);
         return new Decision(outcome, "score " + credit.score() + ", " + monthly + " a month", reference);
     }
 
@@ -109,17 +100,21 @@ public class LoanDecision {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(LoanDecision.class).tasks(new Tasks()).init();
+            conductor.workflows(LoanDecision.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            LoanDecision loanDecision = conductor.workflowStub(LoanDecision.class);
             // the graph the server runs: the steps at the top level
             Map<String, Object> def = Conductor.definitions(LoanDecision.class).get(0);
             System.out.println("compiled into: " + ((List<Map<String, Object>>) def.get("tasks")).stream()
                     .map(t -> t.get("taskReferenceName") + " (" + t.get("type") + ")").toList());
             for (Application a : List.of(new Application("ana", 12_000, 12, 5_000), new Application("bo", 6_000, 6, 4_000),
                     new Application("cy", 1_000, 10, 9_000), new Application("dee", 50_000, 10, 2_000))) {
-                WorkflowHandle<Decision> run = conductor.start(LoanDecision::decide, a);
+                WorkflowHandle<Decision> run = conductor.start(() -> loanDecision.decide(a));
                 System.out.println(a.applicant() + ": " + run.result(Duration.ofSeconds(30)) + "  (" + run.workflowId() + ")");
             }
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SupportAgentTest {
 
     private final DurableTestEnvironment env =
-            DurableTestEnvironment.inMemory().workflows(SupportAgent.class).tasks(new SupportAgent.Tasks());
+            DurableTestEnvironment.inMemory().workflows(SupportAgent.class);
 
     @Test
     void theModelCallsBothToolsThenAnswersFromTheirResults() {

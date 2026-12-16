@@ -24,25 +24,16 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 public class MethodRefTask {
 
-    public static class Tasks {
+    public static class ShipRef {
 
         @WorkerTask("ship")
         public String ship(String item) {
             return item + " via " + (Math.random() < 0.5 ? "truck" : "van");
         }
-    }
-
-    public static class ShipRef {
-
-        private final Tasks tasks;
-
-        public ShipRef(Tasks tasks) {
-            this.tasks = tasks;
-        }
 
         @Workflow(name = "ship_ref")
         public int ship(List<String> items) {
-            items.forEach(tasks::ship);
+            items.forEach(this::ship);
             return items.size();
         }
     }
@@ -50,11 +41,15 @@ public class MethodRefTask {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(ShipRef.class).tasks(new Tasks()).init();
-            WorkflowHandle<Integer> run = conductor.start(ShipRef::ship, List.of("book", "lamp", "mug"));
+            conductor.workflows(ShipRef.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            ShipRef shipRef = conductor.workflowStub(ShipRef.class);
+            WorkflowHandle<Integer> run = conductor.start(() -> shipRef.ship(List.of("book", "lamp", "mug")));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

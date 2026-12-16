@@ -59,7 +59,8 @@ public class SubWorkflows {
 
     public record Done(String payment, List<String> shipped) {}
 
-    public static class Tasks {
+    /** A child workflow: authorize, then capture. */
+    public static class Payment {
 
         @WorkerTask("authorize_card")
         public String authorize(String orderId, int cents) {
@@ -71,57 +72,38 @@ public class SubWorkflows {
             return "captured " + authorization;
         }
 
-        @WorkerTask("ship_parcel")
-        public String shipParcel(String parcel) {
-            return "shipped " + parcel;
-        }
-
-        @WorkerTask("email_receipt")
-        public String emailReceipt(String orderId) {
-            return "receipt sent for " + orderId;
-        }
-    }
-
-    /** A child workflow: authorize, then capture. */
-    public static class Payment {
-        private final Tasks tasks;
-
-        public Payment(Tasks tasks) {
-            this.tasks = tasks;
-        }
-
         @Workflow(name = "payment")
         public String charge(Charge charge) {
-            String authorization = tasks.authorize(charge.orderId(), charge.cents());
-            return tasks.capture(authorization);
+            String authorization = authorize(charge.orderId(), charge.cents());
+            return capture(authorization);
         }
     }
 
     /** A child workflow, one per parcel. */
     public static class Shipping {
-        private final Tasks tasks;
 
-        public Shipping(Tasks tasks) {
-            this.tasks = tasks;
+        @WorkerTask("ship_parcel")
+        public String shipParcel(String parcel) {
+            return "shipped " + parcel;
         }
 
         @Workflow(name = "shipping")
         public String ship(Parcel parcel) {
-            return tasks.shipParcel(parcel.parcel());
+            return shipParcel(parcel.parcel());
         }
     }
 
     /** A child workflow that nobody waits for. */
     public static class Receipt {
-        private final Tasks tasks;
 
-        public Receipt(Tasks tasks) {
-            this.tasks = tasks;
+        @WorkerTask("email_receipt")
+        public String emailReceipt(String orderId) {
+            return "receipt sent for " + orderId;
         }
 
         @Workflow(name = "receipt")
         public String send(Notice notice) {
-            return tasks.emailReceipt(notice.orderId());
+            return emailReceipt(notice.orderId());
         }
     }
 
@@ -145,17 +127,19 @@ public class SubWorkflows {
     public static void main(String[] args) throws InterruptedException {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(SubWorkflows.class, Payment.class, Shipping.class, Receipt.class)
-                    .tasks(new Tasks())
-                    .init();
+            conductor.workflows(SubWorkflows.class, Payment.class, Shipping.class, Receipt.class).init();
 
-            WorkflowHandle<Done> run = conductor.start(SubWorkflows::fulfil, new Order("A-1", 4250, List.of("box 1", "box 2")));
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            SubWorkflows subWorkflows = conductor.workflowStub(SubWorkflows.class);
+
+            WorkflowHandle<Done> run = conductor.start(() -> subWorkflows.fulfil(new Order("A-1", 4250, List.of("box 1", "box 2"))));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
 
             // the receipts were started, not waited for: keep the workers up a moment so they finish
             Thread.sleep(3_000);
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

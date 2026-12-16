@@ -61,9 +61,7 @@ public class CompiledChaosSuite implements ChaosSuite {
     public void host(Workers workers) {
         workers.workflows(LoanDecision.class, TicketTriage.class, InvoiceMatching.class, CustomerOnboarding.class,
                         CustomerOnboarding.IdentityCheck.class, CustomerOnboarding.Provisioning.class,
-                        CustomerOnboarding.Welcome.class)
-                .tasks(new LoanDecision.Tasks(), new TicketTriage.Tasks(), new InvoiceMatching.Tasks(),
-                        new CustomerOnboarding.Tasks());
+                        CustomerOnboarding.Welcome.class);
     }
 
     @Override
@@ -89,7 +87,7 @@ public class CompiledChaosSuite implements ChaosSuite {
         for (int i = 0; i < 24; i++) {
             Application a = new Application(applicants[i % 4], 1_000 + random.nextInt(60_000), 6 + random.nextInt(30),
                     1_000 + random.nextInt(9_000));
-            Decision want = alone(LoanDecision.class, env -> env.tasks(new LoanDecision.Tasks())
+            Decision want = alone(LoanDecision.class, env -> env
                     .start(LoanDecision::decide, a).result());
             cases.add(check("loan-" + i, want, () -> driver.start(LoanDecision::decide, a).result(timeout)));
         }
@@ -97,7 +95,7 @@ public class CompiledChaosSuite implements ChaosSuite {
         // invoices: paid, flagged for a mismatch, flagged for no invoice
         for (int i = 0; i < 9; i++) {
             String message = "m" + (1 + i % 3);
-            String want = alone(InvoiceMatching.class, env -> env.tasks(new InvoiceMatching.Tasks())
+            String want = alone(InvoiceMatching.class, env -> env
                     .start(InvoiceMatching::match, message).result());
             cases.add(check("invoice-" + i, want, () -> driver.start(InvoiceMatching::match, message).result(timeout)));
         }
@@ -113,7 +111,6 @@ public class CompiledChaosSuite implements ChaosSuite {
             Onboarded want = alone(CustomerOnboarding.class, env -> env
                     .workflows(CustomerOnboarding.IdentityCheck.class, CustomerOnboarding.Provisioning.class,
                             CustomerOnboarding.Welcome.class)
-                    .tasks(new CustomerOnboarding.Tasks())
                     .start(CustomerOnboarding::onboard, a).result());
             cases.add(check("onboard-" + i, want, () -> driver.start(CustomerOnboarding::onboard, a).result(timeout)));
         }

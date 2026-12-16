@@ -58,24 +58,15 @@ public class HumanInTheLoop {
     /** What the bank sends when the money has moved. */
     public record Transfer(String reference) {}
 
-    public static class Tasks {
-
-        @WorkerTask("request_transfer")
-        public String requestTransfer(String employee, int amount) {
-            return "transfer of " + amount + " to " + employee + " requested";
-        }
-    }
-
-    private final Tasks tasks;
-
-    public HumanInTheLoop(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("request_transfer")
+    public String requestTransfer(String employee, int amount) {
+        return "transfer of " + amount + " to " + employee + " requested";
     }
 
     @Workflow(name = "expense_approval")
     public String approve(Expense expense) {
         if (expense.amount() <= 100) {
-            tasks.requestTransfer(expense.employee(), expense.amount());
+            requestTransfer(expense.employee(), expense.amount());
             return expense.id() + ": approved without review";
         }
 
@@ -91,7 +82,7 @@ public class HumanInTheLoop {
         }
 
         // ask the bank, then wait for the bank to say the money moved
-        tasks.requestTransfer(expense.employee(), expense.amount());
+        requestTransfer(expense.employee(), expense.amount());
         Optional<Transfer> transfer = external("bank_confirmation").await(Transfer.class, Duration.ofDays(5));
         return expense.id() + ": approved (" + decision.get().comment() + "), paid as "
                 + transfer.map(Transfer::reference).orElse("unknown: the bank did not confirm");
@@ -100,16 +91,20 @@ public class HumanInTheLoop {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(HumanInTheLoop.class).tasks(new Tasks()).init();
+            conductor.workflows(HumanInTheLoop.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            HumanInTheLoop humanInTheLoop = conductor.workflowStub(HumanInTheLoop.class);
 
             Expense expense = new Expense("EXP-7", "ana", "mia", 840, "conference travel");
-            WorkflowHandle<String> run = conductor.start(HumanInTheLoop::approve, expense);
+            WorkflowHandle<String> run = conductor.start(() -> humanInTheLoop.approve(expense));
             System.out.println("execution: " + run.workflowId());
 
             run.completeTask("manager_review", new Decision(true, "have a good trip"), Duration.ofSeconds(30));
             run.completeTask("bank_confirmation", new Transfer("TX-2291"), Duration.ofSeconds(30));
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

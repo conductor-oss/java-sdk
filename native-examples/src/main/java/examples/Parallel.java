@@ -60,51 +60,42 @@ public class Parallel {
 
     public record Checked(boolean fraudFree, String stock, Quote cheapest, List<Quote> quotes) {}
 
-    public static class Tasks {
-
-        @WorkerTask("check_fraud")
-        public boolean checkFraud(String orderId) {
-            pause();
-            return true;
-        }
-
-        @WorkerTask("reserve_stock")
-        public String reserveStock(String orderId) {
-            pause();
-            return "reserved for " + orderId;
-        }
-
-        @WorkerTask("quote_shipping")
-        public Quote quote(String carrier, int weightKg) {
-            pause();
-            return new Quote(carrier, weightKg * (100 + carrier.length() * 10));
-        }
-
-        /** Each task takes a moment, so that running them side by side shows. */
-        private static void pause() {
-            try {
-                Thread.sleep(500);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
+    @WorkerTask("check_fraud")
+    public boolean checkFraud(String orderId) {
+        pause();
+        return true;
     }
 
-    private final Tasks tasks;
+    @WorkerTask("reserve_stock")
+    public String reserveStock(String orderId) {
+        pause();
+        return "reserved for " + orderId;
+    }
 
-    public Parallel(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("quote_shipping")
+    public Quote quote(String carrier, int weightKg) {
+        pause();
+        return new Quote(carrier, weightKg * (100 + carrier.length() * 10));
+    }
+
+    /** Each task takes a moment, so that running them side by side shows. */
+    private static void pause() {
+        try {
+            Thread.sleep(500);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Workflow(name = "parallel")
     public Checked check(Order order) {
         // two independent checks at once
-        Future<Boolean> fraud = async(() -> tasks.checkFraud(order.id()));
-        Future<String> stock = async(() -> tasks.reserveStock(order.id()));
+        Future<Boolean> fraud = async(() -> checkFraud(order.id()));
+        Future<String> stock = async(() -> reserveStock(order.id()));
         join(fraud, stock);
 
         // a quote from every carrier, all at once: as many branches as carriers
-        List<Quote> quotes = fanOut("quotes", order.carriers(), carrier -> tasks.quote(carrier, order.weightKg()));
+        List<Quote> quotes = fanOut("quotes", order.carriers(), carrier -> quote(carrier, order.weightKg()));
         Quote cheapest = quotes.stream().min(Comparator.comparingInt(Quote::cents)).orElseThrow();
 
         return new Checked(fraud.resultNow(), stock.resultNow(), cheapest, quotes);
@@ -113,13 +104,17 @@ public class Parallel {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Parallel.class).tasks(new Tasks()).init();
+            conductor.workflows(Parallel.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Parallel parallel = conductor.workflowStub(Parallel.class);
 
             Order order = new Order("A-1", 3, List.of("dhl", "ups", "fedex", "local post"));
-            WorkflowHandle<Checked> run = conductor.start(Parallel::check, order);
+            WorkflowHandle<Checked> run = conductor.start(() -> parallel.check(order));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

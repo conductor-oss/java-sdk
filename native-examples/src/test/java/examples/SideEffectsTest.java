@@ -73,8 +73,7 @@ class SideEffectsTest {
     @Test
     void aRefundOverTheLimitIsReviewedAndPaidWithItsRecordedId() {
         DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(SideEffects.class)
-                .tasks(new SideEffects.Tasks());
+                .workflows(SideEffects.class);
 
         TestRun<Refund> run = env.start(SideEffects::refund, new Request("order-7", "ada", 25_000));
         Refund refund = run.result();
@@ -90,8 +89,7 @@ class SideEffectsTest {
     @Test
     void aRefundUnderTheLimitIsNotReviewed() {
         DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(SideEffects.class)
-                .tasks(new SideEffects.Tasks());
+                .workflows(SideEffects.class);
 
         TestRun<Refund> run = env.start(SideEffects::refund, new Request("order-8", "bo", 2_500));
         Refund refund = run.result();
@@ -101,7 +99,7 @@ class SideEffectsTest {
     }
 
     /** A reviewer who raises the limit while the refund waits: the refund keeps the one it started with. */
-    public static class RaisingTasks extends SideEffects.Tasks {
+    public static class RaisingTasks extends SideEffects {
         @Override
         @WorkerTask("review_refund")
         public boolean reviewRefund(String refundId, int amountCents) {

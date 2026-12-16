@@ -54,25 +54,12 @@ import static org.conductoross.conductor.sdk.Conductor.awaitCondition;
  */
 public class Signals {
 
-    public static class Tasks {
-
-        @WorkerTask("place_order")
-        public String placeOrder(String customer, List<String> items) {
-            return customer + " ordered " + String.join(", ", items);
-        }
-    }
-
     /** A shopping cart: items come in by update, the checkout or a cancellation by signal. */
     public static class Cart {
-        private final Tasks tasks;
 
         @Variable private List<String> items = new ArrayList<>();
         @Variable private boolean checkedOut;
         @Variable private String cancelled;
-
-        public Cart(Tasks tasks) {
-            this.tasks = tasks;
-        }
 
         @Update("add_item")
         public int addItem(String item) {
@@ -95,6 +82,11 @@ public class Signals {
             cancelled = reason;
         }
 
+        @WorkerTask("place_order")
+        public String placeOrder(String customer, List<String> items) {
+            return customer + " ordered " + String.join(", ", items);
+        }
+
         @Workflow(name = "shopping_cart")
         public String shop(String customer) {
             boolean decided = awaitCondition(() -> checkedOut || cancelled != null, Duration.ofDays(7));
@@ -104,16 +96,19 @@ public class Signals {
             if (cancelled != null) {
                 return customer + ": cancelled (" + cancelled + ")";
             }
-            return tasks.placeOrder(customer, items);
+            return placeOrder(customer, items);
         }
     }
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Cart.class).tasks(new Tasks()).init();
+            conductor.workflows(Cart.class).init();
 
-            WorkflowHandle<String> cart = conductor.start(Cart::shop, "ana");
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Cart carts = conductor.workflowStub(Cart.class);
+
+            WorkflowHandle<String> cart = conductor.start(() -> carts.shop("ana"));
             System.out.println("execution: " + cart.workflowId());
             System.out.println("items:     " + cart.update(Cart::addItem, "mug"));
             System.out.println("items:     " + cart.update(Cart::addItem, "tea"));
@@ -121,11 +116,12 @@ public class Signals {
             cart.signal(Cart::checkout);
             System.out.println("result:    " + cart.result(Duration.ofSeconds(30)));
 
-            WorkflowHandle<String> other = conductor.start(Cart::shop, "raj");
+            WorkflowHandle<String> other = conductor.start(() -> carts.shop("raj"));
             other.update(Cart::addItem, "plate");
             other.signal(Cart::cancel, "changed my mind");
             System.out.println("result:    " + other.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

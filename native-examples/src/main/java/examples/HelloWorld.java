@@ -26,10 +26,10 @@ import static org.conductoross.conductor.sdk.Conductor.sleep;
 /**
  * Hello world: a workflow that calls two tasks, one after the other.
  *
- * <p>A task is a {@code @WorkerTask} method on an ordinary class; a worker runs it wherever it is
- * hosted. A workflow is a {@code @Workflow} method on a class that takes the task class in its
- * constructor. In the workflow, {@code tasks.greet(name)} does not run the method here: it schedules
- * the task {@code greet} on the server, waits for it and returns its output. The workflow is
+ * <p>One class has the workflow and its tasks. A task is a {@code @WorkerTask} method; a worker
+ * runs it wherever the class is hosted. The workflow is the {@code @Workflow} method, and it calls
+ * the tasks directly: {@code greet(name)} does not run the method here, it schedules the task
+ * {@code greet} on the server, waits for it and returns its output. The workflow is
  * durable: if this process stops, the execution waits on the server and goes on when a worker is
  * back.
  *
@@ -41,43 +41,37 @@ import static org.conductoross.conductor.sdk.Conductor.sleep;
  */
 public class HelloWorld {
 
-    public static class Tasks {
-
-        @WorkerTask("greet")
-        public String greet(String name) {
-            return "Hello, " + name;
-        }
-
-        @WorkerTask("shout")
-        public String shout(String text) {
-            return text.toUpperCase() + "!";
-        }
+    @WorkerTask("greet")
+    public String greet(String name) {
+        return "Hello, " + name;
     }
 
-    private final Tasks tasks;
-
-    /** Conductor supplies the tasks: each call schedules the task instead of running it here. */
-    public HelloWorld(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("shout")
+    public String shout(String text) {
+        return text.toUpperCase() + "!";
     }
 
     @Workflow(name = "hello", version = 1)
     public String hello(String name) {
-        String greeting = tasks.greet(name);
+        String greeting = greet(name);
         sleep(Duration.ofSeconds(1));
-        return tasks.shout(greeting);
+        return shout(greeting);
     }
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            // host the workflow and its tasks in this process: workers poll the server for them
-            conductor.workflows(HelloWorld.class).tasks(new Tasks()).init();
+            // hosts the workflow and its tasks in this process: workers poll the server for them
+            conductor.workflows(HelloWorld.class).init();
 
-            WorkflowHandle<String> run = conductor.start(HelloWorld::hello, "World");
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            HelloWorld helloWorld = conductor.workflowStub(HelloWorld.class);
+
+            WorkflowHandle<String> run = conductor.start(() -> helloWorld.hello("World"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

@@ -26,7 +26,6 @@ import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
 import examples.Checkout.Authorization;
 import examples.Checkout.Cart;
-import examples.Checkout.CartTasks;
 import examples.Checkout.FraudScore;
 import examples.Checkout.PaymentService;
 import examples.Checkout.Receipt;
@@ -57,7 +56,7 @@ class CheckoutTest {
 
     @BeforeEach
     void setUp() {
-        env = DurableTestEnvironment.inMemory().workflows(Checkout.class).tasks(new CartTasks(), payments);
+        env = DurableTestEnvironment.inMemory().workflows(Checkout.class).tasks(payments);
         env.task("fraud_score").respond(new FraudScore(0.1)); // a low risk unless a test says otherwise
     }
 
@@ -132,7 +131,7 @@ class CheckoutTest {
     @Test
     void onTheRealPathRemoteWorkersAreStubbedByName() {
         try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()) {
-            server.workflows(Checkout.class).tasks(new CartTasks());
+            server.workflows(Checkout.class);
             server.task("fraud_score").respond(new FraudScore(0.1));
             server.task("payment_authorize").answer(input -> new Authorization("auth-" + input.get("customer"), true, null));
             server.task("payment_capture").answer(input -> "pay-for-" + input.get("authorization"));
