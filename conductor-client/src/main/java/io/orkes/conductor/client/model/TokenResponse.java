@@ -13,7 +13,6 @@
 package io.orkes.conductor.client.model;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-
 import lombok.*;
 
 @Data
