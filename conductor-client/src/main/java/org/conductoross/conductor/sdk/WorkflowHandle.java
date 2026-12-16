@@ -38,15 +38,13 @@ import org.conductoross.conductor.sdk.internal.Replayer;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 
 import com.netflix.conductor.client.http.ConductorClient;
-import com.netflix.conductor.client.http.TaskClient;
+import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.client.http.WorkflowClient;
 import com.netflix.conductor.common.metadata.tasks.Task;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.metadata.workflow.RerunWorkflowRequest;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.common.run.Workflow.WorkflowStatus;
-
-import tools.jackson.core.type.TypeReference;
 
 /**
  * An execution, seen from the client: wait for its result, send it signals and updates, query its
@@ -366,8 +364,14 @@ public final class WorkflowHandle<R> {
                 return now - scheduledSince[0] >= STARTED_WITHIN.toMillis();
             });
             if (pending) {
-                TaskClient tasks = new TaskClient(conductor.client());
-                tasks.updateTask(workflowId, taskReferenceName, TaskResult.Status.COMPLETED, Json.encodeOutput(output));
+                // repeatable: the server completes the pending task of this name, and once it is
+                // completed there is none
+                conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
+                        .path("/tasks/{workflowId}/{taskRefName}/{status}")
+                        .addPathParam("workflowId", workflowId)
+                        .addPathParam("taskRefName", taskReferenceName)
+                        .addPathParam("status", TaskResult.Status.COMPLETED.name())
+                        .body(Json.encodeOutput(output)).retried(true).build());
                 return;
             }
             if (execution.getStatus().isTerminal()) {
@@ -406,7 +410,9 @@ public final class WorkflowHandle<R> {
         if (argument != null) {
             message.put("args", Json.plain(argument));
         }
-        conductor.client().post("/workflow/" + workflowId + "/messages", message, new TypeReference<String>() {});
+        conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
+                .path("/workflow/{workflowId}/messages").addPathParam("workflowId", workflowId)
+                .body(message).retried(true).build());
         return id;
     }
 

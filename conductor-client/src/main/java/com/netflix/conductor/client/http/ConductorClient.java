@@ -745,7 +745,8 @@ public class ConductorClient {
          * server, in milliseconds: as many more attempts as there are waits. By default three, after
          * 2, 4 and 8 seconds; none to send every request once. Only a request that says it is safe to
          * repeat is sent again ({@link ConductorClientRequest.Builder#retried}): of the workflow
-         * client, reading an execution, searching, and pausing, resuming or terminating one.
+         * client, reading an execution, searching, and pausing, resuming or terminating one; of a
+         * native workflow's handle, also sending a signal or an update, and completing a task.
          */
         public T retryWaits(long... millis) {
             for (long wait : millis) {

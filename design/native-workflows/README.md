@@ -289,7 +289,9 @@ cd order-service && ./mvnw -q compile exec:java
   `restart()` and `rerunFrom(taskReferenceName)` for one that has ended. Pause, resume and terminate
   are tried again when the server gives no answer, three more times at most, after 2, 4 and 8
   seconds (the `ConductorClient`'s `retryWaits`, which every client of it shares); retry, restart and rerun are sent once, since a
-  repeat would run tasks twice. A restart runs the code
+  repeat would run tasks twice. Signals, updates and `completeTask` are tried again the same way: a
+  message carries an id that its handler applies once, and a completed task has nothing left to
+  complete. A restart runs the code
   registered now for the execution's version from its start; a rerun keeps what was recorded before
   the task. The server refuses signals and updates for a paused execution. The
   in-memory test server serves the search and all of these, and a `TestRun` has `pause()`,
