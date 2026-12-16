@@ -16,12 +16,18 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -282,14 +288,17 @@ public final class WorkflowSpec {
      * <ul>
      *   <li>a variable that already has the value keeps its object, and all it refers to;
      *   <li>a map keeps its object, and so does the value of each key that stays;
-     *   <li>an object with fields keeps its object, and so does what each field refers to;
+     *   <li>an object with fields keeps its object, and so does what each field that is one of its
+     *       JSON properties refers to. Its other fields are not part of the variable and are left
+     *       as they are;
      *   <li>a list or a set keeps its object. Its elements have no name to follow them by: one whose
      *       value is as it was keeps its object, any other is new;
      *   <li>anything that cannot be changed in place (an unmodifiable collection, a record, a final
      *       field, a class of the JDK) is replaced where its value differs.
      * </ul>
-     * What the fields hold afterwards depends only on what they held before and on {@code values}:
-     * code held in memory and code replayed from the top end with the same objects.
+     * Whatever was kept, every variable ends with the value restored: one that does not is replaced
+     * whole. What the fields hold afterwards depends only on what they held before and on {@code
+     * values}: code held in memory and code replayed from the top end with the same objects.
      */
     public void restoreVariables(Object instance, Map<String, Object> values) {
         if (values == null) {
@@ -305,7 +314,11 @@ public final class WorkflowSpec {
                             }
                             Object current = f.get(instance);
                             Object restored = Json.convert(v, f.getGenericType());
-                            if (!sameValue(current, restored) && !restoredInPlace(current, restored)) {
+                            if (sameValue(current, restored)) {
+                                return;
+                            }
+                            Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                            if (!restoredInPlace(current, restored, seen) || !sameValue(current, restored)) {
                                 f.set(instance, restored);
                             }
                         } catch (IllegalAccessException e) {
@@ -341,9 +354,13 @@ public final class WorkflowSpec {
      * was changed in {@code current} before the attempt failed does not matter.
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static boolean restoredInPlace(Object current, Object restored) {
+    private static boolean restoredInPlace(Object current, Object restored, Set<Object> seen) {
         if (current == null || restored == null) {
             return false;
+        }
+        if (!seen.add(current)) {
+            // reached again, through a cycle or a second reference: the first visit restores it
+            return true;
         }
         try {
             if (current instanceof Map m && restored instanceof Map r) {
@@ -351,7 +368,7 @@ public final class WorkflowSpec {
                 Map<Object, Object> entries = new LinkedHashMap<>();
                 for (Map.Entry<?, ?> e : ((Map<?, ?>) r).entrySet()) {
                     Object had = m.get(e.getKey());
-                    boolean kept = had != null && (sameValue(had, e.getValue()) || restoredInPlace(had, e.getValue()));
+                    boolean kept = had != null && (sameValue(had, e.getValue()) || restoredInPlace(had, e.getValue(), seen));
                     entries.put(e.getKey(), kept ? had : e.getValue());
                 }
                 m.clear();
@@ -360,19 +377,16 @@ public final class WorkflowSpec {
             }
             if (current instanceof Collection c && restored instanceof Collection r) {
                 // an element as it was keeps its object, each one once; any other is restored's
-                List<Object> had = new ArrayList<>(c);
+                Map<Object, Deque<Object>> had = new HashMap<>(); // by value, which is as JSON
+                for (Object element : c) {
+                    if (element != null && !isScalar(element)) {
+                        had.computeIfAbsent(Json.plain(element), value -> new ArrayDeque<>()).add(element);
+                    }
+                }
                 List<Object> elements = new ArrayList<>();
                 for (Object element : r) {
-                    Object kept = element;
-                    if (element != null && !isScalar(element)) {
-                        for (int i = 0; i < had.size(); i++) {
-                            if (had.get(i) != null && sameValue(had.get(i), element)) {
-                                kept = had.remove(i);
-                                break;
-                            }
-                        }
-                    }
-                    elements.add(kept);
+                    Deque<Object> same = element == null || isScalar(element) ? null : had.get(Json.plain(element));
+                    elements.add(same == null || same.isEmpty() ? element : same.poll());
                 }
                 c.clear();
                 c.addAll(elements);
@@ -382,10 +396,15 @@ public final class WorkflowSpec {
                     || !hasFieldsToRestore(current.getClass())) {
                 return false;
             }
-            // field by field, so that current is in the state restored was decoded to
+            // The fields that are JSON properties, by name. A property kept in a field of another
+            // name is not restored here: the caller finds the value differs, and replaces.
+            if (!(Json.plain(current) instanceof Map<?, ?> has) || !(Json.plain(restored) instanceof Map<?, ?> gets)) {
+                return false;
+            }
             for (Class<?> c = current.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
                 for (Field f : c.getDeclaredFields()) {
-                    if (Modifier.isStatic(f.getModifiers())) {
+                    if (Modifier.isStatic(f.getModifiers())
+                            || !(has.containsKey(f.getName()) || gets.containsKey(f.getName()))) {
                         continue;
                     }
                     f.setAccessible(true);
@@ -393,7 +412,7 @@ public final class WorkflowSpec {
                     Object value = f.get(restored);
                     boolean kept = f.getType().isPrimitive()
                             ? Objects.equals(had, value)
-                            : sameValue(had, value) || restoredInPlace(had, value);
+                            : sameValue(had, value) || restoredInPlace(had, value, seen);
                     if (kept) {
                         continue;
                     }

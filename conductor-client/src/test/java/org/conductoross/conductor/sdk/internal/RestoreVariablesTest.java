@@ -12,6 +12,7 @@
  */
 package org.conductoross.conductor.sdk.internal;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,9 +22,13 @@ import org.conductoross.conductor.sdk.Variable;
 import org.conductoross.conductor.sdk.Workflow;
 import org.junit.jupiter.api.Test;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
  * Which objects a restore of the variables keeps: code paused in the middle of an expression holds
@@ -45,6 +50,22 @@ class RestoreVariablesTest {
 
     public record Sprint(String name, List<String> goals) {}
 
+    /** Not all of it is the variable: a cache the JSON leaves out, and a property under another name. */
+    public static class Budget {
+        public int cents;
+        public List<String> lines = new ArrayList<>();
+
+        @JsonIgnore
+        public Map<String, Integer> cache = new LinkedHashMap<>();
+    }
+
+    public static class Renamed {
+        @JsonProperty("title")
+        public String name = "draft";
+
+        public List<String> tags = new ArrayList<>();
+    }
+
     public static class Plan {
 
         @Variable
@@ -64,6 +85,15 @@ class RestoreVariablesTest {
 
         @Variable
         List<String> fixed = List.of("a");
+
+        @Variable
+        Budget budget = new Budget();
+
+        @Variable
+        Renamed renamed = new Renamed();
+
+        @Variable
+        List<Team> teams = new ArrayList<>();
 
         @Variable
         int count;
@@ -181,6 +211,52 @@ class RestoreVariablesTest {
 
         restore(with("sprint", Map.of("name", "s2", "goals", List.of("ship"))));
         assertNotSame(sprint, plan.sprint, "a record's own values cannot change: it is replaced");
+    }
+
+    @Test
+    void aFieldThatIsNotAPropertyIsLeftAsItIs() {
+        Budget budget = plan.budget;
+        Map<String, Integer> cache = budget.cache;
+        cache.put("rent", 1);
+
+        restore(with("budget", Map.of("cents", 500, "lines", List.of("rent"))));
+
+        assertSame(budget, plan.budget);
+        assertEquals(500, budget.cents);
+        assertSame(cache, budget.cache);
+        assertEquals(Map.of("rent", 1), cache, "not a part of the variable: the restore does not reach it");
+    }
+
+    /** The check every restore ends with: a value that was not reached in place is replaced. */
+    @Test
+    void anObjectWhosePropertyIsKeptUnderAnotherNameIsReplaced() {
+        Renamed renamed = plan.renamed;
+
+        restore(with("renamed", Map.of("title", "final", "tags", List.of("a"))));
+
+        assertNotSame(renamed, plan.renamed);
+        assertEquals("final", plan.renamed.name);
+    }
+
+    @Test
+    void aLongListOfObjectsKeepsTheOnesAsTheyWere() {
+        for (int i = 0; i < 5_000; i++) {
+            Team team = new Team();
+            team.name = "team-" + i;
+            plan.teams.add(team);
+        }
+        List<Team> before = List.copyOf(plan.teams);
+        List<Object> restored = new ArrayList<>();
+        for (int i = 0; i < 5_000; i++) {
+            restored.add(Map.of("name", i % 2 == 0 ? "team-" + i : "renamed-" + i, "members", List.of(),
+                    "lead", Map.of("name", "ana", "notes", List.of())));
+        }
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> restore(with("teams", restored)));
+
+        assertSame(before.get(0), plan.teams.get(0));
+        assertNotSame(before.get(1), plan.teams.get(1));
+        assertSame(before.get(4_998), plan.teams.get(4_998));
     }
 
     @Test

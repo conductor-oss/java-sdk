@@ -116,7 +116,8 @@ byTeam.get("dev").add(tasks.echo("x"));  // the same one level down: a map's val
 ```
 
 A map keeps the value of each key that stays, and an object keeps what each of its fields refers
-to, at every depth. Three writes are not kept, and nothing reports them:
+to, at every depth. A field the JSON leaves out (`@JsonIgnore`) is not part of the variable: a
+restore leaves it as it is. Three writes are not kept, and nothing reports them:
 
 - `total += tasks.price(item)`, and `total = total + ...` or `text += ...` alike. Java reads
   `total` before the call and writes the sum after it, over what a handler put there meanwhile.
