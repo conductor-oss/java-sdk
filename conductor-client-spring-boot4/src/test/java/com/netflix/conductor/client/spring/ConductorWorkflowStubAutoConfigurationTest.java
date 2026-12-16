@@ -120,7 +120,10 @@ class ConductorWorkflowStubAutoConfigurationTest {
 
     @Test
     void aServiceThatHostsNoWorkflowsStillStartsThem() {
-        server.conductor().workflows(PlainFlow.class).init(); // hosted by another process
+        // hosted by another process, which registered it: init() returns before it has, and only a
+        // start of the same Conductor waits for that
+        server.conductor().register(PlainFlow.class);
+        server.conductor().workflows(PlainFlow.class).init();
         runner().withPropertyValues("conductor.workflows.enabled=false").run(context -> {
             assertThat(context).doesNotHaveBean(ConductorWorkflowHost.class);
             assertThat(stub(context, PlainFlow.class).run("a")).isEqualTo("plain a");
