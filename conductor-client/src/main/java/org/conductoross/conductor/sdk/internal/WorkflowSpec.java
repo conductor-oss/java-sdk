@@ -274,11 +274,22 @@ public final class WorkflowSpec {
     }
 
     /**
-     * Sets each variable to its value in {@code values}. A variable that already holds that value
-     * keeps its object, and a collection or map that holds another value is refilled in place: code
-     * paused in the middle of an expression may have read the object already, as {@code
+     * Sets each variable to its value in {@code values}, keeping the objects the code may hold.
+     * Code paused in the middle of an expression has read its receiver already, as {@code
      * log.add(tasks.echo(..))} reads {@code log} before the task call, and its write must land in
-     * the variable.
+     * the variable. So a restore changes what the objects hold, and replaces an object only where
+     * it must:
+     * <ul>
+     *   <li>a variable that already has the value keeps its object, and all it refers to;
+     *   <li>a map keeps its object, and so does the value of each key that stays;
+     *   <li>an object with fields keeps its object, and so does what each field refers to;
+     *   <li>a list or a set keeps its object. Its elements have no name to follow them by: one whose
+     *       value is as it was keeps its object, any other is new;
+     *   <li>anything that cannot be changed in place (an unmodifiable collection, a record, a final
+     *       field, a class of the JDK) is replaced where its value differs.
+     * </ul>
+     * What the fields hold afterwards depends only on what they held before and on {@code values}:
+     * code held in memory and code replayed from the top end with the same objects.
      */
     public void restoreVariables(Object instance, Map<String, Object> values) {
         if (values == null) {
@@ -294,10 +305,7 @@ public final class WorkflowSpec {
                             }
                             Object current = f.get(instance);
                             Object restored = Json.convert(v, f.getGenericType());
-                            if (current != null && Objects.equals(Json.plain(current), Json.plain(restored))) {
-                                return;
-                            }
-                            if (!refilled(current, restored)) {
+                            if (!sameValue(current, restored) && !restoredInPlace(current, restored)) {
                                 f.set(instance, restored);
                             }
                         } catch (IllegalAccessException e) {
@@ -307,24 +315,108 @@ public final class WorkflowSpec {
                 });
     }
 
-    /** Whether {@code current} now holds what {@code restored} holds: false for an unmodifiable one. */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static boolean refilled(Object current, Object restored) {
+    /** Whether the two are the same as workflow variables, which is as JSON. */
+    private static boolean sameValue(Object current, Object restored) {
+        if (current == null || restored == null) {
+            return current == restored;
+        }
+        if (current == restored || (isScalar(current) && current.equals(restored))) {
+            return true;
+        }
         try {
-            if (current instanceof Collection c && restored instanceof Collection r) {
-                c.clear();
-                c.addAll(r);
-                return true;
-            }
-            if (current instanceof Map m && restored instanceof Map r) {
-                m.clear();
-                m.putAll(r);
-                return true;
-            }
-        } catch (UnsupportedOperationException e) {
+            return Objects.equals(Json.plain(current), Json.plain(restored));
+        } catch (RuntimeException e) {
+            return false; // not a value Jackson writes: restored's replaces it
+        }
+    }
+
+    private static boolean isScalar(Object o) {
+        return o instanceof String || o instanceof Number || o instanceof Boolean || o instanceof Character
+                || o instanceof Enum;
+    }
+
+    /**
+     * Makes {@code current} hold what {@code restored} holds, without replacing {@code current}.
+     * False when it cannot be done, and then the caller puts {@code restored} in its place: what
+     * was changed in {@code current} before the attempt failed does not matter.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static boolean restoredInPlace(Object current, Object restored) {
+        if (current == null || restored == null) {
             return false;
         }
-        return false;
+        try {
+            if (current instanceof Map m && restored instanceof Map r) {
+                // by key, in restored's order: the value of a key that stays keeps its object
+                Map<Object, Object> entries = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) r).entrySet()) {
+                    Object had = m.get(e.getKey());
+                    boolean kept = had != null && (sameValue(had, e.getValue()) || restoredInPlace(had, e.getValue()));
+                    entries.put(e.getKey(), kept ? had : e.getValue());
+                }
+                m.clear();
+                m.putAll(entries);
+                return true;
+            }
+            if (current instanceof Collection c && restored instanceof Collection r) {
+                // an element as it was keeps its object, each one once; any other is restored's
+                List<Object> had = new ArrayList<>(c);
+                List<Object> elements = new ArrayList<>();
+                for (Object element : r) {
+                    Object kept = element;
+                    if (element != null && !isScalar(element)) {
+                        for (int i = 0; i < had.size(); i++) {
+                            if (had.get(i) != null && sameValue(had.get(i), element)) {
+                                kept = had.remove(i);
+                                break;
+                            }
+                        }
+                    }
+                    elements.add(kept);
+                }
+                c.clear();
+                c.addAll(elements);
+                return true;
+            }
+            if (current instanceof Map || current instanceof Collection || current.getClass() != restored.getClass()
+                    || !hasFieldsToRestore(current.getClass())) {
+                return false;
+            }
+            // field by field, so that current is in the state restored was decoded to
+            for (Class<?> c = current.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers())) {
+                        continue;
+                    }
+                    f.setAccessible(true);
+                    Object had = f.get(current);
+                    Object value = f.get(restored);
+                    boolean kept = f.getType().isPrimitive()
+                            ? Objects.equals(had, value)
+                            : sameValue(had, value) || restoredInPlace(had, value);
+                    if (kept) {
+                        continue;
+                    }
+                    if (Modifier.isFinal(f.getModifiers())) {
+                        return false;
+                    }
+                    f.set(current, value);
+                }
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // an unmodifiable collection, a class whose fields are closed to reflection
+            return false;
+        }
+    }
+
+    /** A class of the application, whose state is its fields: not the JDK's, nor an array or an enum. */
+    private static boolean hasFieldsToRestore(Class<?> type) {
+        if (type.isArray() || type.isEnum() || type.isPrimitive() || type.isSynthetic()) {
+            return false;
+        }
+        String name = type.getName();
+        return !name.startsWith("java.") && !name.startsWith("javax.") && !name.startsWith("jdk.");
     }
 
     static String snake(String camel) {

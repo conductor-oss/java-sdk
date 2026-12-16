@@ -82,6 +82,45 @@ class VariableWritesTest {
         }
     }
 
+    public static class Board {
+        public List<String> cards = new ArrayList<>();
+        public int moves;
+    }
+
+    /** Writes one level down: to a list that is a value of a map, and to a list of an object. */
+    public static class Nested {
+
+        @Variable
+        Map<String, List<String>> byTeam = new LinkedHashMap<>();
+
+        @Variable
+        Board board = new Board();
+
+        @Variable
+        boolean go;
+
+        @Signal("move")
+        public void move(String card) {
+            byTeam.computeIfAbsent("ops", team -> new ArrayList<>()).add(card);
+            byTeam.get("dev").add(card);
+            board.moves++;
+            go = true;
+        }
+
+        @Workflow(name = "vw_nested")
+        public String run(@InputParam("mode") String mode) {
+            byTeam.put("dev", new ArrayList<>(List.of("start")));
+            board.cards.add("start");
+            // the list is read, then the wait pauses the code, and the handler changes the variable it is in
+            if (mode.equals("map")) {
+                byTeam.get("dev").add("woke " + Conductor.awaitCondition(() -> go, Duration.ofHours(1)));
+            } else {
+                board.cards.add("woke " + Conductor.awaitCondition(() -> go, Duration.ofHours(1)));
+            }
+            return byTeam + " " + board.cards + " " + board.moves;
+        }
+    }
+
     private static DurableTestEnvironment env(boolean replay) {
         DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer();
         if (replay) {
@@ -108,6 +147,38 @@ class VariableWritesTest {
     @Test
     void aWriteMadeWhileAHandlerChangedTheVariableKeepsBothWhenTheCodeIsReplayed() {
         assertEquals("[start, noted, woke true, after-task, end] {abc=3}", run(true, "signal"));
+    }
+
+    @Test
+    void aWriteToAListInAMapAHandlerChangedKeepsBothWhenTheCodeIsHeld() {
+        assertEquals("{dev=[start, card, woke true], ops=[card]} [start] 1", nested(false, "map"));
+    }
+
+    @Test
+    void aWriteToAListInAMapAHandlerChangedKeepsBothWhenTheCodeIsReplayed() {
+        assertEquals("{dev=[start, card, woke true], ops=[card]} [start] 1", nested(true, "map"));
+    }
+
+    @Test
+    void aWriteToAListOfAnObjectAHandlerChangedKeepsBothWhenTheCodeIsHeld() {
+        assertEquals("{dev=[start, card], ops=[card]} [start, woke true] 1", nested(false, "object"));
+    }
+
+    @Test
+    void aWriteToAListOfAnObjectAHandlerChangedKeepsBothWhenTheCodeIsReplayed() {
+        assertEquals("{dev=[start, card], ops=[card]} [start, woke true] 1", nested(true, "object"));
+    }
+
+    private static String nested(boolean replay, String mode) {
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemoryServer()) {
+            if (replay) {
+                env.setting("conductor.workflow.vw_nested.parkTimeout", "0");
+            }
+            env.workflows(Nested.class);
+            TestRun<String> run = env.start(Nested::run, mode);
+            run.signal(Nested::move, "card");
+            return run.result();
+        }
     }
 
     private static String run(boolean replay, String mode) {

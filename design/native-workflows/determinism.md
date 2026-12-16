@@ -75,7 +75,7 @@ with backoff, until a build that agrees with the recording runs it. This is a *d
 | a plain `if` or `switch` whose arms call tasks | the arm taken, for the diagram | **compared** while the code has it under the same name: another arm is a divergence. It is not a step: the code may rename or remove it |
 | any other plain Java | nothing | it simply runs again |
 
-Four of these rows are worth a closer look.
+Five of these rows are worth a closer look.
 
 **`switchOn` and `doWhile` follow the recording.** The SDK is handed their cases and their body as
 lambdas, so it chooses what runs. Once a `switchOn` has been decided, every later run takes the
@@ -104,6 +104,29 @@ code: `if (flagged)` is `if_flagged`. A refactor changes that name, so replay do
 Only what has an effect outside the code is required: tasks, timers, waits, and `switchOn` and
 `doWhile`, which have the names you gave them. A recording made by a build that did not write the
 mark is checked as before: there a renamed `if` holds the execution.
+
+**A `@Variable` is restored each time the code goes on, and keeps its objects.** While the code
+waits at a call, a `@Signal` or `@Update` handler may change the variables. When the code goes on,
+its fields are given the values the server has. The restore changes what the objects hold and
+does not replace them, so a write the code was in the middle of lands in the variable:
+
+```java
+log.add(tasks.echo("x"));                // Java reads `log`, then the task call pauses the code
+byTeam.get("dev").add(tasks.echo("x"));  // the same one level down: a map's value, an object's field
+```
+
+A map keeps the value of each key that stays, and an object keeps what each of its fields refers
+to, at every depth. Three writes are not kept, and nothing reports them:
+
+- `total += tasks.price(item)`, and `total = total + ...` or `text += ...` alike. Java reads
+  `total` before the call and writes the sum after it, over what a handler put there meanwhile.
+- A write to an element of a list or a set, `rows.get(0).add(tasks.echo("x"))`, when a handler
+  changed that element meanwhile. An element has no key or field name to follow it by, so one
+  whose value changed is a new object, and the write goes to the old one.
+- A write through an unmodifiable collection or a record's own value, which can only be replaced.
+
+In each case take the result first, and write on the next line: `int price = tasks.price(item);
+total += price;`. A write in a statement of its own is always kept.
 
 **A value is recorded when the continuation that produced it completes.** If a worker dies in the
 middle of a continuation, nothing that continuation did was kept, and another worker runs it
