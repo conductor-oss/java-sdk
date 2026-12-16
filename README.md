@@ -87,7 +87,7 @@ Prefer to construct the graph in code? [`Example108PlanExecuteRefs`](agent-examp
 - Docker when using the `examples/basics/hello-world/run.sh` launcher; it builds and runs the example in containers even when the server itself is remote or CLI-managed.
 - Maven 3.8+ when running standalone core examples without their launcher script; Gradle is included for this repository's agent examples.
 
-The CI workflows are the source of truth for the server versions exercised by this SDK. See the [agent E2E matrix](.github/workflows/agent-e2e.yml) for its pinned server version.
+The CI workflows are the source of truth for the server versions exercised by this SDK. See the `agent-e2e` job in [ci.yml](.github/workflows/ci.yml) for its pinned server version.
 
 ## Install the SDK
 
