@@ -25,6 +25,7 @@ import org.jetbrains.annotations.NotNull;
 import com.netflix.conductor.client.exception.ConductorClientException;
 import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.client.http.Param;
+import com.netflix.conductor.client.metrics.PayloadKind;
 
 import io.orkes.conductor.client.http.ApiCallback;
 import io.orkes.conductor.client.http.ApiResponse;
@@ -72,6 +73,9 @@ public class ApiClient extends ConductorClient {
     private ApiClient(ApiClientBuilder builder) {
         super(builder);
         this.authentication = builder.authentication;
+        if (authentication != null && authentication.isPlgMode()) {
+            setBasePath(authentication.getEndpoint());
+        }
     }
 
     /**
@@ -96,6 +100,47 @@ public class ApiClient extends ConductorClient {
             Map<String, String> headers) {
         Request request = buildRequest(method, path, toParamList(pathParams), toParamList(queryParams), headers, body);
         return okHttpClient.newCall(request);
+    }
+
+    /**
+     * Regional routing can be detected after construction: the first PLG exchange may
+     * fail transiently (e.g. a 503) and leave the constructor in LEGACY, with PLG mode
+     * resolving only on a later lazy token mint. The mint is driven by the header
+     * supplier, which runs <em>after</em> the URL is built in the superclass, so simply
+     * re-reading {@code isPlgMode()} here would still see LEGACY on the first
+     * post-detection request. We therefore force the mint up front (for non-mint paths
+     * only — the token endpoints carry no auth and must not recurse into minting), so
+     * the mode is resolved and the base URL is re-pointed at the regional endpoint
+     * BEFORE {@code buildUrl} reads it. The first post-detection request and every later
+     * one then reach the regional host. No-op for non-PLG clients.
+     */
+    @Override
+    protected Request buildRequest(
+            String method,
+            String path,
+            List<Param> pathParams,
+            List<Param> queryParams,
+            Map<String, String> headers,
+            Object body,
+            PayloadKind payloadKind) {
+        if (authentication != null && !isMintPath(path)) {
+            // Resolve PLG/legacy mode (cached after the first successful mint) before the
+            // URL is built. Any failure surfaces identically to the header supplier's own
+            // getToken() call inside super.buildRequest, so this adds no new failure mode.
+            authentication.getToken();
+            if (authentication.isPlgMode()) {
+                String regionalEndpoint = authentication.getEndpoint();
+                if (regionalEndpoint != null && !regionalEndpoint.equals(getBasePath())) {
+                    setBasePath(regionalEndpoint);
+                }
+            }
+        }
+        return super.buildRequest(method, path, pathParams, queryParams, headers, body, payloadKind);
+    }
+
+    /** The token mint endpoints carry no auth and must never trigger a (recursive) mint. */
+    private static boolean isMintPath(String path) {
+        return path != null && (path.endsWith("/oauth2/token") || path.endsWith("/token"));
     }
 
     private List<Param> toParamList(List<Pair> pairList) {

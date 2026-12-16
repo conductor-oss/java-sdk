@@ -45,7 +45,6 @@ public final class TokenRefreshInterceptor implements Interceptor {
     static final String EXPIRED_TOKEN = "EXPIRED_TOKEN";
     static final String INVALID_TOKEN = "INVALID_TOKEN";
 
-    private static final String AUTH_HEADER = "X-Authorization";
     private static final long MAX_BODY_PEEK_BYTES = 64 * 1024;
 
     private final OrkesAuthentication auth;
@@ -65,8 +64,9 @@ public final class TokenRefreshInterceptor implements Interceptor {
             return response;
         }
 
-        // Never try to refresh on the token-mint endpoint itself.
-        if (request.url().encodedPath().endsWith("/token")) {
+        // Never try to refresh on the token-mint endpoints themselves.
+        String path = request.url().encodedPath();
+        if (path.endsWith("/token") || path.endsWith("/oauth2/token")) {
             return response;
         }
 
@@ -74,10 +74,11 @@ public final class TokenRefreshInterceptor implements Interceptor {
             return response;
         }
 
-        String stale = request.header(AUTH_HEADER);
+        String authHeaderName = auth.getAuthHeaderName();
+        String stale = request.header(authHeaderName);
         String fresh;
         try {
-            fresh = auth.refreshIfStale(stale);
+            fresh = auth.refreshStaleAuthHeaderValue(stale);
         } catch (FatalAuthenticationException e) {
             throw e;
         } catch (Exception e) {
@@ -92,7 +93,7 @@ public final class TokenRefreshInterceptor implements Interceptor {
         // Discard the failed response before replaying the request once.
         response.close();
         Request retried = request.newBuilder()
-                .header(AUTH_HEADER, fresh)
+                .header(authHeaderName, fresh)
                 .build();
         return chain.proceed(retried);
     }

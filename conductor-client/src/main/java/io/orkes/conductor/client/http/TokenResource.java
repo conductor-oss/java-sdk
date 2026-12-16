@@ -43,6 +43,23 @@ public class TokenResource {
         });
     }
 
+    /**
+     * PLG pre-auth exchange: POST /oauth2/token with a form-encoded
+     * {@code client_credentials} body. The caller builds the body string
+     * ({@code grant_type=client_credentials&client_id=...&client_secret=...}).
+     */
+    public ConductorClientResponse<TokenResponse> generateOAuth2(String formBody) {
+        ConductorClientRequest request = ConductorClientRequest.builder()
+                .method(Method.POST)
+                .path("/oauth2/token")
+                .addHeaderParam("Content-Type", "application/x-www-form-urlencoded")
+                .body(formBody)
+                .build();
+
+        return client.execute(request, new TypeReference<>() {
+        });
+    }
+
     public ConductorClientResponse<ConductorUser> getUserInfo() {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)

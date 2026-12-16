@@ -12,6 +12,8 @@
  */
 package io.orkes.conductor.client.http;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -39,7 +41,13 @@ public class OrkesAuthentication implements HeaderSupplier {
     // Stop minting after this many consecutive failures.
     private static final int MAX_TOKEN_REFRESH_FAILURES = 5;
 
-    private final Cache<String, String> tokenCache;
+    private static final String AUTH_HEADER_PLG = "Authorization";
+    private static final String AUTH_HEADER_LEGACY = "X-Authorization";
+    private static final String BEARER_PREFIX = "Bearer ";
+    // ~8 minutes in PLG mode (server JWT TTL is short-lived).
+    private static final long PLG_TOKEN_TTL_SECONDS = 480;
+
+    private volatile Cache<String, String> tokenCache;
     private final String keyId;
     private final String keySecret;
     private final long tokenRefreshInSeconds;
@@ -49,6 +57,12 @@ public class OrkesAuthentication implements HeaderSupplier {
     private int tokenRefreshFailures = 0;
     private long lastTokenRefreshAttempt = 0;
     private volatile boolean authenticationDisabled;
+
+    // PLG/legacy mode is determined on the first mint and is sticky thereafter.
+    private volatile boolean modeResolved = false;
+    private volatile boolean plgMode = false;
+    private volatile String endpoint; // null unless PLG
+    private volatile String authHeaderName = AUTH_HEADER_LEGACY;
 
     private TokenResource tokenResource;
 
@@ -96,12 +110,61 @@ public class OrkesAuthentication implements HeaderSupplier {
 
     @Override
     public Map<String, String> get(String method, String path) {
-        if (authenticationDisabled || "/token".equalsIgnoreCase(path)) {
+        if (authenticationDisabled || isMintPath(path)) {
             return Map.of();
         }
 
         String token = getToken();
-        return token == null ? Map.of() : Map.of("X-Authorization", token);
+        return token == null ? Map.of() : Map.of(authHeaderName, wrapBearer(token));
+    }
+
+    /** The mint endpoints are never themselves authenticated. */
+    private static boolean isMintPath(String path) {
+        return "/token".equalsIgnoreCase(path) || "/oauth2/token".equalsIgnoreCase(path);
+    }
+
+    /** True once the first exchange detected a regional PLG endpoint. */
+    public boolean isPlgMode() {
+        return plgMode;
+    }
+
+    /** The regional endpoint to route to; {@code null} unless PLG mode. */
+    public String getEndpoint() {
+        return endpoint;
+    }
+
+    /** {@code Authorization} in PLG mode, {@code X-Authorization} in legacy. */
+    public String getAuthHeaderName() {
+        return authHeaderName;
+    }
+
+    /**
+     * Refresh the auth header value only if {@code staleValue} still matches the
+     * current header value (prevents a thundering herd on 401). Accepts the value
+     * WITH any {@code Bearer } prefix and returns the new full header value
+     * (re-wrapped with {@code Bearer } in PLG mode), or {@code null} if a fresh
+     * value is unavailable.
+     */
+    public String refreshStaleAuthHeaderValue(String staleValue) {
+        String fresh = refreshIfStale(stripBearer(staleValue));
+        return fresh == null ? null : wrapBearer(fresh);
+    }
+
+    private String wrapBearer(String token) {
+        if (token == null) {
+            return null;
+        }
+        if (plgMode) {
+            return token.startsWith(BEARER_PREFIX) ? token : BEARER_PREFIX + token;
+        }
+        return token;
+    }
+
+    private static String stripBearer(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.startsWith(BEARER_PREFIX) ? value.substring(BEARER_PREFIX.length()) : value;
     }
 
     public String getToken() {
@@ -188,10 +251,9 @@ public class OrkesAuthentication implements HeaderSupplier {
 
             LOGGER.debug("Refreshing token @ {}", Instant.now());
             try {
-                GenerateTokenRequest generateTokenRequest = new GenerateTokenRequest(keyId, keySecret);
-                TokenResponse response = tokenResource.generate(generateTokenRequest).getData();
+                String token = mintToken();
                 tokenRefreshFailures = 0;
-                return response.getToken();
+                return token;
             } catch (RuntimeException e) {
                 if (isUnsupportedTokenEndpoint(e)) {
                     authenticationDisabled = true;
@@ -205,6 +267,68 @@ public class OrkesAuthentication implements HeaderSupplier {
                 throw e;
             }
         }
+    }
+
+    /**
+     * Mints a token, resolving PLG vs legacy mode on the first call. The PLG
+     * exchange (POST /oauth2/token, form-encoded client_credentials) is tried
+     * first; a 200 carrying a non-blank {@code endpoint} selects PLG mode
+     * (regional routing + {@code Authorization: Bearer} header + short TTL).
+     * A 404, a 200 without an endpoint, or any oauth2 failure classified as
+     * unsupported selects legacy mode (POST /token + {@code X-Authorization}).
+     * Once resolved, the mode is sticky for the client's life.
+     */
+    private String mintToken() {
+        if (!modeResolved) {
+            try {
+                TokenResponse response = tokenResource.generateOAuth2(buildOAuth2FormBody()).getData();
+                String regionalEndpoint = response == null ? null : response.getEndpoint();
+                if (regionalEndpoint != null && !regionalEndpoint.isBlank()) {
+                    // PLG detected: store endpoint, flip header scheme, shorten TTL.
+                    this.endpoint = regionalEndpoint;
+                    this.plgMode = true;
+                    this.authHeaderName = AUTH_HEADER_PLG;
+                    rebuildTokenCache(PLG_TOKEN_TTL_SECONDS);
+                    this.modeResolved = true;
+                    String accessToken = response.getAccessToken();
+                    // Seed the freshly-built cache so the outer load doesn't re-mint.
+                    tokenCache.put(TOKEN_CACHE_KEY, accessToken);
+                    return accessToken;
+                }
+                // 200 without an endpoint -> legacy.
+                this.modeResolved = true;
+            } catch (RuntimeException e) {
+                if (!isUnsupportedTokenEndpoint(e)) {
+                    throw e; // genuine oauth2 failure; retry later, mode not yet resolved
+                }
+                // 404 / unsupported oauth2 endpoint -> legacy.
+                this.modeResolved = true;
+            }
+        }
+
+        if (plgMode) {
+            TokenResponse response = tokenResource.generateOAuth2(buildOAuth2FormBody()).getData();
+            return response == null ? null : response.getAccessToken();
+        }
+
+        GenerateTokenRequest generateTokenRequest = new GenerateTokenRequest(keyId, keySecret);
+        return tokenResource.generate(generateTokenRequest).getData().getToken();
+    }
+
+    private String buildOAuth2FormBody() {
+        return "grant_type=client_credentials"
+                + "&client_id=" + urlEncode(keyId)
+                + "&client_secret=" + urlEncode(keySecret);
+    }
+
+    private static String urlEncode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private void rebuildTokenCache(long ttlSeconds) {
+        this.tokenCache = CacheBuilder.newBuilder()
+                .expireAfterWrite(ttlSeconds, TimeUnit.SECONDS)
+                .build();
     }
 
     private boolean isUnsupportedTokenEndpoint(Throwable error) {

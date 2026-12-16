@@ -12,6 +12,8 @@
  */
 package io.orkes.conductor.client.model;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import lombok.*;
 
 @Data
@@ -20,6 +22,20 @@ import lombok.*;
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 public class TokenResponse {
 
+    // Legacy /token response payload.
     private String token;
+
+    // PLG /oauth2/token (client_credentials) response payload.
+    @JsonProperty("access_token")
+    private String accessToken;
+
+    @JsonProperty("token_type")
+    private String tokenType;
+
+    @JsonProperty("expires_in")
+    private Long expiresIn;
+
+    // Regional endpoint; a non-blank value signals PLG mode.
+    private String endpoint;
 
 }

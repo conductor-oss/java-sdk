@@ -78,7 +78,7 @@ public class ConductorClient {
     static final int DEFAULT_MAX_IDLE_CONNECTIONS = 256;
 
     protected OkHttpClient okHttpClient;
-    protected final String basePath;
+    protected volatile String basePath;
     protected final ObjectMapper objectMapper;
     private final boolean verifyingSsl;
     private final InputStream sslCaCert;
@@ -177,6 +177,13 @@ public class ConductorClient {
 
     public String getBasePath() {
         return basePath;
+    }
+
+    protected void setBasePath(String basePath) {
+        if (basePath.endsWith("/")) {
+            basePath = basePath.substring(0, basePath.length() - 1);
+        }
+        this.basePath = basePath;
     }
 
     /**
@@ -415,6 +422,13 @@ public class ConductorClient {
         if (contentType.startsWith("text/")) {
             String content = (body instanceof String) ? (String) body : String.valueOf(body);
             return RequestBody.create(content, MediaType.parse(contentType));
+        }
+        // Allow pre-built form-urlencoded bodies (e.g. OAuth2 client_credentials) sent
+        // verbatim by the caller. Encoded as bytes so OkHttp keeps the Content-Type exactly
+        // as given (the String overload appends "; charset=utf-8").
+        if (contentType.equals("application/x-www-form-urlencoded") && body instanceof String) {
+            byte[] form = ((String) body).getBytes(StandardCharsets.UTF_8);
+            return RequestBody.create(form, MediaType.parse(contentType));
         }
         // Existing behavior for unsupported non-JSON, non-text types
         throw new ConductorClientException("Content type \"" + contentType + "\" is not supported");
