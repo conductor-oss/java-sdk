@@ -108,6 +108,9 @@ public class TokenRefreshTest {
         @Override
         public MockResponse dispatch(@NotNull RecordedRequest request) {
             String path = request.getPath() == null ? "" : request.getPath();
+            if (path.contains("/oauth2/token") && "POST".equals(request.getMethod())) {
+                return new MockResponse().setResponseCode(404);
+            }
             if (path.endsWith("/token") && "POST".equals(request.getMethod())) {
                 String token = "token-" + tokenMints.incrementAndGet();
                 firstToken.compareAndSet(null, token);
@@ -159,6 +162,9 @@ public class TokenRefreshTest {
         @Override
         public MockResponse dispatch(@NotNull RecordedRequest request) {
             String path = request.getPath() == null ? "" : request.getPath();
+            if (path.contains("/oauth2/token") && "POST".equals(request.getMethod())) {
+                return new MockResponse().setResponseCode(404);
+            }
             if (path.endsWith("/token") && "POST".equals(request.getMethod())) {
                 String token = "token-" + tokenMints.incrementAndGet();
                 return new MockResponse()
@@ -185,6 +191,9 @@ public class TokenRefreshTest {
         @Override
         public MockResponse dispatch(@NotNull RecordedRequest request) {
             String path = request.getPath() == null ? "" : request.getPath();
+            if (path.contains("/oauth2/token") && "POST".equals(request.getMethod())) {
+                return new MockResponse().setResponseCode(404);
+            }
             if (path.endsWith("/token") && "POST".equals(request.getMethod())) {
                 tokenAttempts.incrementAndGet();
                 return new MockResponse()
@@ -212,6 +221,9 @@ public class TokenRefreshTest {
         @Override
         public MockResponse dispatch(@NotNull RecordedRequest request) {
             String path = request.getPath() == null ? "" : request.getPath();
+            if (path.contains("/oauth2/token") && "POST".equals(request.getMethod())) {
+                return new MockResponse().setResponseCode(404);
+            }
             if (path.endsWith("/token") && "POST".equals(request.getMethod())) {
                 tokenAttempts.incrementAndGet();
                 return new MockResponse()
