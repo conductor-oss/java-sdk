@@ -21,7 +21,6 @@ import org.conductoross.conductor.sdk.Workers;
 
 import examples.TripBooking;
 import examples.TripBooking.Itinerary;
-import examples.TripBooking.Tasks;
 import examples.TripBooking.Trip;
 import examples.TripBookingChaos;
 
@@ -46,7 +45,7 @@ public class TripBookingSuite implements ChaosSuite {
 
     @Override
     public void host(Workers workers) {
-        workers.workflows(TripBooking.class).tasks(new Tasks());
+        workers.workflows(TripBooking.class);
     }
 
     @Override

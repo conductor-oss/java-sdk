@@ -27,7 +27,7 @@ public class Worker {
                 .devMode(System.getenv("CONDUCTOR_DEV") != null)
                 // the chaos run injects task failures through ChaosTasks
                 .tasks(ChaosTasks.enabled() ? new ChaosTasks() : new KitchenSinkTasks())
-                .start();
+                .init();
     }
 
     public static void main(String[] args) throws InterruptedException {

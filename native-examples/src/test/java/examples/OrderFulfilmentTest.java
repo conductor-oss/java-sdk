@@ -25,7 +25,6 @@ import org.junit.jupiter.api.TestFactory;
 
 import examples.OrderFulfilment.Order;
 import examples.OrderFulfilment.Shipment;
-import examples.OrderFulfilment.Tasks;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -67,7 +66,7 @@ class OrderFulfilmentTest {
 
     void anExpressOrderShipsExpressAndTheCustomerHearsADayLater(Supplier<DurableTestEnvironment> engine) {
         try (DurableTestEnvironment env = engine.get()) {
-            env.workflows(OrderFulfilment.class).tasks(new Tasks());
+            env.workflows(OrderFulfilment.class);
 
             TestRun<Shipment> run = env.start(OrderFulfilment::fulfil, new Order("o-1", "mug", 2, true));
 
@@ -82,7 +81,7 @@ class OrderFulfilmentTest {
 
     void anOrderBeyondTheStockFailsAndChargesNothing(Supplier<DurableTestEnvironment> engine) {
         try (DurableTestEnvironment env = engine.get()) {
-            env.workflows(OrderFulfilment.class).tasks(new Tasks());
+            env.workflows(OrderFulfilment.class);
 
             TestRun<Shipment> run = env.start(OrderFulfilment::fulfil, new Order("o-2", "mug", 12, false));
 
@@ -93,8 +92,8 @@ class OrderFulfilmentTest {
     }
 
     void aWorkerThatFailsOnceIsRetriedAndTheOrderShips(Supplier<DurableTestEnvironment> engine) {
-        // a Mockito spy of the real workers: the carrier is busy the first time only
-        Tasks tasks = spy(new Tasks());
+        // a Mockito spy of the class, registered to run its tasks: the carrier is busy the first time only
+        OrderFulfilment tasks = spy(new OrderFulfilment());
         doThrow(new IllegalStateException("carrier busy")).doCallRealMethod().when(tasks).ship(anyString(), anyString());
         try (DurableTestEnvironment env = engine.get()) {
             env.workflows(OrderFulfilment.class).tasks(tasks);

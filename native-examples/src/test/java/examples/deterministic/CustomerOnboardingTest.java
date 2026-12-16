@@ -32,8 +32,7 @@ class CustomerOnboardingTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
             .workflows(CustomerOnboarding.class, CustomerOnboarding.IdentityCheck.class, CustomerOnboarding.Provisioning.class,
-                    CustomerOnboarding.Welcome.class)
-            .tasks(new CustomerOnboarding.Tasks());
+                    CustomerOnboarding.Welcome.class);
 
     @Test
     void aVerifiedApplicantGetsAnAccountWithEveryService() {

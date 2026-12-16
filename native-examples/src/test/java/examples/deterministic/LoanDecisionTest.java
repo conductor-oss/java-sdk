@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class LoanDecisionTest {
 
     private final DurableTestEnvironment env =
-            DurableTestEnvironment.inMemory().workflows(LoanDecision.class).tasks(new LoanDecision.Tasks());
+            DurableTestEnvironment.inMemory().workflows(LoanDecision.class);
 
     @Test
     void aGoodScoreThatCanPayIsApproved() {

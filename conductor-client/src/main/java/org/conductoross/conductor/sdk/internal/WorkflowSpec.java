@@ -49,6 +49,7 @@ public final class WorkflowSpec {
     public final Map<String, Method> updates = new LinkedHashMap<>();
     public final Map<String, Method> queries = new LinkedHashMap<>();
     private Supplier<Object> factory;
+    private volatile List<StartedDefinition.Step> graph;
 
     /**
      * Whether this workflow runs compiled: its annotation, unless {@code
@@ -74,7 +75,7 @@ public final class WorkflowSpec {
         this.type = type;
         this.method = method;
         method.setAccessible(true);
-        this.name = wf.name().isBlank() ? snake(method.getName()) : wf.name();
+        this.name = nameOf(method);
         this.version = wf.version();
         this.ownerEmail = wf.ownerEmail();
         this.description = wf.description();
@@ -162,6 +163,24 @@ public final class WorkflowSpec {
             throw new IllegalArgumentException(type.getName() + " has no @Workflow method");
         }
         return specs;
+    }
+
+    /** The graph of this code, read once, as {@link StartedDefinition} compares it. */
+    List<StartedDefinition.Step> graph() {
+        if (graph == null) {
+            graph = StartedDefinition.steps(Replayer.discover(this));
+        }
+        return graph;
+    }
+
+    /** The name a {@code @Workflow} method is registered with. */
+    public static String nameOf(Method method) {
+        Workflow workflow = method.getAnnotation(Workflow.class);
+        if (workflow == null) {
+            throw new IllegalArgumentException(method.getDeclaringClass().getSimpleName() + "." + method.getName()
+                    + " is not a @Workflow method");
+        }
+        return workflow.name().isBlank() ? snake(method.getName()) : workflow.name();
     }
 
     public void factory(Supplier<Object> factory) {

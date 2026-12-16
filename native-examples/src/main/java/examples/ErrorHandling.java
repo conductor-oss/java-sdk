@@ -53,54 +53,45 @@ public class ErrorHandling {
 
     public record Trip(String id, int cents) {}
 
-    public static class Tasks {
+    private final Map<String, Integer> attempts = new ConcurrentHashMap<>();
 
-        private final Map<String, Integer> attempts = new ConcurrentHashMap<>();
-
-        /** Fails twice for each trip, then works: the retries absorb it. */
-        @WorkerTask(value = "lookup_fares", retryCount = 2, retryDelaySeconds = 1)
-        public String lookupFares(String tripId) {
-            int attempt = attempts.merge(tripId, 1, Integer::sum);
-            if (attempt < 3) {
-                throw new IllegalStateException("fare service busy, attempt " + attempt);
-            }
-            return "fares found on attempt " + attempt;
+    /** Fails twice for each trip, then works: the retries absorb it. */
+    @WorkerTask(value = "lookup_fares", retryCount = 2, retryDelaySeconds = 1)
+    public String lookupFares(String tripId) {
+        int attempt = attempts.merge(tripId, 1, Integer::sum);
+        if (attempt < 3) {
+            throw new IllegalStateException("fare service busy, attempt " + attempt);
         }
-
-        @WorkerTask(value = "book_flight", retryCount = 0)
-        public String bookFlight(String tripId) {
-            return "flight booked";
-        }
-
-        @WorkerTask(value = "book_hotel", retryCount = 0)
-        public String bookHotel(String tripId) {
-            return "hotel booked";
-        }
-
-        @WorkerTask(value = "cancel_flight", retryCount = 2)
-        public String cancelFlight(String tripId) {
-            return "flight cancelled";
-        }
-
-        @WorkerTask(value = "cancel_hotel", retryCount = 2)
-        public String cancelHotel(String tripId) {
-            return "hotel cancelled";
-        }
-
-        /** A declined card is final: retrying will not help. */
-        @WorkerTask(value = "charge_card", retryCount = 3)
-        public String chargeCard(String tripId, int cents) {
-            if (cents > 100_000) {
-                throw new NonRetryableException("card declined for " + cents + " cents");
-            }
-            return "charged " + cents + " cents";
-        }
+        return "fares found on attempt " + attempt;
     }
 
-    private final Tasks tasks;
+    @WorkerTask(value = "book_flight", retryCount = 0)
+    public String bookFlight(String tripId) {
+        return "flight booked";
+    }
 
-    public ErrorHandling(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask(value = "book_hotel", retryCount = 0)
+    public String bookHotel(String tripId) {
+        return "hotel booked";
+    }
+
+    @WorkerTask(value = "cancel_flight", retryCount = 2)
+    public String cancelFlight(String tripId) {
+        return "flight cancelled";
+    }
+
+    @WorkerTask(value = "cancel_hotel", retryCount = 2)
+    public String cancelHotel(String tripId) {
+        return "hotel cancelled";
+    }
+
+    /** A declined card is final: retrying will not help. */
+    @WorkerTask(value = "charge_card", retryCount = 3)
+    public String chargeCard(String tripId, int cents) {
+        if (cents > 100_000) {
+            throw new NonRetryableException("card declined for " + cents + " cents");
+        }
+        return "charged " + cents + " cents";
     }
 
     @Workflow(name = "book_trip")
@@ -108,16 +99,16 @@ public class ErrorHandling {
         List<String> log = new ArrayList<>();
 
         // retried by the server until it works
-        log.add(tasks.lookupFares(trip.id()));
+        log.add(lookupFares(trip.id()));
 
         // a saga: each booking that works pushes its undo step
         Deque<Runnable> undo = new ArrayDeque<>();
         try {
-            log.add(tasks.bookFlight(trip.id()));
-            undo.push(() -> log.add(tasks.cancelFlight(trip.id())));
-            log.add(tasks.bookHotel(trip.id()));
-            undo.push(() -> log.add(tasks.cancelHotel(trip.id())));
-            log.add(tasks.chargeCard(trip.id(), trip.cents()));
+            log.add(bookFlight(trip.id()));
+            undo.push(() -> log.add(cancelFlight(trip.id())));
+            log.add(bookHotel(trip.id()));
+            undo.push(() -> log.add(cancelHotel(trip.id())));
+            log.add(chargeCard(trip.id(), trip.cents()));
         } catch (TaskFailure e) {
             log.add(e.getTaskReferenceName() + " " + e.getStatus() + ": " + e.getReason());
             while (!undo.isEmpty()) {
@@ -132,21 +123,25 @@ public class ErrorHandling {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(ErrorHandling.class).tasks(new Tasks()).start();
+            conductor.workflows(ErrorHandling.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            ErrorHandling errorHandling = conductor.workflowStub(ErrorHandling.class);
             String stamp = String.valueOf(System.currentTimeMillis());
 
-            WorkflowHandle<List<String>> booked = conductor.start(ErrorHandling::book, new Trip("ok-" + stamp, 45_000));
+            WorkflowHandle<List<String>> booked = conductor.start(() -> errorHandling.book(new Trip("ok-" + stamp, 45_000)));
             System.out.println("execution: " + booked.workflowId());
             System.out.println("result:    " + booked.result(Duration.ofSeconds(30)));
 
-            WorkflowHandle<List<String>> declined = conductor.start(ErrorHandling::book, new Trip("big-" + stamp, 250_000));
+            WorkflowHandle<List<String>> declined = conductor.start(() -> errorHandling.book(new Trip("big-" + stamp, 250_000)));
             System.out.println("execution: " + declined.workflowId());
             try {
                 declined.result(Duration.ofSeconds(30));
             } catch (WorkflowFailedException e) {
                 System.out.println("failed:    " + e.getMessage());
             }
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

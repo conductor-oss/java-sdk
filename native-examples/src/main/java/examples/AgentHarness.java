@@ -157,11 +157,14 @@ public class AgentHarness {
         ConductorClient client = ConductorClient.fromEnvironment();
         String stub = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(AgentHarness.class).start();
+            conductor.workflows(AgentHarness.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            AgentHarness agentHarness = conductor.workflowStub(AgentHarness.class);
 
             Goal goal = new Goal("Plan a day out in Lisbon tomorrow, museum tickets included.", stub + "/mcp",
                     stub + "/.well-known/agent-card.json", 10);
-            WorkflowHandle<Outcome> run = conductor.start(AgentHarness::pursue, goal);
+            WorkflowHandle<Outcome> run = conductor.start(() -> agentHarness.pursue(goal));
             System.out.println("execution: " + run.workflowId());
 
             // the person: approves when the agent asks
@@ -171,7 +174,8 @@ public class AgentHarness {
             System.out.println("answer:    " + outcome.answer());
             System.out.println("steps:     " + outcome.steps());
             outcome.observations().forEach(line -> System.out.println("  " + line));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

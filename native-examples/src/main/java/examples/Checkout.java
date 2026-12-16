@@ -26,7 +26,8 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 /**
  * Workers that run elsewhere: a checkout that calls three kinds of worker.
  * <ul>
- *   <li>{@link CartTasks}: this service's own workers, hosted here.
+ *   <li>{@code reserve} and {@code release}: this service's own tasks, methods of this class,
+ *       hosted here.
  *   <li>{@link PaymentService}: the payments team's workers, in another service and maybe another
  *       language. Only their contract is here, as a Java interface: the workflow calls it like any
  *       task class, and no implementation of it is in this process.
@@ -57,20 +58,6 @@ public class Checkout {
 
     public record FraudScore(double score) {}
 
-    /** This service's workers. */
-    public static class CartTasks {
-
-        @WorkerTask("reserve_cart")
-        public String reserve(String customer, List<String> items) {
-            return "res-" + customer + "-" + items.size();
-        }
-
-        @WorkerTask("release_cart")
-        public String release(String reservation) {
-            return "released " + reservation;
-        }
-    }
-
     /** The payments team's workers: their contract only; they run in their own service. */
     public interface PaymentService {
 
@@ -81,35 +68,45 @@ public class Checkout {
         String capture(@InputParam("authorization") String authorization);
     }
 
-    private final CartTasks cart;
     private final PaymentService payments;
 
-    public Checkout(CartTasks cart, PaymentService payments) {
-        this.cart = cart;
+    /** Conductor supplies the payment service: each call schedules the task for the payments team's workers. */
+    public Checkout(PaymentService payments) {
         this.payments = payments;
+    }
+
+    // this service's own tasks: the workflow calls them directly
+    @WorkerTask("reserve_cart")
+    public String reserve(String customer, List<String> items) {
+        return "res-" + customer + "-" + items.size();
+    }
+
+    @WorkerTask("release_cart")
+    public String release(String reservation) {
+        return "released " + reservation;
     }
 
     @Workflow(name = "cart_checkout", version = 1)
     public Receipt checkout(Cart order) {
-        String reservation = cart.reserve(order.customer(), order.items());
+        String reservation = reserve(order.customer(), order.items());
         // the risk team's worker, by name
         FraudScore risk = Conductor.task("fraud_score")
                 .input("customer", order.customer())
                 .input("total", order.total())
                 .as(FraudScore.class);
         if (risk.score() > 0.8) {
-            cart.release(reservation);
+            release(reservation);
             return new Receipt("REJECTED", null, "fraud score " + risk.score());
         }
         Authorization auth;
         try {
             auth = payments.authorize(order.customer(), order.total());
         } catch (TaskFailure e) { // the payment service failed: retried by the server first, then this
-            cart.release(reservation);
+            release(reservation);
             return new Receipt("FAILED", null, e.getReason());
         }
         if (!auth.approved()) {
-            cart.release(reservation);
+            release(reservation);
             return new Receipt("DECLINED", null, auth.reason());
         }
         return new Receipt("PAID", payments.capture(auth.id()), null);
@@ -119,11 +116,16 @@ public class Checkout {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             // only this service's own workers are hosted here
-            conductor.workflows(Checkout.class).tasks(new CartTasks()).start();
+            conductor.workflows(Checkout.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            Checkout checkout = conductor.workflowStub(Checkout.class);
             WorkflowHandle<Receipt> run =
-                    conductor.start(Checkout::checkout, new Cart("ana", List.of("mug", "tea"), 30));
+                    conductor.start(() -> checkout.checkout(new Cart("ana", List.of("mug", "tea"), 30)));
             System.out.println("execution: " + run.workflowId()
                     + " (it waits for the payment_authorize and fraud_score workers to poll)");
+        } finally {
+            client.shutdown();
         }
     }
 }

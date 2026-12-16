@@ -86,6 +86,7 @@ public class ConductorClient {
     private final List<HeaderSupplier> headerSuppliers;
     private final MetricsCollector metricsCollector;
     private final boolean retransmitRequestBodies;
+    private final long[] retryWaitsMillis;
 
     public static Builder<?> builder() {
         return new Builder<>();
@@ -103,6 +104,7 @@ public class ConductorClient {
         this.headerSuppliers = builder.headerSupplier();
         this.metricsCollector = builder.metricsCollector;
         this.retransmitRequestBodies = builder.retransmitRequestBodies;
+        this.retryWaitsMillis = builder.retryWaitsMillis.clone();
 
         if (this.metricsCollector != null) {
             ApiClientMetrics apiClientMetrics = this.metricsCollector.getApiClientMetrics();
@@ -283,13 +285,85 @@ public class ConductorClient {
                 req.getBody(),
                 req.getPayloadKind());
 
-        Call call = okHttpClient.newCall(request);
-        if (typeReference == null) {
-            execute(call, null);
-            return null;
+        long[] waits = isRetried(req) ? retryWaitsMillis : NO_RETRIES;
+        for (int attempt = 0; ; attempt++) {
+            Call call = okHttpClient.newCall(request);
+            try {
+                if (typeReference == null) {
+                    execute(call, null);
+                    return null;
+                }
+                return execute(call, typeReference.getType());
+            } catch (ConductorClientException e) {
+                if (attempt >= waits.length || !isWorthAnotherTry(e)) {
+                    throw e;
+                }
+                LOGGER.debug("{} {} got no answer ({}), attempt {} of {}", req.getMethod(), req.getPath(),
+                        e.getMessage(), attempt + 1, waits.length + 1);
+                try {
+                    Thread.sleep(waits[attempt]);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
         }
+    }
 
-        return execute(call, typeReference.getType());
+    private static final long[] NO_RETRIES = {};
+
+    /**
+     * Whether a request is sent again when the server gives no answer: only one that says it is safe
+     * to repeat ({@link ConductorClientRequest.Builder#retried}), since a request that starts,
+     * retries or restarts something would do it a second time. A body that can be sent only once is
+     * not sent again.
+     */
+    private boolean isRetried(ConductorClientRequest req) {
+        return req.isRetried() && (req.getBody() == null || retransmitRequestBodies);
+    }
+
+    /**
+     * No answer from the server (the connection failed or timed out), or an answer that says to come
+     * back: 408, 425, 429, 502, 503 or 504. Any other answer is the server's answer.
+     */
+    private static boolean isWorthAnotherTry(ConductorClientException e) {
+        return switch (e.getStatus()) {
+            case 0 -> e.getCause() instanceof IOException;
+            case 408, 425, 429, 502, 503, 504 -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Whether a failed request was refused: the server answered, with a 4xx that sending the request
+     * again will not change. Not a 408, 425 or 429, and not a failure with no answer.
+     */
+    public static boolean isRefusal(RuntimeException e) {
+        return e instanceof ConductorClientException answered && answered.getStatus() >= 400
+                && answered.getStatus() < 500 && !isWorthAnotherTry(answered);
+    }
+
+    /** A GET of JSON: {@code client.get("/metadata/taskdefs", null, new TypeReference<>() {})}. */
+    public <T> T get(String path, Map<String, String> queryParams, TypeReference<T> type) {
+        ConductorClientRequest.Builder request =
+                ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET).path(path);
+        if (queryParams != null) {
+            queryParams.forEach(request::addQueryParam);
+        }
+        ConductorClientResponse<T> response = execute(request.build(), type);
+        return response == null ? null : response.getData();
+    }
+
+    /** A POST of a JSON body, answered with JSON read as {@code type}. */
+    public <T> T post(String path, Object body, TypeReference<T> type) {
+        ConductorClientResponse<T> response = execute(ConductorClientRequest.builder()
+                .method(ConductorClientRequest.Method.POST).path(path).body(body).build(), type);
+        return response == null ? null : response.getData();
+    }
+
+    /** A PUT of a JSON body. */
+    public void put(String path, Object body) {
+        execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.PUT).path(path).body(body).build());
     }
 
     private String parameterToString(Object param) {
@@ -662,8 +736,27 @@ public class ConductorClient {
         private final List<HeaderSupplier> headerSuppliers = new ArrayList<>();
         MetricsCollector metricsCollector;
         private boolean retransmitRequestBodies = true;
+        private long[] retryWaitsMillis = {2000, 4000, 8000};
 
         private boolean useEnvVariables = false;
+
+        /**
+         * How long to wait before each further attempt of a request that got no answer from the
+         * server, in milliseconds: as many more attempts as there are waits. By default three, after
+         * 2, 4 and 8 seconds; none to send every request once. Only a request that says it is safe to
+         * repeat is sent again ({@link ConductorClientRequest.Builder#retried}): of the workflow
+         * client, reading an execution, searching, and pausing, resuming or terminating one; of a
+         * native workflow's handle, also sending a signal or an update, and completing a task.
+         */
+        public T retryWaits(long... millis) {
+            for (long wait : millis) {
+                if (wait < 0) {
+                    throw new IllegalArgumentException("a wait before another attempt cannot be negative: " + wait);
+                }
+            }
+            this.retryWaitsMillis = millis.clone();
+            return self();
+        }
 
         protected T self() {
             // noinspection unchecked

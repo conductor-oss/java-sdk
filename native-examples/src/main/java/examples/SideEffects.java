@@ -86,34 +86,25 @@ public class SideEffects {
     public static final AtomicInteger CODE_RUNS = new AtomicInteger();
     public static final AtomicInteger IDS_MADE = new AtomicInteger();
 
-    public static class Tasks {
-
-        /** The provider refunds a key once: a retry with the same key is not a second refund. */
-        @WorkerTask("refund_payment")
-        public String refundPayment(String orderId, int amountCents, String idempotencyKey) {
-            return "PAY-" + idempotencyKey;
-        }
-
-        @WorkerTask("review_refund")
-        public boolean reviewRefund(String refundId, int amountCents) {
-            return true;
-        }
-
-        @WorkerTask("queue_audit")
-        public String queueAudit(String refundId) {
-            return "audit queued for " + refundId;
-        }
-
-        @WorkerTask("send_refund_receipt")
-        public String sendReceipt(String customer, String refundId) {
-            return "receipt for " + refundId + " sent to " + customer;
-        }
+    /** The provider refunds a key once: a retry with the same key is not a second refund. */
+    @WorkerTask("refund_payment")
+    public String refundPayment(String orderId, int amountCents, String idempotencyKey) {
+        return "PAY-" + idempotencyKey;
     }
 
-    private final Tasks tasks;
+    @WorkerTask("review_refund")
+    public boolean reviewRefund(String refundId, int amountCents) {
+        return true;
+    }
 
-    public SideEffects(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("queue_audit")
+    public String queueAudit(String refundId) {
+        return "audit queued for " + refundId;
+    }
+
+    @WorkerTask("send_refund_receipt")
+    public String sendReceipt(String customer, String refundId) {
+        return "receipt for " + refundId + " sent to " + customer;
     }
 
     @Workflow(name = "refund_order")
@@ -134,15 +125,15 @@ public class SideEffects {
         // since the limit is the one recorded
         boolean reviewed = false;
         if (request.amountCents() > limit) {
-            reviewed = tasks.reviewRefund(refundId, request.amountCents());
+            reviewed = reviewRefund(refundId, request.amountCents());
         }
 
         // things done to the world: tasks, each run once
-        String payment = tasks.refundPayment(request.orderId(), request.amountCents(), refundId);
+        String payment = refundPayment(request.orderId(), request.amountCents(), refundId);
         if (audited) {
-            tasks.queueAudit(refundId);
+            queueAudit(refundId);
         }
-        String receipt = tasks.sendReceipt(request.customer(), refundId);
+        String receipt = sendReceipt(request.customer(), refundId);
         return new Refund(refundId, payment, reviewed, audited, issuedAt, receipt, workflowId());
     }
 
@@ -150,14 +141,18 @@ public class SideEffects {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             // keep no execution in memory: the code runs again from the top for every continuation
-            conductor.workflows(SideEffects.class).tasks(new Tasks()).parkTimeout(Duration.ZERO).start();
-            WorkflowHandle<Refund> run = conductor.start(SideEffects::refund, new Request("order-7", "ada", 25_000));
+            conductor.workflows(SideEffects.class).parkTimeout(Duration.ZERO).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            SideEffects sideEffects = conductor.workflowStub(SideEffects.class);
+            WorkflowHandle<Refund> run = conductor.start(() -> sideEffects.refund(new Request("order-7", "ada", 25_000)));
             Refund refund = run.result(Duration.ofSeconds(30));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + refund);
             System.out.println("the workflow method ran " + CODE_RUNS.get() + " times; the once lambda that makes the"
                     + " refund id ran " + IDS_MADE.get() + " time, and every run got " + refund.refundId());
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

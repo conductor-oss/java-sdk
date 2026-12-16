@@ -121,13 +121,13 @@ class ParkedFailoverTest {
     /** A host of the workflow code only, so a fault on it leaves the tasks running. */
     private Conductor codeHost(String workerId) {
         Conductor conductor = client();
-        Workers w = conductor.workflows(Steps.class).workerId(workerId).settings(ParkedFailoverTest::fast).start();
+        Workers w = conductor.workflows(Steps.class).workerId(workerId).settings(ParkedFailoverTest::fast).init();
         hosts.add(0, w);
         return conductor;
     }
 
     private void taskHost() {
-        Workers w = client().tasks(new StepTasks()).workerId("tasks").settings(ParkedFailoverTest::fast).start();
+        Workers w = client().tasks(new StepTasks()).workerId("tasks").settings(ParkedFailoverTest::fast).init();
         hosts.add(0, w);
     }
 

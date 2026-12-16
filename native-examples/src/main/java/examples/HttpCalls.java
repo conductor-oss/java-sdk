@@ -80,12 +80,16 @@ public class HttpCalls {
         ConductorClient client = ConductorClient.fromEnvironment();
         String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(HttpCalls.class).start();
+            conductor.workflows(HttpCalls.class).init();
 
-            WorkflowHandle<String> run = conductor.start(HttpCalls::ship, new Request(apiUrl, "1042"));
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            HttpCalls httpCalls = conductor.workflowStub(HttpCalls.class);
+
+            WorkflowHandle<String> run = conductor.start(() -> httpCalls.ship(new Request(apiUrl, "1042")));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

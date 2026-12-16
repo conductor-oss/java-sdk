@@ -29,7 +29,7 @@ public class ChaosWorker {
         for (String name : System.getenv().getOrDefault("CHAOS_SUITES", "branches,conformance").split(",")) {
             ChaosSuite.named(name.trim()).host(host);
         }
-        host.start();
+        host.init();
         System.out.println("chaos worker started");
         Thread.currentThread().join();
     }

@@ -44,8 +44,11 @@ public class ConductorClientRequest {
      * serialize the body a second time.
      */
     private final PayloadKind payloadKind;
+    /** Whether the request is sent again when the server gives no answer: it is safe to repeat. */
+    private final boolean retried;
 
     private ConductorClientRequest(Builder builder) {
+        this.retried = builder.retried;
         this.method = builder.method;
         this.path = builder.path;
         this.pathParams = builder.pathParams;
@@ -67,6 +70,18 @@ public class ConductorClientRequest {
         private final Map<String, String> headerParams = new HashMap<>();
         private Object body;
         private PayloadKind payloadKind;
+        private boolean retried;
+
+        /**
+         * Says the request is safe to repeat: it leaves the server the same however often it
+         * arrives, so the client sends it again when the server gives no answer, as {@link
+         * ConductorClient.Builder#retryWaits} says. Not for a request that starts, retries or
+         * restarts something.
+         */
+        public Builder retried(boolean retried) {
+            this.retried = retried;
+            return this;
+        }
 
         public Builder method(Method method) {
             if (method == null) {

@@ -64,7 +64,8 @@ public class StrictDeterminism {
 
     public record Coupon(String code, int percent, Instant issued, String sentTo) {}
 
-    public static class Tasks {
+    /** Refused under strict determinism: three places ask the JVM for a value that changes each run. */
+    public static class RandomCoupon {
 
         @WorkerTask("apply_discount")
         public int applyDiscount(String customer, int percent) {
@@ -75,16 +76,6 @@ public class StrictDeterminism {
         public String sendCoupon(String customer, String code) {
             return customer + "@example.com";
         }
-    }
-
-    /** Refused under strict determinism: three places ask the JVM for a value that changes each run. */
-    public static class RandomCoupon {
-
-        private final Tasks tasks;
-
-        public RandomCoupon(Tasks tasks) {
-            this.tasks = tasks;
-        }
 
         @Workflow(name = "random_coupon")
         public Coupon issue(String customer) {
@@ -93,13 +84,13 @@ public class StrictDeterminism {
             boolean lucky = Math.random() < 0.5;
             int percent;
             if (lucky) {
-                percent = tasks.applyDiscount(customer, 20);
+                percent = applyDiscount(customer, 20);
             } else {
-                percent = tasks.applyDiscount(customer, 10);
+                percent = applyDiscount(customer, 10);
             }
             String code = newCode();
             Instant issued = Instant.now(); // another time on every run
-            String sentTo = tasks.sendCoupon(customer, code);
+            String sentTo = sendCoupon(customer, code);
             return new Coupon(code, percent, issued, sentTo);
         }
 
@@ -112,10 +103,14 @@ public class StrictDeterminism {
     /** The same workflow with every such value recorded: it takes the same path on every run. */
     public static class RecordedCoupon {
 
-        private final Tasks tasks;
+        @WorkerTask("apply_discount")
+        public int applyDiscount(String customer, int percent) {
+            return percent;
+        }
 
-        public RecordedCoupon(Tasks tasks) {
-            this.tasks = tasks;
+        @WorkerTask("send_coupon")
+        public String sendCoupon(String customer, String code) {
+            return customer + "@example.com";
         }
 
         @Workflow(name = "recorded_coupon")
@@ -123,13 +118,13 @@ public class StrictDeterminism {
             boolean lucky = random() < 0.5; // drawn once, the same number on every run after
             int percent;
             if (lucky) {
-                percent = tasks.applyDiscount(customer, 20);
+                percent = applyDiscount(customer, 20);
             } else {
-                percent = tasks.applyDiscount(customer, 10);
+                percent = applyDiscount(customer, 10);
             }
             String code = once("coupon_code", () -> UUID.randomUUID().toString());
             Instant issued = now();
-            String sentTo = tasks.sendCoupon(customer, code);
+            String sentTo = sendCoupon(customer, code);
             return new Coupon(code, percent, issued, sentTo);
         }
     }
@@ -141,17 +136,21 @@ public class StrictDeterminism {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             try {
-                conductor.workflows(RandomCoupon.class).tasks(new Tasks()).start();
+                conductor.workflows(RandomCoupon.class).init();
                 System.out.println("not expected: random_coupon was hosted");
             } catch (NonDeterminismException refused) {
                 System.out.println("random_coupon was refused:\n\n" + refused.getMessage() + "\n");
             }
 
-            conductor.workflows(RecordedCoupon.class).tasks(new Tasks()).start();
-            WorkflowHandle<Coupon> run = conductor.start(RecordedCoupon::issue, "ada");
+            conductor.workflows(RecordedCoupon.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            RecordedCoupon recordedCoupon = conductor.workflowStub(RecordedCoupon.class);
+            WorkflowHandle<Coupon> run = conductor.start(() -> recordedCoupon.issue("ada"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

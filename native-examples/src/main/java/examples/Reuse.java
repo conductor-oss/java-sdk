@@ -51,14 +51,17 @@ public class Reuse {
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
-        Conductor conductor = Conductor.of(client);
-        conductor.workflows(Reuse.class).start();
-        WorkflowHandle<String> run = conductor.newExecution(Reuse::run)
-                .taskToDomain(Map.of("legacy_enrich", "team-a"))
-                .start("sku-1");
-        System.out.println("execution: " + run.workflowId());
-        System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
-        conductor.close();
-        client.shutdown();
+        try (Conductor conductor = Conductor.of(client)) {
+            conductor.workflows(Reuse.class).init();
+
+            // started with options, here the domain of the team whose worker runs the task
+            WorkflowHandle<String> run = conductor.newExecution(Reuse::run)
+                    .taskToDomain(Map.of("legacy_enrich", "team-a"))
+                    .start("sku-1");
+            System.out.println("execution: " + run.workflowId());
+            System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
+        } finally {
+            client.shutdown();
+        }
     }
 }

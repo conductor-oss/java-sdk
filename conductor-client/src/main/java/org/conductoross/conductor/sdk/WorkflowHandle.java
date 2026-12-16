@@ -19,7 +19,9 @@ import java.lang.reflect.Type;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -35,16 +37,18 @@ import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.Replayer;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 
-import com.netflix.conductor.client.http.TaskClient;
+import com.netflix.conductor.client.http.ConductorClient;
+import com.netflix.conductor.client.http.ConductorClientRequest;
 import com.netflix.conductor.client.http.WorkflowClient;
 import com.netflix.conductor.common.metadata.tasks.Task;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
+import com.netflix.conductor.common.metadata.workflow.RerunWorkflowRequest;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.common.run.Workflow.WorkflowStatus;
 
 /**
  * An execution, seen from the client: wait for its result, send it signals and updates, query its
- * state. Handlers are addressed by method reference, so renaming a handler is a compile error at
+ * state, pause, resume or terminate it, and run it again once it has ended. Handlers are addressed by method reference, so renaming a handler is a compile error at
  * every call site.
  */
 public final class WorkflowHandle<R> {
@@ -88,9 +92,14 @@ public final class WorkflowHandle<R> {
      * running.
      */
     public R result(Duration timeout) {
+        return await(Objects.requireNonNull(timeout, "timeout"));
+    }
+
+    /** {@link #result(Duration)}, waiting for as long as the execution runs when {@code timeout} is null. */
+    R await(Duration timeout) {
         CompletableFuture<R> result = resultAsync();
         try {
-            return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            return timeout == null ? result.get() : result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             result.cancel(false);
             throw new WorkflowTimeoutException(workflowId, statusNow(), timeout);
@@ -124,7 +133,7 @@ public final class WorkflowHandle<R> {
             try {
                 execution = workflows.getWorkflow(workflowId, false);
             } catch (RuntimeException e) {
-                if (Http.isRefusal(e)) {
+                if (ConductorClient.isRefusal(e)) {
                     throw e; // no such execution, for one: it will not finish
                 }
                 return null; // a restarting server: check again
@@ -205,10 +214,69 @@ public final class WorkflowHandle<R> {
      * result waited for throws {@link WorkflowFailedException}.
      */
     public void terminate(String reason) {
-        Http.retrying(() -> {
-            workflows.terminateWorkflow(workflowId, reason);
-            return null;
-        });
+        workflows.terminateWorkflow(workflowId, reason);
+    }
+
+    /**
+     * Stops the execution from going on until {@link #resume()}. Its code does not run and schedules
+     * nothing more; a task that is already scheduled can still run, and timers keep counting. The
+     * server refuses signals and updates for it meanwhile. Does nothing when it is paused already.
+     */
+    public void pause() {
+        workflows.pauseWorkflow(workflowId);
+    }
+
+    /** Lets a paused execution go on from where it was. Does nothing when it is running. */
+    public void resume() {
+        workflows.resumeWorkflow(workflowId);
+    }
+
+    /**
+     * Gives a failed execution another try, from where it failed. The server has already retried the
+     * task as its definition says, and retries nothing more by itself once the execution has failed:
+     * this is the retry a person or a program decides on. The task that failed the execution runs
+     * again, and what came before it stays as it was recorded; when the code itself threw, the code
+     * goes on from its last step, so a fixed build can finish the execution. Refused for an
+     * execution that is running or has completed.
+     *
+     * <p>Like {@link #restart()} and {@link #rerunFrom}, the request is sent once: a second one that
+     * followed a first that did arrive would run tasks twice. When it fails for want of an answer,
+     * {@link #status()} tells whether the execution is running again.
+     */
+    public void retry() {
+        workflows.retryLastFailedTask(workflowId, false);
+    }
+
+    /**
+     * Runs an execution that has ended again from its beginning, under the same id and with the same
+     * input. What it did before is gone: its tasks, variables and result. It takes the definition
+     * registered now for its version, so it runs the code as it is now.
+     */
+    public void restart() {
+        // not retried: a first request that did arrive has the execution running, or ended again
+        workflows.restart(workflowId, false);
+    }
+
+    /**
+     * Runs an execution that has ended again from one of its tasks: the task runs again, and the code
+     * goes on with its new result. What came before the task stays as it was recorded; what came
+     * after it is gone. To run all of it again, use {@link #restart()}.
+     *
+     * @param taskReferenceName the task's name in the execution: that of its {@code @WorkerTask},
+     *     with {@code _2}, {@code _3}... for a later call of the same task
+     */
+    public void rerunFrom(String taskReferenceName) {
+        List<Task> tasks = execution(true).getTasks();
+        String taskId = tasks.stream()
+                .filter(t -> taskReferenceName.equals(t.getReferenceTaskName()))
+                .reduce((first, second) -> second) // the latest attempt
+                .map(Task::getTaskId)
+                .orElseThrow(() -> new IllegalArgumentException("execution " + workflowId + " has no task "
+                        + taskReferenceName + ", only " + tasks.stream().map(Task::getReferenceTaskName).distinct().toList()));
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflowId);
+        request.setReRunFromTaskId(taskId);
+        workflows.rerunWorkflow(workflowId, request); // not retried, as restart
     }
 
     /** Sends an update and waits for the handler's return value. */
@@ -296,11 +364,14 @@ public final class WorkflowHandle<R> {
                 return now - scheduledSince[0] >= STARTED_WITHIN.toMillis();
             });
             if (pending) {
-                TaskClient tasks = new TaskClient(conductor.client());
-                Http.retrying(() -> {
-                    tasks.updateTask(workflowId, taskReferenceName, TaskResult.Status.COMPLETED, Json.encodeOutput(output));
-                    return null;
-                });
+                // repeatable: the server completes the pending task of this name, and once it is
+                // completed there is none
+                conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
+                        .path("/tasks/{workflowId}/{taskRefName}/{status}")
+                        .addPathParam("workflowId", workflowId)
+                        .addPathParam("taskRefName", taskReferenceName)
+                        .addPathParam("status", TaskResult.Status.COMPLETED.name())
+                        .body(Json.encodeOutput(output)).retried(true).build());
                 return;
             }
             if (execution.getStatus().isTerminal()) {
@@ -339,7 +410,9 @@ public final class WorkflowHandle<R> {
         if (argument != null) {
             message.put("args", Json.plain(argument));
         }
-        Http.retrying(() -> Http.post(conductor.client(), "/workflow/" + workflowId + "/messages", message, String.class));
+        conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
+                .path("/workflow/{workflowId}/messages").addPathParam("workflowId", workflowId)
+                .body(message).retried(true).build());
         return id;
     }
 
@@ -354,6 +427,10 @@ public final class WorkflowHandle<R> {
                 }
                 return reply.get("value");
             }
+            if (execution.getStatus() == WorkflowStatus.PAUSED) {
+                throw new IllegalStateException("workflow " + workflowId + " was paused before it ran the update "
+                        + messageId + ": the update runs when the workflow is resumed");
+            }
             if (execution.getStatus().isTerminal()) {
                 // the handler lane is gone: no reply will ever come
                 throw new IllegalStateException("workflow " + workflowId + " ended with status " + execution.getStatus()
@@ -365,7 +442,7 @@ public final class WorkflowHandle<R> {
     }
 
     private Workflow execution(boolean includeTasks) {
-        return Http.retrying(() -> workflows.getWorkflow(workflowId, includeTasks));
+        return workflows.getWorkflow(workflowId, includeTasks);
     }
 
     private static String name(Serializable handler, Class<? extends Annotation> kind) {

@@ -450,7 +450,11 @@ public final class Replayer {
             Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
             d.cases().forEach((k, body) -> cases.put(k, nested(k).draw(body)));
             List<Map<String, Object>> otherwise = nested("default").draw(d.otherwise());
-            return finish(switchTask(ref, "", cases, otherwise, Entries.metadata(lane, d.site())));
+            Map<String, Object> metadata = Entries.metadata(lane, d.site());
+            if (d.plain()) {
+                metadata.put("plain", true); // as an execution has it: see plainBranch
+            }
+            return finish(switchTask(ref, "", cases, otherwise, metadata));
         }
 
         private Map<String, Object> loop(CodeReader.Loop l) {

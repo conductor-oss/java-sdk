@@ -30,7 +30,7 @@ import static org.conductoross.conductor.sdk.Conductor.join;
 
 public class MethodRefLoopAndLanes {
 
-    public static class Tasks {
+    public static class PackRef {
 
         @WorkerTask("check_stock")
         public String checkStock() {
@@ -46,34 +46,29 @@ public class MethodRefLoopAndLanes {
         public String label(String item) {
             return item + " labelled";
         }
-    }
-
-    public static class PackRef {
-
-        private final Tasks tasks;
-
-        public PackRef(Tasks tasks) {
-            this.tasks = tasks;
-        }
 
         @Workflow(name = "pack_ref")
         public List<String> pack(List<String> items) {
             int[] checks = {0};
-            doWhile("stock", tasks::checkStock, () -> ++checks[0] < 2);
-            Future<String> notified = async(tasks::notifyWarehouse);
+            doWhile("stock", this::checkStock, () -> ++checks[0] < 2);
+            Future<String> notified = async(this::notifyWarehouse);
             join(notified);
-            return fanOut(items, tasks::label);
+            return fanOut(items, this::label);
         }
     }
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(PackRef.class).tasks(new Tasks()).start();
-            WorkflowHandle<List<String>> run = conductor.start(PackRef::pack, List.of("book", "lamp", "mug"));
+            conductor.workflows(PackRef.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            PackRef packRef = conductor.workflowStub(PackRef.class);
+            WorkflowHandle<List<String>> run = conductor.start(() -> packRef.pack(List.of("book", "lamp", "mug")));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

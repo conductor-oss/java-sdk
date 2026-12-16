@@ -265,6 +265,15 @@ class TestEnvironmentTest {
         }
     }
 
+    private static void replayAlone(Class<?> type, Path exec) {
+        System.setProperty("conductor.workflow.all.strictDefinition", "false");
+        try {
+            DurableReplay.assertCompatible(type, exec);
+        } finally {
+            System.clearProperty("conductor.workflow.all.strictDefinition");
+        }
+    }
+
     @Test
     void aClassWithoutTheRecordedVersionIsDetectedAsABreakingChange() throws IOException {
         Path exec = recordV1Execution();
@@ -300,7 +309,7 @@ class TestEnvironmentTest {
     void removingATaskIsDetectedAsABreakingChange() throws IOException {
         Path exec = recordV1Execution();
         AssertionError e = assertThrows(AssertionError.class,
-            () -> DurableReplay.assertCompatible(ReplayV2Remove.class, exec));
+            () -> replayAlone(ReplayV2Remove.class, exec));
         assertTrue(e.getMessage().contains("which already returned"), e.getMessage());
     }
 
@@ -310,6 +319,8 @@ class TestEnvironmentTest {
         assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplayV2Rename.class, exec));
     }
 
+    // These are about replay alone, as it is for an execution with no definition to compare the code
+    // with, or with strictDefinition=false: StartedDefinitionTest has the comparison.
     // Replay matches a call by lane, task name and how many calls of that name came before it.
     // It never compares inputs. These tests pin that rule: if replay starts comparing inputs, or
     // matching calls of different tasks by position, they fail, and determinism.md (rule 7)
@@ -424,7 +435,7 @@ class TestEnvironmentTest {
     void removingACallWhenAnotherTaskIsCalledInItsPlaceIsDetectedAsABreakingChange() throws IOException {
         Path exec = recordSameTaskTwiceExecution();
         AssertionError e = assertThrows(AssertionError.class,
-            () -> DurableReplay.assertCompatible(ReplaySameTaskFirstRemovedThenOtherTask.class, exec));
+            () -> replayAlone(ReplaySameTaskFirstRemovedThenOtherTask.class, exec));
         assertTrue(e.getMessage().contains("calls rp_b"), e.getMessage());
     }
 
@@ -432,7 +443,7 @@ class TestEnvironmentTest {
     void addingACallOfATaskBetweenItsRecordedCallsIsDetectedAsABreakingChange() throws IOException {
         Path exec = recordSameTaskTwiceExecution();
         AssertionError e = assertThrows(AssertionError.class,
-            () -> DurableReplay.assertCompatible(ReplaySameTaskCallAdded.class, exec));
+            () -> replayAlone(ReplaySameTaskCallAdded.class, exec));
         assertTrue(e.getMessage().contains("calls rp_a"), e.getMessage());
     }
 
@@ -455,7 +466,7 @@ class TestEnvironmentTest {
     @Test
     void reorderingCallsOfDifferentTasksReplaysWithEachKeepingItsResult() throws IOException {
         Path exec = recordV1Execution();
-        assertDoesNotThrow(() -> DurableReplay.assertCompatible(ReplayV2Reordered.class, exec));
+        assertDoesNotThrow(() -> replayAlone(ReplayV2Reordered.class, exec));
         assertEquals("a:hi", ReplayV2Reordered.a);
         assertEquals("b:a:hi", ReplayV2Reordered.b);
     }

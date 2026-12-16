@@ -83,7 +83,7 @@ class PrimitivesServerTest {
                 .tasks(new TaskCalls.Tasks(), new SwitchCase.Tasks(), new Loops.Tasks(), new Parallel.Tasks(),
                         new SubWorkflows.Tasks(), new Timers.Tasks(), new Messages.Tasks(), new Errors.Tasks(),
                         new SideEffects.Tasks())
-                .start();
+                .init();
         hosted.awaitDefinitions(TaskCalls.class, SwitchCase.class, Loops.class, Parallel.class, SubWorkflows.class,
                 SubWorkflows.Child.class, Timers.class, Messages.class, Errors.class, SideEffects.class, SystemTasks.class);
     }

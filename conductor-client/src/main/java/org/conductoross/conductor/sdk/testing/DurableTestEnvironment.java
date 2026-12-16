@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -72,6 +73,9 @@ public final class DurableTestEnvironment implements AutoCloseable {
     private final Map<Class<?>, Supplier<?>> factories = new LinkedHashMap<>();
     private final List<Object> taskObjects = new ArrayList<>();
     private final List<Class<?>> workflowTypes = new ArrayList<>();
+    /** The workflow classes run in memory that have tasks of their own, with the object that runs them, once needed. */
+    private final Map<Class<?>, Object> ownTaskObjects = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Set<Class<?>> withOwnTasks = java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
     private final Map<String, String> settings = new HashMap<>();
     private final boolean realPath;
     private InMemoryServer server;
@@ -232,7 +236,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
             }
             String key = name() + "." + starts.incrementAndGet();
             Conductor client = Conductor.of(ConductorClient.builder().basePath(server.url(key)).build());
-            Process p = new Process(key, client, newWorkers(client, name()).start());
+            Process p = new Process(key, client, newWorkers(client, name()).init());
             if (!process.compareAndSet(null, p)) {
                 p.closeLater(); // started meanwhile by another thread
             }
@@ -413,7 +417,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
                 generation++;
             }
             if (hostCount == 1) {
-                host = newWorkers(conductor, null).start();
+                host = newWorkers(conductor, null).init();
             } else {
                 // the test's client hosts nothing: each host is a process of its own
                 if (hostList.isEmpty()) {
@@ -539,7 +543,10 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return workflows(type);
     }
 
-    /** Objects with {@code @WorkerTask} methods; mocks of task classes work. */
+    /**
+     * Objects with {@code @WorkerTask} methods; mocks of task classes work. A workflow class's own
+     * tasks need none: they run on an instance created for them, unless one is given here.
+     */
     public DurableTestEnvironment tasks(Object... objects) {
         taskObjects.addAll(List.of(objects));
         return this;
@@ -693,6 +700,9 @@ public final class DurableTestEnvironment implements AutoCloseable {
     // ------------------------------------------------------------------ internals
 
     Object newInstance(WorkflowSpec spec) {
+        if (TaskStubs.isTaskType(spec.type)) {
+            withOwnTasks.add(spec.type);
+        }
         Supplier<?> factory = factories.get(spec.type);
         return factory != null ? factory.get() : spec.newInstance();
     }
@@ -709,8 +719,21 @@ public final class DurableTestEnvironment implements AutoCloseable {
                 return o;
             }
         }
+        for (Class<?> own : List.copyOf(withOwnTasks)) {
+            if (type.isAssignableFrom(own)) {
+                return ownTaskObject(own);
+            }
+        }
         throw new SetupError("no task object of type " + type.getSimpleName()
                 + "; register one with env.tasks(...), or stub its tasks with env.task(name)");
+    }
+
+    /** The object a workflow class's own tasks run on, as a host creates it. */
+    private Object ownTaskObject(Class<?> type) {
+        return ownTaskObjects.computeIfAbsent(type, t -> TaskStubs.newTaskObject(t, p -> taskObjects.stream()
+                .filter(p.getType()::isInstance)
+                .findFirst()
+                .orElse(null)));
     }
 
     Map.Entry<Object, Method> taskByName(String name) {
@@ -718,6 +741,12 @@ public final class DurableTestEnvironment implements AutoCloseable {
             Method m = TaskStubs.workerMethods(o.getClass()).get(name);
             if (m != null) {
                 return Map.entry(o, m);
+            }
+        }
+        for (Class<?> own : List.copyOf(withOwnTasks)) {
+            Method m = TaskStubs.workerMethods(own).get(name);
+            if (m != null) {
+                return Map.entry(ownTaskObject(own), m);
             }
         }
         throw new SetupError("no @WorkerTask named " + name

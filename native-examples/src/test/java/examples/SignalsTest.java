@@ -23,8 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SignalsTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-            .workflows(Cart.class)
-            .tasks(new Signals.Tasks());
+            .workflows(Cart.class);
 
     @Test
     void ordersWhatIsInTheCartOnCheckout() {
@@ -52,7 +51,7 @@ class SignalsTest {
     @Test
     void ordersWhatIsInTheCartOnCheckout_throughRealReplayPath() {
         try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
-                .workflows(Cart.class).tasks(new Signals.Tasks())) {
+                .workflows(Cart.class)) {
             TestRun<String> cart = server.start(Cart::shop, "ana");
             assertEquals(1, cart.update(Cart::addItem, "mug"));
             assertEquals(2, cart.update(Cart::addItem, "tea"));
@@ -64,7 +63,7 @@ class SignalsTest {
     @Test
     void aCancelledCartIsHandledThroughRealReplayPath() {
         try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
-                .workflows(Cart.class).tasks(new Signals.Tasks())) {
+                .workflows(Cart.class)) {
             TestRun<String> cart = server.start(Cart::shop, "raj");
             cart.signal(Cart::cancel, "changed my mind");
             assertEquals("raj: cancelled (changed my mind)", cart.result());

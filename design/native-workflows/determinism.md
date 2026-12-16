@@ -119,6 +119,18 @@ An operator action changes the recording and then lets the code run again agains
 | **Rerun** from a task | drops that task and everything after it; keeps what was recorded before it | runs from the top; what is before the task is answered from the recording, what is after is done again |
 | **Restart** | drops everything | runs as a new execution: new values, new decisions |
 
+The server retries a task as its definition says. Once those retries are used up and the execution
+has failed, the server retries nothing more by itself: a retry of the execution is a decision, made
+in the UI, through the API, or from code.
+
+From code, a `WorkflowHandle` does all three: `handle.retry()` for a failed execution,
+`handle.rerunFrom("charge_card")` to rerun an ended one from a task by its reference name, and
+`handle.restart()` to restart it. Each of the three is sent to the server once, never repeated after
+a network failure, since a second one would run tasks twice; `handle.status()` tells whether it
+arrived. `handle.pause()` and `handle.resume()` change no recording: a paused execution runs no
+code and schedules nothing, and goes on from where it was. The server refuses signals and
+updates for a paused execution.
+
 In detail, for a decision made in code:
 
 - rerun from a task **after** or **inside** a `switchOn` case keeps the decision;
@@ -127,7 +139,8 @@ In detail, for a decision made in code:
   code, not to the operator;
 - restart decides again.
 
-`harness` `operator.OperatorServerTest` checks each of these against a real server.
+`harness` `operator.OperatorServerTest` checks each of these against a real server, and
+`operator.HandleOperationsServerTest` the handle's operations.
 
 Note what a retry does **not** do: it does not jump into the middle of the method. The code before
 the failed task runs again. It does no work, since every call is answered from the recording, but
@@ -278,6 +291,30 @@ rule is a second line of defence for the path.
 
 A new build runs against the recordings of the executions the old build started.
 
+**An execution keeps the definition it started with.** The graph read from the compiled code is
+part of the registered definition (`metadata.native.graph`), and the server copies it into each
+execution at its start. Registering changed code later does not change that copy. Before a worker
+replays an execution it compares the copy with the graph of its own code, and holds the execution
+when they differ, naming the first difference and both lines:
+
+```
+The running code differs from the definition this execution started with: the definition has
+book_carrier [SIMPLE] (ShipOrder.ship:42) where the code has print_label [SIMPLE]
+(ShipOrder.ship:42). Run it with the build it started on, and give the changed code a new
+@Workflow version. ...
+```
+
+So a call added, removed, renamed or moved anywhere in the code holds the executions in flight,
+also after the point they have reached and in an arm they do not take. An `if`, `switch` or loop
+added or removed around a call does too. Line numbers, inputs, options such as timeouts, the name
+of a plain `if` or `switch`, and code that calls nothing are not compared. Nor is an execution that
+has no graph: one started on a definition registered with `workers.discovery(false)`, or with code
+that could not be read. A restart takes the definition registered at that time.
+
+`conductor.workflow.<name>.strictDefinition=false` (or `conductor.workflow.all.strictDefinition`)
+logs the difference as a warning instead and leaves the rest to replay. Replay finds less, and
+later. This is what it does with each change, with that setting or with no graph to compare:
+
 | Change | Executions in flight |
 |---|---|
 | a log line, a refactoring, a renamed local variable or method | unaffected |
@@ -298,7 +335,8 @@ A new build runs against the recordings of the executions the old build started.
 For any change not marked unaffected, give the new code a new version,
 `@Workflow(name = "ship_order", version = 2)`, and keep hosting version 1 until its executions end.
 Each version has its own queue. The changes marked "not detected" are the ones to watch for: the
-execution continues with results that belong to other calls, and a replay test passes.
+execution continues with results that belong to other calls. The comparison of definitions finds
+those that change the calls; a changed input or iteration order it does not see.
 
 A change can be held at a later step than the change itself: a changed condition can be held
 several steps after the `if`.
@@ -369,7 +407,7 @@ deterministic.
 
 For these the recording is the net: a run that calls a different task, or one the recording does
 not have, is held and named, and a replay test finds it before production does. Four changes
-are not detected (rule 7): the same task called in another order, a call with another input, a
+are not detected by replay (rule 7): the same task called in another order, a call with another input, a
 call added to the task the execution is about to continue from, and a call removed when the code
 calls its task again at the point the execution has reached.
 

@@ -31,7 +31,7 @@ class LoopShapesServerTest {
     @Test
     void everyShapeMakesTheSameCallsOnAServer() throws Exception {
         try (LiveServer.Hosted hosted = LiveServer.get().conductor()) {
-            hosted.conductor().workflows(LoopShapes.class).tasks(new LoopShapes.Tasks()).start();
+            hosted.conductor().workflows(LoopShapes.class).tasks(new LoopShapes.Tasks()).init();
             hosted.awaitDefinitions(LoopShapes.class);
             WorkflowHandle<List<String>> run = hosted.conductor().start(LoopShapes::run, 2);
             assertEquals(LoopShapes.EXPECTED, run.result(Duration.ofMinutes(2)));

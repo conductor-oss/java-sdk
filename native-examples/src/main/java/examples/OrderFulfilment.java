@@ -34,7 +34,7 @@ import static org.conductoross.conductor.sdk.Conductor.sleep;
  * They need no server and run each test twice:
  * <ul>
  *   <li>{@code DurableTestEnvironment.inMemory()}: the workflow code runs in the test, and each task
- *       call runs the method on the {@link Tasks} object given to it. Milliseconds.
+ *       call runs the task method of this class. Milliseconds.
  *   <li>{@code DurableTestEnvironment.inMemoryServer()}: the real path. A Conductor server runs
  *       inside the test, the workflow and tasks are hosted by real workers that poll it, and each
  *       step goes through it as it would in production: tasks queued and polled, the code
@@ -53,62 +53,57 @@ public class OrderFulfilment {
 
     public record Shipment(String orderId, String carrier, String tracking, int charged) {}
 
-    /** The workers: plain methods, hosted in this process. */
-    public static class Tasks {
-
-        /** Reserves the stock and returns the price, 25 a unit; there are 10 of each. */
-        @WorkerTask("reserve_inventory")
-        public int reserve(String sku, int quantity) {
-            if (quantity > 10) {
-                throw new NonRetryableException("only 10 of " + sku + " in stock");
-            }
-            return quantity * 25;
+    /** Reserves the stock and returns the price, 25 a unit; there are 10 of each. */
+    @WorkerTask("reserve_inventory")
+    public int reserve(String sku, int quantity) {
+        if (quantity > 10) {
+            throw new NonRetryableException("only 10 of " + sku + " in stock");
         }
-
-        @WorkerTask("charge_customer")
-        public String charge(String orderId, int amount) {
-            return "pay-" + orderId;
-        }
-
-        @WorkerTask("ship_order")
-        public String ship(String orderId, String carrier) {
-            return carrier.toUpperCase() + "-" + orderId;
-        }
-
-        @WorkerTask("notify_customer")
-        public String notifyCustomer(String orderId, String tracking) {
-            return "told " + orderId + " about " + tracking;
-        }
+        return quantity * 25;
     }
 
-    private final Tasks tasks;
+    @WorkerTask("charge_customer")
+    public String charge(String orderId, int amount) {
+        return "pay-" + orderId;
+    }
 
-    public OrderFulfilment(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("ship_order")
+    public String ship(String orderId, String carrier) {
+        return carrier.toUpperCase() + "-" + orderId;
+    }
+
+    @WorkerTask("notify_customer")
+    public String notifyCustomer(String orderId, String tracking) {
+        return "told " + orderId + " about " + tracking;
     }
 
     @Workflow(name = "fulfil_order", version = 1)
     public Shipment fulfil(Order order) {
         int amount;
         try {
-            amount = tasks.reserve(order.sku(), order.quantity());
+            amount = reserve(order.sku(), order.quantity());
         } catch (TaskFailure e) {
             throw new WorkflowFailedException("out of stock: " + e.getReason());
         }
-        tasks.charge(order.id(), amount);
+        charge(order.id(), amount);
         String carrier = order.express() ? "express" : "ground";
-        String tracking = tasks.ship(order.id(), carrier);
+        String tracking = ship(order.id(), carrier);
         sleep(Duration.ofDays(1)); // a durable timer: no worker waits for it
-        tasks.notifyCustomer(order.id(), tracking);
+        notifyCustomer(order.id(), tracking);
         return new Shipment(order.id(), carrier, tracking, amount);
     }
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(OrderFulfilment.class).tasks(new Tasks()).start();
-            WorkflowHandle<Shipment> run = conductor.start(OrderFulfilment::fulfil, new Order("o-1", "mug", 2, true));
+            conductor.workflows(OrderFulfilment.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            OrderFulfilment orderFulfilment = conductor.workflowStub(OrderFulfilment.class);
+            WorkflowHandle<Shipment> run = conductor.start(() -> orderFulfilment.fulfil(new Order("o-1", "mug", 2, true)));
             System.out.println("execution: " + run.workflowId() + " (it sleeps a day before it ends)");
+        } finally {
+            client.shutdown();
         }
     }
 }

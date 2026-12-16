@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TicketTriageTest {
 
     private final DurableTestEnvironment env =
-            DurableTestEnvironment.inMemory().workflows(TicketTriage.class).tasks(new TicketTriage.Tasks());
+            DurableTestEnvironment.inMemory().workflows(TicketTriage.class);
 
     @Test
     void aBillingTicketOpensABillingCase() {

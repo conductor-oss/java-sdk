@@ -26,8 +26,7 @@ class TimersTest {
     @Test
     void sendsEachReminderAfterItsWait() {
         DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(Timers.class)
-                .tasks(new Timers.Tasks());
+                .workflows(Timers.class);
 
         List<String> sent = env.start(Timers::remind, new Trial("ana", 2, 3600)).result();
 

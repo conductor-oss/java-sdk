@@ -44,64 +44,60 @@ public class InvoiceMatching {
 
     public record PurchaseOrder(String number, int cents) {}
 
-    public static class Tasks {
-        /** A mailbox stand-in. */
-        @WorkerTask("fetch_email")
-        public String fetchEmail(String messageId) {
-            return switch (messageId) {
-                case "m1" -> "Hello, please pay invoice INV-1001 for $450.00 by Friday.";
-                case "m2" -> "Reminder: Invoice INV-1002 for $99.50 is due.";
-                default -> "Thanks for the quick delivery!";
-            };
-        }
-
-        @WorkerTask("find_purchase_order")
-        public PurchaseOrder purchaseOrder(String invoice) {
-            return new PurchaseOrder("PO-" + invoice.substring(4), invoice.equals("INV-1001") ? 45_000 : 12_000);
-        }
-
-        @WorkerTask("pay_invoice")
-        public String pay(String invoice, int cents) {
-            return "paid " + invoice + ": " + cents + " cents";
-        }
-
-        @WorkerTask("flag_invoice")
-        public String flag(String messageId, String why) {
-            return "flagged " + messageId + ": " + why;
-        }
+    /** A mailbox stand-in. */
+    @WorkerTask("fetch_email")
+    public String fetchEmail(String messageId) {
+        return switch (messageId) {
+            case "m1" -> "Hello, please pay invoice INV-1001 for $450.00 by Friday.";
+            case "m2" -> "Reminder: Invoice INV-1002 for $99.50 is due.";
+            default -> "Thanks for the quick delivery!";
+        };
     }
 
-    private final Tasks tasks;
+    @WorkerTask("find_purchase_order")
+    public PurchaseOrder purchaseOrder(String invoice) {
+        return new PurchaseOrder("PO-" + invoice.substring(4), invoice.equals("INV-1001") ? 45_000 : 12_000);
+    }
 
-    public InvoiceMatching(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("pay_invoice")
+    public String pay(String invoice, int cents) {
+        return "paid " + invoice + ": " + cents + " cents";
+    }
+
+    @WorkerTask("flag_invoice")
+    public String flag(String messageId, String why) {
+        return "flagged " + messageId + ": " + why;
     }
 
     @Workflow(name = "invoice_matching", version = 1, compiled = true)
     public String match(String messageId) {
-        String email = tasks.fetchEmail(messageId);
+        String email = fetchEmail(messageId);
         Matcher m = INVOICE.matcher(email);
         if (!m.find()) {
-            return tasks.flag(messageId, "no invoice in the email");
+            return flag(messageId, "no invoice in the email");
         }
         String invoice = m.group(1);
         int cents = Integer.parseInt(m.group(2)) * 100 + Integer.parseInt(m.group(3));
-        PurchaseOrder order = tasks.purchaseOrder(invoice);
+        PurchaseOrder order = purchaseOrder(invoice);
         if (order.cents() != cents) {
-            return tasks.flag(messageId, invoice + " asks " + cents + " cents, " + order.number() + " says " + order.cents());
+            return flag(messageId, invoice + " asks " + cents + " cents, " + order.number() + " says " + order.cents());
         }
-        return tasks.pay(invoice, cents);
+        return pay(invoice, cents);
     }
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(InvoiceMatching.class).tasks(new Tasks()).start();
+            conductor.workflows(InvoiceMatching.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            InvoiceMatching invoiceMatching = conductor.workflowStub(InvoiceMatching.class);
             for (String messageId : List.of("m1", "m2", "m3")) {
-                WorkflowHandle<String> run = conductor.start(InvoiceMatching::match, messageId);
+                WorkflowHandle<String> run = conductor.start(() -> invoiceMatching.match(messageId));
                 System.out.println(messageId + ": " + run.result(Duration.ofSeconds(30)) + "  (" + run.workflowId() + ")");
             }
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

@@ -117,7 +117,7 @@ class AdversarialTest {
         conductor.workflows(hostedTypes)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
                 .tasks(new AdversarialFixtures.Tasks())
-                .start();
+                .init();
         hosted.awaitDefinitions(hostedTypes);
         // the application fills its configuration once the host has started
         AdversarialFixtures.StaticConfig.FLAGS.put("mode", "fast");
@@ -127,7 +127,7 @@ class AdversarialTest {
         nativeOnly.conductor().workflows(REFUSED_BY_SERVER)
                 .settings(key -> key.endsWith(".compiled") ? "false" : key.endsWith(".threadCount") ? "4" : System.getProperty(key))
                 .tasks(new AdversarialFixtures.Tasks(), new AdversarialFixtures.DotTasks())
-                .start();
+                .init();
         nativeOnly.awaitDefinitions(REFUSED_BY_SERVER);
     }
 

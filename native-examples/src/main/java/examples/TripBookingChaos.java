@@ -18,7 +18,6 @@ import java.util.List;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 
 import examples.TripBooking.Itinerary;
-import examples.TripBooking.Tasks;
 import examples.TripBooking.Trip;
 
 /**
@@ -43,7 +42,7 @@ public final class TripBookingChaos {
     /** What a trip gives without faults. */
     public static Itinerary withoutFaults(Trip trip) {
         try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()) {
-            env.workflows(TripBooking.class).tasks(new Tasks());
+            env.workflows(TripBooking.class);
             return env.start(TripBooking::book, trip).result();
         }
     }

@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class InvoiceMatchingTest {
 
     private final DurableTestEnvironment env =
-            DurableTestEnvironment.inMemory().workflows(InvoiceMatching.class).tasks(new InvoiceMatching.Tasks());
+            DurableTestEnvironment.inMemory().workflows(InvoiceMatching.class);
 
     @Test
     void anInvoiceThatMatchesItsOrderIsPaid() {

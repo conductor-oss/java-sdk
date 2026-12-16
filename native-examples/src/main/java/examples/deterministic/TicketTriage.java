@@ -54,51 +54,43 @@ public class TicketTriage {
 
     public record Handled(String team, String reference, boolean paged) {}
 
-    public static class Tasks {
-        @WorkerTask("open_billing_case")
-        public String billingCase(String ticketId, String customer) {
-            return "BILL-" + ticketId + "-" + customer;
-        }
-
-        @WorkerTask("file_bug_report")
-        public String bugReport(String ticketId, String reason) {
-            return "BUG-" + ticketId;
-        }
-
-        @WorkerTask("trace_shipment")
-        public String traceShipment(String ticketId) {
-            return "TRACE-" + ticketId;
-        }
-
-        @WorkerTask("assign_to_person")
-        public String assignHuman(String ticketId, String reason) {
-            return "QUEUE-" + ticketId;
-        }
-
-        @WorkerTask("page_on_call")
-        public String pageOnCall(String team, String ticketId) {
-            return "paged " + team + " for " + ticketId;
-        }
+    @WorkerTask("open_billing_case")
+    public String billingCase(String ticketId, String customer) {
+        return "BILL-" + ticketId + "-" + customer;
     }
 
-    private final Tasks tasks;
+    @WorkerTask("file_bug_report")
+    public String bugReport(String ticketId, String reason) {
+        return "BUG-" + ticketId;
+    }
 
-    public TicketTriage(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("trace_shipment")
+    public String traceShipment(String ticketId) {
+        return "TRACE-" + ticketId;
+    }
+
+    @WorkerTask("assign_to_person")
+    public String assignHuman(String ticketId, String reason) {
+        return "QUEUE-" + ticketId;
+    }
+
+    @WorkerTask("page_on_call")
+    public String pageOnCall(String team, String ticketId) {
+        return "paged " + team + " for " + ticketId;
     }
 
     @Workflow(name = "ticket_triage", version = 1, compiled = true)
     public Handled triage(Ticket ticket) {
         Route route = llm("classify").model(ROUTER).system(INSTRUCTIONS).prompt(ticket.message()).as(Route.class);
         String reference = switch (route.team()) {
-            case "billing" -> tasks.billingCase(ticket.id(), ticket.customer());
-            case "technical" -> tasks.bugReport(ticket.id(), route.reason());
-            case "shipping" -> tasks.traceShipment(ticket.id());
-            default -> tasks.assignHuman(ticket.id(), route.reason());
+            case "billing" -> billingCase(ticket.id(), ticket.customer());
+            case "technical" -> bugReport(ticket.id(), route.reason());
+            case "shipping" -> traceShipment(ticket.id());
+            default -> assignHuman(ticket.id(), route.reason());
         };
         boolean paged = false;
         if (route.urgent()) {
-            tasks.pageOnCall(route.team(), ticket.id());
+            pageOnCall(route.team(), ticket.id());
             paged = true;
         }
         return new Handled(route.team(), reference, paged);
@@ -107,14 +99,18 @@ public class TicketTriage {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(TicketTriage.class).tasks(new Tasks()).start();
+            conductor.workflows(TicketTriage.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            TicketTriage ticketTriage = conductor.workflowStub(TicketTriage.class);
             for (Ticket t : List.of(new Ticket("T-1", "ana", "I was charged twice for my order, refund please"),
                     new Ticket("T-2", "bo", "The app crashes at login, URGENT"),
                     new Ticket("T-3", "cy", "Do you have a store in Lisbon?"))) {
-                WorkflowHandle<Handled> run = conductor.start(TicketTriage::triage, t);
+                WorkflowHandle<Handled> run = conductor.start(() -> ticketTriage.triage(t));
                 System.out.println(t.id() + ": " + run.result(Duration.ofSeconds(30)) + "  (" + run.workflowId() + ")");
             }
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

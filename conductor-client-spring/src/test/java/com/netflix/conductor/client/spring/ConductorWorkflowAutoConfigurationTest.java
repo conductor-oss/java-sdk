@@ -26,6 +26,7 @@ import org.springframework.context.annotation.Configuration;
 
 import com.netflix.conductor.client.http.TaskClient;
 import com.netflix.conductor.client.spring.sample.AutowiredTasksWorkflow;
+import com.netflix.conductor.client.spring.sample.OwnTasksWorkflow;
 import com.netflix.conductor.client.spring.sample.SampleApplication;
 import com.netflix.conductor.client.spring.sample.SampleTasks;
 import com.netflix.conductor.client.spring.sample.SampleWorkflow;
@@ -78,7 +79,7 @@ class ConductorWorkflowAutoConfigurationTest {
             assertThat(first).isNotSameAs(factory.getValue().get());
             assertThat(first.tasks()).isInstanceOf(TaskStubs.Stub.class).isNotSameAs(context.getBean(SampleTasks.class));
             assertThat(first.environment()).isSameAs(context.getEnvironment());
-            verify(workers).start();
+            verify(workers).init();
         });
     }
 
@@ -97,6 +98,26 @@ class ConductorWorkflowAutoConfigurationTest {
     void registersTheTaskDefinitionsOfTaskBeansWithoutPollingThemTwice() {
         runner().run(context -> {
             verify(workers).taskDefinitions(context.getBean(SampleTasks.class));
+            verify(workers, never()).tasks(context.getBean(SampleTasks.class));
+        });
+    }
+
+    @Test
+    void runsTheTasksOfAWorkflowClassOnAnInjectedInstance() {
+        runner().run(context -> {
+            ArgumentCaptor<Object> object = ArgumentCaptor.forClass(Object.class);
+            verify(workers).tasks(object.capture());
+            OwnTasksWorkflow own = (OwnTasksWorkflow) object.getValue();
+            assertThat(own).isExactlyInstanceOf(OwnTasksWorkflow.class);
+            assertThat(own.tasks()).isSameAs(context.getBean(SampleTasks.class));
+            assertThat(own.environment()).isSameAs(context.getEnvironment());
+        });
+    }
+
+    @Test
+    void leavesTheTasksOfWorkflowClassesToAnotherProcess() {
+        runner().withPropertyValues("conductor.workflows.discover-tasks=false").run(context -> {
+            verify(workers).discoverTasks(false);
             verify(workers, never()).tasks(any());
         });
     }

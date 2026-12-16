@@ -57,7 +57,7 @@ public class ExistingWorkers {
     }
 
     public static void main(String[] args) throws Exception {
-        ConductorClient client = ConductorClient.builder().basePath(System.getenv("CONDUCTOR_SERVER_URL")).build();
+        ConductorClient client = ConductorClient.fromEnvironment();
         new MetadataClient(client).registerTaskDefs(List.of(def("legacy_lookup"), def("legacy_enrich")));
         new TaskRunnerConfigurer.Builder(new TaskClient(client),
                 List.of(worker("legacy_lookup", "looked-up"), worker("legacy_enrich", "enriched")))

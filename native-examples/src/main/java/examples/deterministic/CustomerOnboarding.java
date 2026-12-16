@@ -56,7 +56,8 @@ public class CustomerOnboarding {
 
     public record Onboarded(String status, String accountId, List<String> services) {}
 
-    public static class Tasks {
+    /** A compiled child: is the applicant who they say they are. */
+    public static class IdentityCheck {
 
         /** A fraud bureau stand-in: higher is riskier. */
         @WorkerTask("risk_score")
@@ -69,10 +70,19 @@ public class CustomerOnboarding {
             return applicantId.startsWith("bad") ? "expired" : "valid";
         }
 
-        @WorkerTask("notify_rejection")
-        public String notifyRejection(String applicantId, String reason) {
-            return "told " + applicantId + ": " + reason;
+        @Workflow(name = "verify_identity", version = 1, compiled = true)
+        public Identity verify(Applicant applicant) {
+            int risk = riskScore(applicant.id(), applicant.country());
+            if (risk > 70) {
+                return new Identity(false, "risk score " + risk);
+            }
+            String documents = checkDocuments(applicant.id());
+            return new Identity(documents.equals("valid"), "documents " + documents);
         }
+    }
+
+    /** A native child: one task per service, in a plain Java loop. */
+    public static class Provisioning {
 
         @WorkerTask("open_account")
         public String openAccount(String applicantId) {
@@ -84,45 +94,12 @@ public class CustomerOnboarding {
             return service + " on " + accountId;
         }
 
-        @WorkerTask("send_welcome_email")
-        public String sendWelcomeEmail(String applicantId, String template) {
-            return template + " sent to " + applicantId;
-        }
-    }
-
-    /** A compiled child: is the applicant who they say they are. */
-    public static class IdentityCheck {
-        private final Tasks tasks;
-
-        public IdentityCheck(Tasks tasks) {
-            this.tasks = tasks;
-        }
-
-        @Workflow(name = "verify_identity", version = 1, compiled = true)
-        public Identity verify(Applicant applicant) {
-            int risk = tasks.riskScore(applicant.id(), applicant.country());
-            if (risk > 70) {
-                return new Identity(false, "risk score " + risk);
-            }
-            String documents = tasks.checkDocuments(applicant.id());
-            return new Identity(documents.equals("valid"), "documents " + documents);
-        }
-    }
-
-    /** A native child: one task per service, in a plain Java loop. */
-    public static class Provisioning {
-        private final Tasks tasks;
-
-        public Provisioning(Tasks tasks) {
-            this.tasks = tasks;
-        }
-
         @Workflow(name = "provision_account", version = 1)
         public Account provision(Applicant applicant) {
-            String accountId = tasks.openAccount(applicant.id());
+            String accountId = openAccount(applicant.id());
             List<String> provisioned = new ArrayList<>();
             for (String service : applicant.services()) {
-                provisioned.add(tasks.enableService(accountId, service));
+                provisioned.add(enableService(accountId, service));
             }
             return new Account(accountId, provisioned);
         }
@@ -130,31 +107,30 @@ public class CustomerOnboarding {
 
     /** A compiled child started and not waited for: a welcome, and a follow-up later. */
     public static class Welcome {
-        private final Tasks tasks;
 
-        public Welcome(Tasks tasks) {
-            this.tasks = tasks;
+        @WorkerTask("send_welcome_email")
+        public String sendWelcomeEmail(String applicantId, String template) {
+            return template + " sent to " + applicantId;
         }
 
         @Workflow(name = "welcome_series", version = 1, compiled = true)
         public String welcome(Applicant applicant) {
-            tasks.sendWelcomeEmail(applicant.id(), "welcome");
+            sendWelcomeEmail(applicant.id(), "welcome");
             sleep(Duration.ofSeconds(2)); // days, in a real series
-            return tasks.sendWelcomeEmail(applicant.id(), "getting started");
+            return sendWelcomeEmail(applicant.id(), "getting started");
         }
     }
 
-    private final Tasks tasks;
-
-    public CustomerOnboarding(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("notify_rejection")
+    public String notifyRejection(String applicantId, String reason) {
+        return "told " + applicantId + ": " + reason;
     }
 
     @Workflow(name = "onboard_customer", version = 1, compiled = true)
     public Onboarded onboard(Applicant applicant) {
         Identity identity = child(IdentityCheck::verify, applicant);
         if (!identity.verified()) {
-            tasks.notifyRejection(applicant.id(), identity.reason());
+            notifyRejection(applicant.id(), identity.reason());
             return new Onboarded("rejected: " + identity.reason(), null, List.of());
         }
         Account account = child(Provisioning::provision, applicant);
@@ -165,18 +141,20 @@ public class CustomerOnboarding {
     public static void main(String[] args) throws InterruptedException {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(CustomerOnboarding.class, IdentityCheck.class, Provisioning.class, Welcome.class)
-                    .tasks(new Tasks())
-                    .start();
+            conductor.workflows(CustomerOnboarding.class, IdentityCheck.class, Provisioning.class, Welcome.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            CustomerOnboarding customerOnboarding = conductor.workflowStub(CustomerOnboarding.class);
             for (Applicant a : List.of(new Applicant("ana", "Ana", "PT", List.of("checking", "cards")),
                     new Applicant("bad-bo", "Bo", "PT", List.of("checking")),
                     new Applicant("cy", "Cy", "XX", List.of("savings")))) {
-                WorkflowHandle<Onboarded> run = conductor.start(CustomerOnboarding::onboard, a);
+                WorkflowHandle<Onboarded> run = conductor.start(() -> customerOnboarding.onboard(a));
                 System.out.println(a.id() + ": " + run.result(Duration.ofSeconds(60)) + "  (" + run.workflowId() + ")");
             }
             // the welcome series was started, not waited for: keep the workers up while it runs
             Thread.sleep(4_000);
+        } finally {
+            client.shutdown();
         }
-        client.shutdown();
     }
 }

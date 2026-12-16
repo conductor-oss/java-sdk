@@ -58,65 +58,61 @@ public class TripBooking {
 
     public record Itinerary(String flight, String hotel, String car, String confirmation) {}
 
-    public static class Tasks {
-
-        @WorkerTask("trip_flight")
-        public String flight(String traveller, String city) {
-            work();
-            return "FL-" + city + "-" + traveller;
-        }
-
-        @WorkerTask("trip_hotel")
-        public String hotel(String city, int nights) {
-            work();
-            return "HT-" + city + "-" + nights + "n";
-        }
-
-        @WorkerTask("trip_car")
-        public String car(String city) {
-            work();
-            return "CAR-" + city;
-        }
-
-        @WorkerTask("trip_confirm")
-        public String confirm(String traveller, String flight, String hotel, String car) {
-            work();
-            return traveller + ":" + flight + "/" + hotel + "/" + car;
-        }
-
-        /** A little work, so that a fault can land while a task runs. */
-        private static void work() {
-            try {
-                Thread.sleep(5);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
+    @WorkerTask("trip_flight")
+    public String flight(String traveller, String city) {
+        work();
+        return "FL-" + city + "-" + traveller;
     }
 
-    private final Tasks tasks;
+    @WorkerTask("trip_hotel")
+    public String hotel(String city, int nights) {
+        work();
+        return "HT-" + city + "-" + nights + "n";
+    }
 
-    public TripBooking(Tasks tasks) {
-        this.tasks = tasks;
+    @WorkerTask("trip_car")
+    public String car(String city) {
+        work();
+        return "CAR-" + city;
+    }
+
+    @WorkerTask("trip_confirm")
+    public String confirm(String traveller, String flight, String hotel, String car) {
+        work();
+        return traveller + ":" + flight + "/" + hotel + "/" + car;
+    }
+
+    /** A little work, so that a fault can land while a task runs. */
+    private static void work() {
+        try {
+            Thread.sleep(5);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Workflow(name = "trip_booking", version = 1)
     public Itinerary book(Trip trip) {
-        Future<String> flight = async(() -> tasks.flight(trip.traveller(), trip.city()));
-        Future<String> hotel = async(() -> tasks.hotel(trip.city(), trip.nights()));
-        Future<String> car = async(() -> tasks.car(trip.city()));
+        Future<String> flight = async(() -> flight(trip.traveller(), trip.city()));
+        Future<String> hotel = async(() -> hotel(trip.city(), trip.nights()));
+        Future<String> car = async(() -> car(trip.city()));
         join(flight, hotel, car);
         sleep(Duration.ofSeconds(2)); // held a moment before it is confirmed: a timer, through the faults
-        String confirmation = tasks.confirm(trip.traveller(), flight.resultNow(), hotel.resultNow(), car.resultNow());
+        String confirmation = confirm(trip.traveller(), flight.resultNow(), hotel.resultNow(), car.resultNow());
         return new Itinerary(flight.resultNow(), hotel.resultNow(), car.resultNow(), confirmation);
     }
 
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(TripBooking.class).tasks(new Tasks()).start();
-            WorkflowHandle<Itinerary> run = conductor.start(TripBooking::book, new Trip("ana", "lisbon", 3));
+            conductor.workflows(TripBooking.class).init();
+
+            // a stub: a call of its method runs the workflow on Conductor, not here
+            TripBooking tripBooking = conductor.workflowStub(TripBooking.class);
+            WorkflowHandle<Itinerary> run = conductor.start(() -> tripBooking.book(new Trip("ana", "lisbon", 3)));
             System.out.println("execution: " + run.workflowId());
+        } finally {
+            client.shutdown();
         }
     }
 }

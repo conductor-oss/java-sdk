@@ -93,7 +93,7 @@ class RenamedVariableServerTest {
         LiveServer server = LiveServer.get();
         ServerExecution recorded;
         try (LiveServer.Hosted hosted = server.conductor()) {
-            hosted.conductor().workflows(Flagged.class).tasks(new Tasks()).start();
+            hosted.conductor().workflows(Flagged.class).tasks(new Tasks()).init();
             hosted.awaitDefinitions(Flagged.class);
             String id = hosted.conductor().start(Flagged::run, "o-1").workflowId();
             recorded = ServerExecution.ended(hosted.client(), id, Duration.ofSeconds(60));

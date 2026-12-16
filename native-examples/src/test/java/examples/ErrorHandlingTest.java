@@ -29,8 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ErrorHandlingTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-            .workflows(ErrorHandling.class)
-            .tasks(new ErrorHandling.Tasks());
+            .workflows(ErrorHandling.class);
 
     @Test
     void booksATripTheCardCovers() {
@@ -48,7 +47,7 @@ class ErrorHandlingTest {
     @Test
     void resultAsyncOfAFailedTripCompletesExceptionally() {
         try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
-                .workflows(ErrorHandling.class).tasks(new ErrorHandling.Tasks())) {
+                .workflows(ErrorHandling.class)) {
             var handle = server.conductor().start(ErrorHandling::book, new Trip("big-async", 250_000));
             CompletableFuture<Throwable> error = handle.resultAsync().handle((r, t) -> t);
             assertInstanceOf(WorkflowFailedException.class, error.join());
@@ -58,7 +57,7 @@ class ErrorHandlingTest {
     @Test
     void sagaCompensationRunsThroughRealReplayPath() {
         try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
-                .workflows(ErrorHandling.class).tasks(new ErrorHandling.Tasks())) {
+                .workflows(ErrorHandling.class)) {
             WorkflowFailedException failure = assertThrows(WorkflowFailedException.class,
                     () -> server.start(ErrorHandling::book, new Trip("big-server", 250_000)).result());
             assertTrue(failure.getMessage().contains("hotel cancelled; flight cancelled"), failure.getMessage());
@@ -68,7 +67,7 @@ class ErrorHandlingTest {
     @Test
     void successfulTripRunsThroughRealReplayPath() {
         try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer()
-                .workflows(ErrorHandling.class).tasks(new ErrorHandling.Tasks())) {
+                .workflows(ErrorHandling.class)) {
             List<String> log = server.start(ErrorHandling::book, new Trip("ok-server", 45_000)).result();
             assertEquals(List.of("fares found on attempt 3", "flight booked", "hotel booked", "charged 45000 cents"), log);
         }

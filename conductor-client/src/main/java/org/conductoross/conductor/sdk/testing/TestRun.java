@@ -109,6 +109,57 @@ public final class TestRun<R> {
         return this;
     }
 
+    /** Stops the execution from going on until {@link #resume()}, as {@link WorkflowHandle#pause()}. */
+    public TestRun<R> pause() {
+        onTheServer("pause").pause();
+        return this;
+    }
+
+    /** Lets a paused execution go on. */
+    public TestRun<R> resume() {
+        onTheServer("resume").resume();
+        return this;
+    }
+
+    /** Runs an execution that has ended again from its beginning; {@link #result()} then waits for the new result. */
+    public TestRun<R> restart() {
+        onTheServer("restart").restart();
+        runsAgain();
+        return this;
+    }
+
+    /** Gives a failed execution another try from where it failed, as {@link WorkflowHandle#retry()}. */
+    public TestRun<R> retry() {
+        onTheServer("retry").retry();
+        runsAgain();
+        return this;
+    }
+
+    /**
+     * Runs an execution that has ended again from one of its tasks, as {@link WorkflowHandle#rerunFrom}.
+     * The in-memory server refuses a task in a fork or a loop.
+     */
+    public TestRun<R> rerunFrom(String taskReferenceName) {
+        onTheServer("rerunFrom").rerunFrom(taskReferenceName);
+        runsAgain();
+        return this;
+    }
+
+    /** What was read of the execution's end is of the run before. */
+    private void runsAgain() {
+        finished = false;
+        result = null;
+        failure = null;
+    }
+
+    private WorkflowHandle<R> onTheServer(String operation) {
+        if (handle == null) {
+            throw new IllegalStateException(operation + " needs an execution on a server: in memory the code is run"
+                    + " once, to its end. Use DurableTestEnvironment.inMemoryServer()");
+        }
+        return handle();
+    }
+
     /** In memory, the reason a run was terminated before it ran; null when it was not. */
     private String terminated;
 
