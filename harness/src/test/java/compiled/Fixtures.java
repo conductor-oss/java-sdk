@@ -108,6 +108,23 @@ public final class Fixtures {
             return String.valueOf(marks);
         }
 
+        // parameters with no @InputParam, bound by their names (this build compiles with -parameters)
+
+        @WorkerTask("cf_label")
+        public String label(Order order) {
+            return order == null ? "no order" : order.id() + "/" + order.region() + "/" + order.weightKg();
+        }
+
+        @WorkerTask("cf_describe")
+        public String describe(Object value) {
+            return value + " (" + (value == null ? "null" : value.getClass().getSimpleName()) + ")";
+        }
+
+        @WorkerTask("cf_keys")
+        public String keys(Map<String, Object> data) {
+            return "keys " + new java.util.TreeMap<>(data);
+        }
+
         @WorkerTask(value = "cf_fail", retryCount = 0)
         public String fail(@InputParam("why") String why) {
             throw new IllegalStateException(why);
@@ -723,6 +740,31 @@ public final class Fixtures {
     }
 
     // ------------------------------------------------------------------ names and text computed in code
+
+    /** Workers whose parameters have no {@code @InputParam}: a record, an {@code Object}, a single map. */
+    public static class Unannotated {
+        private final Tasks tasks;
+
+        public Unannotated(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "cf_unannotated_native")
+        public String nativeRun(@InputParam("text") String text) {
+            String label = tasks.label(new Order(text, Region.EU, 3, false));
+            String described = tasks.describe(text);
+            String keys = tasks.keys(Map.of("text", text, "n", 2));
+            return label + " | " + described + " | " + keys;
+        }
+
+        @Workflow(name = "cf_unannotated", compiled = true)
+        public String compiledRun(@InputParam("text") String text) {
+            String label = tasks.label(new Order(text, Region.EU, 3, false));
+            String described = tasks.describe(text);
+            String keys = tasks.keys(Map.of("text", text, "n", 2));
+            return label + " | " + described + " | " + keys;
+        }
+    }
 
     public static class Computed {
         @Workflow(name = "cf_computed_native")

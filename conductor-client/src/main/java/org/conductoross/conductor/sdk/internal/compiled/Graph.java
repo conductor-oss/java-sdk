@@ -55,14 +55,15 @@ final class Graph {
 
     /**
      * A task for a call. Not optional: a task that fails fails the workflow, as uncaught code does.
-     * Its metadata has no lane, which the server reads as native code, but says that the call sends
-     * its arguments by name, so a worker binds each parameter as it does for the native call.
+     * Its metadata has no lane; a call to a {@code @WorkerTask} method says {@link Entries#ARGUMENTS}.
      */
     Map<String, Object> task(Command cmd, String ref, String site) {
         Map<String, Object> e = Entries.of(cmd, ref, "main", site);
         e.remove("optional");
         Map<String, Object> metadata = site(site);
-        metadata.put(Entries.ARGUMENTS, Entries.BY_NAME);
+        if (cmd.argumentsByName) {
+            metadata.put(Entries.ARGUMENTS, Entries.BY_NAME);
+        }
         e.put("metadata", metadata);
         return e;
     }

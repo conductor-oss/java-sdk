@@ -61,6 +61,12 @@ public final class Command {
     /** The result is this key of the task output rather than the whole output. */
     public String outputKey;
     /**
+     * The input holds each argument under its parameter's name: a call to a {@code @WorkerTask}
+     * method. A call by task name ({@code Conductor.task("ship").input(...)}) sends its input as
+     * given. See {@link Entries#ARGUMENTS}.
+     */
+    public boolean argumentsByName;
+    /**
      * A human task's wait that this condition ends (awaitUnless): the call returns a HumanOutcome,
      * and a handler run that makes it true closes the task.
      */
@@ -105,6 +111,7 @@ public final class Command {
         c.optional = optional;
         c.httpBody = httpBody;
         c.outputKey = outputKey;
+        c.argumentsByName = argumentsByName;
         c.until = until;
         c.method = method;
         c.args = args;
