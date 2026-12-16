@@ -113,7 +113,7 @@ public class Parallel {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Parallel.class).tasks(new Tasks()).start();
+            conductor.workflows(Parallel.class).tasks(new Tasks()).init();
 
             Order order = new Order("A-1", 3, List.of("dhl", "ups", "fedex", "local post"));
             WorkflowHandle<Checked> run = conductor.start(Parallel::check, order);

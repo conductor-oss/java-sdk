@@ -85,7 +85,7 @@ public class LlmCalls {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(LlmCalls.class).start();
+            conductor.workflows(LlmCalls.class).init();
 
             Message message = new Message("ana", "I was charged twice for order 1042, please refund one.");
             WorkflowHandle<Handled> run = conductor.start(LlmCalls::handle, message);

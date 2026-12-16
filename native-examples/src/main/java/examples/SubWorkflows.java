@@ -147,7 +147,7 @@ public class SubWorkflows {
         try (Conductor conductor = Conductor.of(client)) {
             conductor.workflows(SubWorkflows.class, Payment.class, Shipping.class, Receipt.class)
                     .tasks(new Tasks())
-                    .start();
+                    .init();
 
             WorkflowHandle<Done> run = conductor.start(SubWorkflows::fulfil, new Order("A-1", 4250, List.of("box 1", "box 2")));
             System.out.println("execution: " + run.workflowId());

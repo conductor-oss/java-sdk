@@ -101,7 +101,7 @@ public final class CodeReader {
     public record Call(Command command, String site) implements Step {}
 
     /** A decision with every case; {@code otherwise} is empty when there is none. */
-    public record Decision(String name, Map<String, List<Step>> cases, List<Step> otherwise, String site) implements Step {}
+    public record Decision(String name, Map<String, List<Step>> cases, List<Step> otherwise, String site, boolean plain) implements Step {}
 
     /** {@code async} bodies, one branch each; {@code joined} when the code waits for them at once. */
     public record Fork(List<List<Step>> branches, boolean joined, String site) implements Step {}
@@ -155,7 +155,7 @@ public final class CodeReader {
                     cases.put(arm.key(), arm.steps());
                 }
             }
-            return new Decision(name, cases, otherwise, site);
+            return new Decision(name, cases, otherwise, site, true);
         }
     }
 
@@ -2097,7 +2097,7 @@ public final class CodeReader {
                     otherwise = bodyOf(at, args, 0);
                 }
             }
-            add(new Decision(text(i, argc, 0, "switch"), cases, otherwise, site()));
+            add(new Decision(text(i, argc, 0, "switch"), cases, otherwise, site(), false));
         }
 
         private Command named(Command.Kind kind, String name) {

@@ -114,7 +114,7 @@ public class TripBooking {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(TripBooking.class).tasks(new Tasks()).start();
+            conductor.workflows(TripBooking.class).tasks(new Tasks()).init();
             WorkflowHandle<Itinerary> run = conductor.start(TripBooking::book, new Trip("ana", "lisbon", 3));
             System.out.println("execution: " + run.workflowId());
         }

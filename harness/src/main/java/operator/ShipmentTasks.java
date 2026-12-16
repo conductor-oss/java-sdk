@@ -30,7 +30,7 @@ public class ShipmentTasks {
     public static final AtomicInteger packCalls = new AtomicInteger();
 
     /** The packing station drops the first request for each order; retries recover it. */
-    @WorkerTask("shipment_pack")
+    @WorkerTask(value = "shipment_pack", retryDelaySeconds = 1)
     public int pack(String orderId, int weight) {
         if (packCalls.incrementAndGet() % 2 == 1) {
             throw new IllegalStateException("packing station busy");

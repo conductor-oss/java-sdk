@@ -72,7 +72,7 @@ public class HelloWorld {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             // host the workflow and its tasks in this process: workers poll the server for them
-            conductor.workflows(HelloWorld.class).tasks(new Tasks()).start();
+            conductor.workflows(HelloWorld.class).tasks(new Tasks()).init();
 
             WorkflowHandle<String> run = conductor.start(HelloWorld::hello, "World");
             System.out.println("execution: " + run.workflowId());

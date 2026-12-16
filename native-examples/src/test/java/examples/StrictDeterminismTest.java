@@ -52,7 +52,7 @@ class StrictDeterminismTest {
         ConductorClient client = nowhere();
         try (Conductor conductor = Conductor.of(client)) {
             NonDeterminismException refused = assertThrows(NonDeterminismException.class,
-                    () -> workers(conductor, RandomCoupon.class).start());
+                    () -> workers(conductor, RandomCoupon.class).init());
 
             String message = refused.getMessage();
             assertTrue(message.startsWith("Workflow random_coupon cannot be hosted: 3 places in its code are not deterministic."), message);
@@ -72,7 +72,7 @@ class StrictDeterminismTest {
         ConductorClient client = nowhere();
         try (Conductor conductor = Conductor.of(client)) {
             // no server here: the definitions are registered in the background, retried until one answers
-            workers(conductor, RecordedCoupon.class).start().close();
+            workers(conductor, RecordedCoupon.class).init().close();
         } finally {
             client.shutdown();
         }

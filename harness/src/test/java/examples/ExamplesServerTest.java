@@ -102,7 +102,7 @@ class ExamplesServerTest {
                         new HumanInTheLoop.Tasks(), new StrictDeterminism.Tasks(), new OrderFulfilment.Tasks(),
                         new Checkout.CartTasks(), new TripBooking.Tasks(), new PaymentsTeam(), new RiskTeam(),
                         new SupportAgent.Tasks(), new Guardrails.Tasks(), new CodingAgent.Workspace())
-                .start();
+                .init();
         hosted.awaitDefinitions(workflows);
     }
 
@@ -275,7 +275,7 @@ class ExamplesServerTest {
             assertThrows(NonDeterminismException.class, () -> strict.workflows(RandomCoupon.class)
                     .tasks(new StrictDeterminism.Tasks())
                     .settings(Map.of("conductor.workflow.all.strictDeterminism", "true")::get)
-                    .start());
+                    .init());
         }
         WorkflowHandle<StrictDeterminism.Coupon> run = conductor.start(RecordedCoupon::issue, "ada");
         StrictDeterminism.Coupon coupon = run.result(WAIT);

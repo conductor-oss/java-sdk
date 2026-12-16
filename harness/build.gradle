@@ -26,7 +26,7 @@ dependencies {
     testImplementation "org.junit.jupiter:junit-jupiter-api:${versions.junit}"
     testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${versions.junit}"
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-    testImplementation 'org.mockito:mockito-core:5.12.0'
+    testImplementation 'org.mockito:mockito-core:5.20.0'
     testImplementation 'org.testcontainers:testcontainers:2.0.5'
 }
 
@@ -76,7 +76,9 @@ def serverImageTag = 'conductor-native-server:test'
 def givenImage = providers.gradleProperty('conductorServerImage')
 def givenUrl = providers.gradleProperty('conductorServerUrl')
 def serverJar = providers.gradleProperty('conductorServerJar').map { file(it) }.orElse(providers.provider {
-    def libs = file("${rootDir}/../../conductor/server/build/libs")
+    // the conductor checkout: next to this repository, or one folder up
+    def libs = ["${rootDir}/../conductor", "${rootDir}/../../conductor"]
+            .collect { file("${it}/server/build/libs") }.find { it.exists() } ?: file("${rootDir}/../../conductor/server/build/libs")
     def jars = libs.exists() ? fileTree(libs) { include 'conductor-server-*-boot.jar' }.files : []
     if (jars.size() != 1) {
         throw new GradleException("no server jar in ${libs}: build it with "

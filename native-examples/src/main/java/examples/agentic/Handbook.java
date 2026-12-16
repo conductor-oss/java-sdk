@@ -91,7 +91,7 @@ public class Handbook {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Handbook.class).start();
+            conductor.workflows(Handbook.class).init();
             System.out.println("added:  " + conductor.execute(Handbook::ingest, HANDBOOK, Duration.ofSeconds(60)));
             WorkflowHandle<Answer> run = conductor.start(Handbook::ask, "How long do refunds take?");
             System.out.println("execution: " + run.workflowId());

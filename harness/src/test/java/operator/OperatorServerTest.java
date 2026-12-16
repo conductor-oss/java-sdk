@@ -68,7 +68,7 @@ class OperatorServerTest {
         conductor = hosted.conductor();
         conductor.workflows(ShipmentWorkflow.class, LaneFailureWorkflow.class, ShipmentFailureWorkflow.class, PingWorkflow.class, RouteWorkflow.class, ForkedWorkflow.class, LoopedWorkflow.class, SwitchLaneWorkflow.class, FleetWorkflow.class)
                 .tasks(new ShipmentTasks(), new FleetTasks())
-                .start();
+                .init();
         hosted.awaitDefinitions(ShipmentWorkflow.class, LaneFailureWorkflow.class, ShipmentFailureWorkflow.class, PingWorkflow.class,
                 RouteWorkflow.class, ForkedWorkflow.class, LoopedWorkflow.class, SwitchLaneWorkflow.class, FleetWorkflow.class);
     }

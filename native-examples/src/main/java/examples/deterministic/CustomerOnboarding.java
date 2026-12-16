@@ -167,7 +167,7 @@ public class CustomerOnboarding {
         try (Conductor conductor = Conductor.of(client)) {
             conductor.workflows(CustomerOnboarding.class, IdentityCheck.class, Provisioning.class, Welcome.class)
                     .tasks(new Tasks())
-                    .start();
+                    .init();
             for (Applicant a : List.of(new Applicant("ana", "Ana", "PT", List.of("checking", "cards")),
                     new Applicant("bad-bo", "Bo", "PT", List.of("checking")),
                     new Applicant("cy", "Cy", "XX", List.of("savings")))) {

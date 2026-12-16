@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,6 +35,7 @@ import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.internal.Execution;
 import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.Replayer;
+import org.conductoross.conductor.sdk.internal.StartedDefinition;
 import org.conductoross.conductor.sdk.internal.TaskStubs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 import org.slf4j.Logger;
@@ -51,10 +53,13 @@ import com.netflix.conductor.sdk.workflow.executor.task.AnnotatedWorkerExecutor;
 import com.netflix.conductor.sdk.workflow.executor.task.WorkerConfiguration;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
+import tools.jackson.core.type.TypeReference;
+
 /**
- * Hosts workflow classes and task classes in this process.
+ * Hosts workflow classes and task classes in this process. A workflow class brings the {@code
+ * @WorkerTask} methods it has itself; task classes are given to {@link #tasks}.
  *
- * <p>{@link #start()} registers, from the annotations, a skeleton definition for each workflow and
+ * <p>{@link #init()} registers, from the annotations, a skeleton definition for each workflow and
  * a task definition for each task, then starts polling. The {@code @WorkerTask} methods run as
  * {@link AnnotatedWorkerExecutor} runs them: thread count, polling interval, poll timeout, poller
  * count and domain from {@code conductor.worker.<task>.<setting>}, else {@code
@@ -104,6 +109,9 @@ public final class Workers implements AutoCloseable {
     private TaskRunnerConfigurer glueRunner;
     private final List<Object> taskObjects = new ArrayList<>();
     private final List<Object> definedTaskObjects = new ArrayList<>();
+    /** The tasks of the workflow classes themselves that no object above has, each with the object that runs it. */
+    private final Map<Method, Object> ownTasks = new LinkedHashMap<>();
+    private boolean discoverTasks = true;
     private String workerId;
     private boolean devMode;
     private boolean discovery = true;
@@ -209,6 +217,18 @@ public final class Workers implements AutoCloseable {
         return this;
     }
 
+    /**
+     * Whether the {@code @WorkerTask} methods of a workflow class run here too. On by default: the
+     * class is then all there is to register, and its tasks run on an instance created for them. A
+     * task that an object given to {@link #tasks} or {@link #taskDefinitions} has runs on that object
+     * instead. Off, for a process that hosts the workflow and leaves its tasks to another.
+     */
+    public Workers discoverTasks(boolean discoverTasks) {
+        this.discoverTasks = discoverTasks;
+        return this;
+    }
+
+    /** Workflow classes. Their own {@code @WorkerTask} methods run here too: see {@link #discoverTasks}. */
     public Workers workflows(Class<?>... types) {
         for (Class<?> t : types) {
             for (WorkflowSpec spec : WorkflowSpec.of(t)) {
@@ -230,6 +250,13 @@ public final class Workers implements AutoCloseable {
 
     /** Objects with {@code @WorkerTask} methods. */
     public Workers tasks(Object... objects) {
+        for (Object o : objects) {
+            if (o instanceof org.conductoross.conductor.sdk.internal.WorkflowStubs.Stub) {
+                String name = o.getClass().getSuperclass().getSimpleName();
+                throw new IllegalArgumentException("this " + name + " is a workflow stub, which cannot run tasks: pass"
+                        + " an object made with new " + name + "(...)");
+            }
+        }
         taskObjects.addAll(List.of(objects));
         return this;
     }
@@ -251,7 +278,7 @@ public final class Workers implements AutoCloseable {
      * an error for each failed attempt. A workflow class that cannot be created fails here, since
      * that is a fault in the code that no retry fixes.
      */
-    public Workers start() {
+    public Workers init() {
         if (started) {
             throw new IllegalStateException("these workers were already started: make new ones with Conductor.workflows(..)");
         }
@@ -299,10 +326,13 @@ public final class Workers implements AutoCloseable {
         for (Map.Entry<String, WorkflowSpec> e : specsByCodeType.entrySet()) {
             resolved.put(e.getKey(), resolve(e.getValue()));
         }
+        if (discoverTasks) {
+            findOwnTasks();
+        }
         running = true;
         registrar = Thread.ofVirtual().name("conductor-register").start(this::registerUntilDone);
         int tasks = 0;
-        if (!taskObjects.isEmpty()) {
+        if (!taskObjects.isEmpty() || !ownTasks.isEmpty()) {
             taskExecutor = new AnnotatedWorkerExecutor(taskClient, new TaskSettings());
             // the tasks this host runs are recorded under its worker id, as its workflow code is
             taskExecutor.setWorkerIdentity(workerId);
@@ -312,6 +342,12 @@ public final class Workers implements AutoCloseable {
                     taskExecutor.addMethod(m.getAnnotation(WorkerTask.class), m, o);
                     tasks++;
                 }
+            }
+            for (Map.Entry<Method, Object> own : ownTasks.entrySet()) {
+                Method m = own.getKey();
+                m.setAccessible(true);
+                taskExecutor.addMethod(m.getAnnotation(WorkerTask.class), m, own.getValue());
+                tasks++;
             }
             taskExecutor.startPolling();
         }
@@ -364,6 +400,37 @@ public final class Workers implements AutoCloseable {
         LOGGER.info("Hosting workflows {} and {} tasks as {}{}", specsByCodeType.keySet(), tasks, workerId,
                 pinDomain == null ? "" : "; executions stay in memory between continuations, pinned to domain " + pinDomain);
         return this;
+    }
+
+    /** Finds the tasks of the workflow classes that no registered object has, and creates the objects to run them. */
+    private void findOwnTasks() {
+        List<Object> registered = new ArrayList<>(taskObjects);
+        registered.addAll(definedTaskObjects);
+        Map<String, Method> taken = new LinkedHashMap<>();
+        registered.forEach(o -> TaskStubs.workerMethods(o.getClass()).forEach(taken::putIfAbsent));
+        Set<Class<?>> types = new LinkedHashSet<>();
+        specsByCodeType.values().forEach(spec -> types.add(spec.type));
+        for (Class<?> type : types) {
+            if (registered.stream().anyMatch(type::isInstance)) {
+                continue; // its tasks run on that one
+            }
+            Object object = null;
+            for (Map.Entry<String, Method> task : TaskStubs.workerMethods(type).entrySet()) {
+                Method other = taken.putIfAbsent(task.getKey(), task.getValue());
+                if (other != null) {
+                    if (!other.equals(task.getValue())) {
+                        LOGGER.warn("Task {} of {} runs as {}.{}, which was registered first", task.getKey(), type.getName(),
+                                other.getDeclaringClass().getName(), other.getName());
+                    }
+                    continue;
+                }
+                if (object == null) {
+                    object = TaskStubs.newTaskObject(type, p -> registered.stream()
+                            .filter(p.getType()::isInstance).findFirst().orElse(null));
+                }
+                ownTasks.put(task.getValue(), object);
+            }
+        }
     }
 
     /**
@@ -566,10 +633,27 @@ public final class Workers implements AutoCloseable {
         return Math.max(1, value == null ? CONTINUATION_BATCH : Integer.parseInt(value));
     }
 
+    /**
+     * Holds an execution whose definition, as it was when the execution started, is not what this
+     * code is. {@code conductor.workflow.<name>.strictDefinition=false} (or {@code
+     * conductor.workflow.all.}) logs the difference instead, and leaves it to replay to find whether
+     * the execution can go on.
+     */
+    private void checkDefinition(WorkflowSpec spec, Execution exec) {
+        String difference = StartedDefinition.difference(spec, exec);
+        if (difference == null) {
+            return;
+        }
+        if (!"false".equalsIgnoreCase(setting(spec, "strictDefinition"))) {
+            throw new NonDeterminismException(difference);
+        }
+        LOGGER.warn("Execution {} goes on, since strictDefinition is false. {}", exec.workflowId, difference);
+    }
+
     /** A workflow's settings, read and checked once, when the host starts. */
     record Settings(long parkMillis, int maxParked) {}
 
-    /** The settings of each hosted code type, as {@link #start()} read them. */
+    /** The settings of each hosted code type, as {@link #init()} read them. */
     private final Map<String, Settings> resolved = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
@@ -709,7 +793,7 @@ public final class Workers implements AutoCloseable {
     /**
      * Waits, up to {@code max}, for this host to register its definitions when it hosts
      * {@code spec} and has not registered yet; returns at once otherwise. A start in the same
-     * process right after {@link #start()} would otherwise find no definition.
+     * process right after {@link #init()} would otherwise find no definition.
      */
     void awaitRegistered(WorkflowSpec spec, Duration max) {
         boolean hosted = specsByCodeType.values().stream()
@@ -727,7 +811,7 @@ public final class Workers implements AutoCloseable {
         return specsByCodeType.values().stream().filter(s -> s.type == type).findFirst();
     }
 
-    /** Whether the definitions have been registered since {@link #start()}. */
+    /** Whether the definitions have been registered since {@link #init()}. */
     boolean isRegistered() {
         return registered;
     }
@@ -742,6 +826,7 @@ public final class Workers implements AutoCloseable {
             try {
                 List<Object> defined = new ArrayList<>(taskObjects);
                 defined.addAll(definedTaskObjects);
+                defined.addAll(new LinkedHashSet<>(ownTasks.values())); // last: a task is defined by the first that has it
                 Map<WorkflowSpec, Map<String, Object>> compiledDefs = new java.util.IdentityHashMap<>();
                 compiled.values().forEach(c -> compiledDefs.put(c.spec, c.definition));
                 Registration.register(conductor.client(), specsByCodeType.values(), defined,
@@ -879,6 +964,7 @@ public final class Workers implements AutoCloseable {
             if (outcome == null) {
                 Execution exec = fetch(workflowId);
                 snapshot = () -> describe(exec, lane, n);
+                checkDefinition(spec, exec);
                 replayer = new Replayer(spec, spec.newInstance(), exec);
                 outcome = replayer.begin(lane, n);
                 parked.replayed.incrementAndGet();
@@ -1182,7 +1268,7 @@ public final class Workers implements AutoCloseable {
     }
 
     private Execution fetch(String workflowId) {
-        return new Execution(Http.getMap(conductor.client(), "/workflow/" + workflowId, Map.of("includeTasks", "true")));
+        return new Execution(conductor.client().get("/workflow/" + workflowId, Map.of("includeTasks", "true"), new TypeReference<Map<String, Object>>() {}));
     }
 
     private TaskResult result(Task task, TaskResult.Status status, Map<String, Object> output, String reason) {

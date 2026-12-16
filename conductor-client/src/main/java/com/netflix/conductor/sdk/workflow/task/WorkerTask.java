@@ -40,12 +40,12 @@ public @interface WorkerTask {
 
     /**
      * Retries after a failure, registered with the task definition when the native workflow host
-     * ({@code Workers.start}, {@code Conductor.register}) registers it; -1 keeps the default.
+     * ({@code Workers.start}, {@code Conductor.register}) registers it; -1 keeps the default, 3.
      * Workers started otherwise register nothing.
      */
     int retryCount() default -1;
 
-    /** Seconds between retries, registered with the task definition; -1 keeps the default. */
+    /** Seconds between retries, registered with the task definition; -1 keeps the default, 60. */
     int retryDelaySeconds() default -1;
 
     /** Seconds a worker may hold the task before it is rescheduled; 0 keeps the default. */

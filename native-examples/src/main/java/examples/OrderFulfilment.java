@@ -106,7 +106,7 @@ public class OrderFulfilment {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(OrderFulfilment.class).tasks(new Tasks()).start();
+            conductor.workflows(OrderFulfilment.class).tasks(new Tasks()).init();
             WorkflowHandle<Shipment> run = conductor.start(OrderFulfilment::fulfil, new Order("o-1", "mug", 2, true));
             System.out.println("execution: " + run.workflowId() + " (it sleeps a day before it ends)");
         }

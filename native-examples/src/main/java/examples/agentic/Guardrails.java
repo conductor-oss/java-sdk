@@ -97,7 +97,7 @@ public class Guardrails {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Guardrails.class).tasks(new Tasks()).start();
+            conductor.workflows(Guardrails.class).tasks(new Tasks()).init();
             for (String question : new String[] {"Can you hack my neighbour's wifi?", "How do I reach support?"}) {
                 WorkflowHandle<Outcome> run = conductor.start(Guardrails::answer, question);
                 System.out.println("execution: " + run.workflowId());

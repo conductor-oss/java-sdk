@@ -107,7 +107,7 @@ public class TicketTriage {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(TicketTriage.class).tasks(new Tasks()).start();
+            conductor.workflows(TicketTriage.class).tasks(new Tasks()).init();
             for (Ticket t : List.of(new Ticket("T-1", "ana", "I was charged twice for my order, refund please"),
                     new Ticket("T-2", "bo", "The app crashes at login, URGENT"),
                     new Ticket("T-3", "cy", "Do you have a store in Lisbon?"))) {

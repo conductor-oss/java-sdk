@@ -77,7 +77,7 @@ public class Reflection {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Reflection.class).start();
+            conductor.workflows(Reflection.class).init();
             WorkflowHandle<Result> run = conductor.start(Reflection::write, "Explain durable workflows in one sentence.");
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));

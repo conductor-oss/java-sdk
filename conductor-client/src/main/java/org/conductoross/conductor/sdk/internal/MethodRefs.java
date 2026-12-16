@@ -96,7 +96,7 @@ public final class MethodRefs {
         return type.getMethod(name, parameters);
     }
 
-    private static SerializedLambda serialized(Serializable ref) {
+    static SerializedLambda serialized(Serializable ref) {
         try {
             Method writeReplace = ref.getClass().getDeclaredMethod("writeReplace");
             writeReplace.setAccessible(true);

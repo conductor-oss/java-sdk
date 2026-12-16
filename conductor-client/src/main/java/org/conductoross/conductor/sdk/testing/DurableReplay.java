@@ -23,6 +23,7 @@ import org.conductoross.conductor.sdk.NonDeterminismException;
 import org.conductoross.conductor.sdk.internal.Execution;
 import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.Replayer;
+import org.conductoross.conductor.sdk.internal.StartedDefinition;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 
 import tools.jackson.core.JacksonException;
@@ -37,6 +38,10 @@ import tools.jackson.core.JacksonException;
  * <p>It fails when the code calls a task the recording does not have at that point, takes another
  * arm of a plain {@code if}, drops a {@code switchOn} case with no {@code otherwise} that the
  * execution took, or renames a task or a {@code once} the execution already recorded.
+ *
+ * <p>The code is first compared with the definition the execution started with, as a worker does:
+ * other calls fail it, wherever they are. An execution exported without that definition, or with
+ * {@code conductor.workflow.<name>.strictDefinition=false} as a system property, is only replayed.
  *
  * <p>Replay matches a call by its task and by how many calls of that task came before, never by
  * its input. So some changes before the point an execution has reached pass the check and give a
@@ -79,6 +84,12 @@ public final class DurableReplay {
                     .orElseThrow(() -> new AssertionError(workflowClass.getSimpleName() + " has no @Workflow " + name
                             + " version " + version + ": executions recorded on version " + version
                             + " need a host of that version"));
+        }
+        String setting = System.getProperty("conductor.workflow." + spec.name + ".strictDefinition",
+                System.getProperty("conductor.workflow.all.strictDefinition"));
+        String difference = "false".equalsIgnoreCase(setting) ? null : StartedDefinition.difference(spec, exec);
+        if (difference != null) {
+            throw new AssertionError("the code no longer matches execution " + exec.workflowId + ": " + difference);
         }
         Object instance = factory != null ? factory.get() : spec.newInstance();
         try {

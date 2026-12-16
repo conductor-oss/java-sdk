@@ -110,7 +110,7 @@ public class SupportAgent {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(SupportAgent.class).tasks(new Tasks()).start();
+            conductor.workflows(SupportAgent.class).tasks(new Tasks()).init();
             Question question = new Question("ana", "Where is order 1042? It arrived broken, I want a refund.");
             WorkflowHandle<Answer> run = conductor.start(SupportAgent::answer, question);
             System.out.println("execution: " + run.workflowId());

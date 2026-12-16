@@ -222,7 +222,7 @@ public class CodingAgent {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(CodingAgent.class).tasks(new Workspace()).start();
+            conductor.workflows(CodingAgent.class).tasks(new Workspace()).init();
             Assignment assignment = new Assignment("Write a Java class with a static method that reverses a string,"
                     + " and a main that prints it for \"conductor\".", "feature/reverse",
                     System.getenv().getOrDefault("CODER_MODEL", MODEL));

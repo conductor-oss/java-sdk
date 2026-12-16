@@ -69,7 +69,7 @@ class WorkflowSettingsTest {
     }
 
     private Map<String, Integer> threadCounts() {
-        Workers host = conductor.workflows(Tuned.class, Plain.class).settings(settings::get).start();
+        Workers host = conductor.workflows(Tuned.class, Plain.class).settings(settings::get).init();
         try {
             return host.workflowRunner().getTaskThreadCount();
         } finally {

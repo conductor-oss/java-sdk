@@ -83,7 +83,7 @@ class ConcurrentStartTest {
 
     @Test
     void aStartWaitingForRegistrationIsNotBrokenByAnotherThreadAddingWorkers() throws Exception {
-        Workers first = conductor.workflows(First.class).start(); // registering: the server has not answered
+        Workers first = conductor.workflows(First.class).init(); // registering: the server has not answered
 
         // a start in the same process waits for that registration...
         CompletableFuture<String> started = CompletableFuture.supplyAsync(

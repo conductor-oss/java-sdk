@@ -48,6 +48,8 @@ import org.conductoross.conductor.sdk.Functions.Fn2;
 import org.conductoross.conductor.sdk.Functions.Fn3;
 import org.conductoross.conductor.sdk.Functions.Fn4;
 import org.conductoross.conductor.sdk.Functions.Pred;
+import org.conductoross.conductor.sdk.Functions.VoidWorkflowCall;
+import org.conductoross.conductor.sdk.Functions.WorkflowCall;
 import org.conductoross.conductor.sdk.internal.ActionCase;
 import org.conductoross.conductor.sdk.internal.CodeLoops;
 import org.conductoross.conductor.sdk.internal.Command;
@@ -57,16 +59,19 @@ import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.TaskStubs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
+import org.conductoross.conductor.sdk.internal.WorkflowStubs;
 
 import com.netflix.conductor.client.http.ConductorClient;
+
+import tools.jackson.core.type.TypeReference;
 
 /**
  * Native workflows for Conductor.
  *
  * <p>Inside a {@link Workflow} method, a call to a {@code @WorkerTask} method of a task class the
- * workflow takes in its constructor, and the static methods of this class, are the workflow's
- * calls to the server: each one becomes a task in the execution's graph. Everything else in the
- * method is ordinary Java. Import the static methods statically:
+ * workflow takes in its constructor, or of the workflow's own class, and the static methods of this
+ * class, are the workflow's calls to the server: each one becomes a task in the execution's graph.
+ * Everything else in the method is ordinary Java. Import the static methods statically:
  *
  * <pre>{@code
  * import static Conductor.*;
@@ -592,7 +597,7 @@ public final class Conductor implements AutoCloseable {
 
     /**
      * Registers the definitions of these workflow classes, and their schedules, without starting
-     * workers: for a deploy step that publishes what a build contains. {@link Workers#start()}
+     * workers: for a deploy step that publishes what a build contains. {@link Workers#init()}
      * does the same on start-up. Each workflow's continuation lease is read as a host reads it,
      * from the system properties ({@code conductor.workflow.<name>.continuationTimeout}).
      */
@@ -697,6 +702,145 @@ public final class Conductor implements AutoCloseable {
     }
 
     /**
+     * A stub of a workflow class, to start its workflows by calling their methods. A call starts an
+     * execution on the server, waits for it to finish and returns its result:
+     *
+     * <pre>{@code
+     * MoneyTransfer transfers = conductor.workflowStub(MoneyTransfer.class);
+     * String id = transfers.transferMoney("a", "b", amount);                          // waits
+     * WorkflowHandle<String> h = conductor.start(() -> transfers.transferMoney("a", "b", amount)); // does not
+     * }</pre>
+     *
+     * <p>Use the stub, not an object made with {@code new}: that one is an ordinary object, whose
+     * workflow method runs in the caller's thread without Conductor. The stub is a generated
+     * subclass, made without running the constructor, so neither the class nor its workflow methods
+     * can be final. It can be shared between threads. Only its {@code @Workflow} methods can be
+     * called; signals, updates and queries go through the {@link WorkflowHandle}. It is for client
+     * code: workflow code runs another workflow with {@code child}.
+     *
+     * <p>A call waits for as long as the execution runs: {@link #workflowStub(Class, Duration)} sets
+     * a limit. It throws what {@link WorkflowHandle#result} throws. Each call starts a new execution,
+     * so a call repeated after a failure or a timeout does the work again.
+     */
+    public <T> T workflowStub(Class<T> workflowClass) {
+        return newWorkflowStub(workflowClass, null);
+    }
+
+    /**
+     * As {@link #workflowStub(Class)}, with a limit on how long a call waits. A call that reaches it
+     * throws {@link WorkflowTimeoutException}, which has the execution's id; the execution keeps
+     * running.
+     */
+    public <T> T workflowStub(Class<T> workflowClass, Duration timeout) {
+        return newWorkflowStub(workflowClass, Objects.requireNonNull(timeout, "timeout"));
+    }
+
+    private <T> T newWorkflowStub(Class<T> workflowClass, Duration timeout) {
+        return WorkflowStubs.stub(workflowClass, (method, args) -> {
+            StubStart start = STUB_START.get();
+            if (start == null) {
+                return new StubCall(this, method).startWith(args).await(timeout);
+            }
+            return start.start(this, method, args);
+        });
+    }
+
+    /** The {@link #start(WorkflowCall)} running in this thread: a stub called in it starts and does not wait. */
+    private static final ThreadLocal<StubStart> STUB_START = new ThreadLocal<>();
+
+    /** A start of one workflow by a call of its stub. */
+    private static final class StubStart {
+        private final Conductor conductor;
+        private WorkflowHandle<Object> handle;
+        private Object placeholder;
+
+        StubStart(Conductor conductor) {
+            this.conductor = conductor;
+        }
+
+        Object start(Conductor owner, Method method, Object[] args) {
+            if (owner != conductor) {
+                throw new IllegalArgumentException("the workflow stub was made by another Conductor: start it with that one");
+            }
+            if (handle != null) {
+                throw new IllegalStateException("start(() -> ...) takes one workflow call, and this is a second: "
+                        + method.getDeclaringClass().getSimpleName() + "." + method.getName()
+                        + " was not started. The first is running as execution " + handle.workflowId());
+            }
+            handle = new StubCall(conductor, method).startWith(args);
+            placeholder = WorkflowStubs.noResult(method);
+            return placeholder;
+        }
+    }
+
+    /** The start of an execution by a stub, with no options. */
+    private static final class StubCall extends StartOptions<StubCall, Object> {
+        StubCall(Conductor conductor, Method method) {
+            super(conductor, method);
+        }
+    }
+
+    /**
+     * Starts an execution by a call of a {@link #workflowStub workflow stub}, and returns its handle
+     * without waiting for the result:
+     *
+     * <pre>{@code
+     * WorkflowHandle<String> handle = conductor.start(() -> transfers.transferMoney("a", "b", amount));
+     * }</pre>
+     *
+     * <p>The lambda runs at once, in this thread, and makes the one call, with nothing done to what
+     * it returns, since there is no result yet. An object made with {@code new} in place of the stub
+     * is refused before anything runs, when the lambda takes it from a local variable or from a
+     * field of its class.
+     */
+    public <R> WorkflowHandle<R> start(WorkflowCall<R> call) {
+        return startByStub(call, call);
+    }
+
+    /** As {@link #start(WorkflowCall)}, for a workflow that returns nothing. */
+    public WorkflowHandle<Void> start(VoidWorkflowCall call) {
+        return startByStub(call, () -> {
+            call.call();
+            return null;
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private <R> WorkflowHandle<R> startByStub(java.io.Serializable lambda, WorkflowCall<?> call) {
+        WorkflowStubs.refuseRealWorkflows(lambda);
+        StubStart outer = STUB_START.get(); // a start in the arguments of the call of another
+        StubStart start = new StubStart(this);
+        STUB_START.set(start);
+        Object returned;
+        try {
+            returned = call.call();
+        } catch (Exception e) {
+            if (start.handle != null) {
+                throw new IllegalStateException("start(() -> ...) failed after it started execution "
+                        + start.handle.workflowId() + ", which is running: " + e.getMessage(), e);
+            }
+            throw e instanceof RuntimeException unchecked ? unchecked : new IllegalStateException(e);
+        } finally {
+            if (outer == null) {
+                STUB_START.remove();
+            } else {
+                STUB_START.set(outer);
+            }
+        }
+        if (start.handle == null) {
+            throw new IllegalStateException("start(() -> ...) started no workflow: the lambda must call a @Workflow"
+                    + " method of a stub from conductor.workflowStub(...)");
+        }
+        if (!(lambda instanceof VoidWorkflowCall)
+                && !Objects.equals(returned, start.placeholder)) {
+            throw new IllegalStateException("the lambda of start(() -> ...) changed the result of the workflow call,"
+                    + " which has none yet: make only the call. It started execution " + start.handle.workflowId()
+                    + ", which is running");
+        }
+        return (WorkflowHandle<R>) start.handle;
+    }
+
+    /**
      * A new execution with start options, started by {@link StartBuilder#start(Object)}: {@code
      * newExecution(Order::process).correlationId("o-1").start(order)}.
      */
@@ -747,6 +891,34 @@ public final class Conductor implements AutoCloseable {
     /** Starts an execution of a workflow of four parameters and waits for its result. */
     public <T, A, B, C, D, R> R execute(Fn4<T, A, B, C, D, R> workflow, A a, B b, C c, D d, Duration timeout) {
         return start(workflow, a, b, c, d).result(timeout);
+    }
+
+    /**
+     * Searches for the executions of a workflow, newest first: {@code
+     * search(Orders::process).status(RUNNING).list()}. See {@link WorkflowSearch}.
+     */
+    public <T, A, R> WorkflowSearch<R> search(Fn1<T, A, R> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** Searches for the executions of a workflow that takes no input. */
+    public <T, R> WorkflowSearch<R> search(Fn0<T, R> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** Searches for the executions of a workflow of two parameters. */
+    public <T, A, B, R> WorkflowSearch<R> search(Fn2<T, A, B, R> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** Searches for the executions of a workflow of three parameters. */
+    public <T, A, B, C, R> WorkflowSearch<R> search(Fn3<T, A, B, C, R> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** Searches for the executions of a workflow of four parameters. */
+    public <T, A, B, C, D, R> WorkflowSearch<R> search(Fn4<T, A, B, C, D, R> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
     }
 
     /** Attaches to an existing execution of a {@code @Workflow} method. */
@@ -959,7 +1131,7 @@ public final class Conductor implements AutoCloseable {
             // a start is never repeated, with a key or without: when its answer is lost the server
             // may have created the execution, and Conductor's start ignores the key, so a repeat
             // would create a second one
-            String id = Http.post(conductor.client, "/workflow", request, String.class);
+            String id = conductor.client.post("/workflow", request, new TypeReference<String>() {});
             return new WorkflowHandle<>(conductor, id, method.getGenericReturnType());
         }
 

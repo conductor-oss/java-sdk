@@ -85,7 +85,7 @@ public class Timers {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Timers.class).tasks(new Tasks()).start();
+            conductor.workflows(Timers.class).tasks(new Tasks()).init();
 
             WorkflowHandle<List<String>> run = conductor.start(Timers::remind, new Trial("ana", 3, 2));
             System.out.println("execution: " + run.workflowId());

@@ -50,7 +50,7 @@ public class MethodRefTask {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(ShipRef.class).tasks(new Tasks()).start();
+            conductor.workflows(ShipRef.class).tasks(new Tasks()).init();
             WorkflowHandle<Integer> run = conductor.start(ShipRef::ship, List.of("book", "lamp", "mug"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));

@@ -32,6 +32,18 @@ Outside Spring a workflow constructor may take only task classes; anything else 
 `conductor.workflows(Type.class, factory)`, whose factory gets the task stubs from
 `Conductor.stub(OrderTasks.class)`. In Spring other parameters are injected.
 
+**One class for both.** A workflow class can have `@WorkerTask` methods of its own, and its workflow
+calls them directly: `withdraw(amount)`. The SDK creates such a workflow as an instance of a
+generated subclass whose task methods schedule their tasks; its constructor runs and its fields are
+its own. The class, its constructor and its task methods must be open to a subclass: a final class,
+a private constructor, or a private, static or final task method fails when the workflow is hosted.
+So does a factory, whose instances are not of the subclass. Registering the class is enough:
+`conductor.workflows(MoneyTransfer.class).init()` finds its tasks and runs them on an ordinary
+instance created for them. An object given to `.tasks(...)` that has the same task runs it instead,
+which is how a test passes a mock, or an application an instance it set up itself.
+`.discoverTasks(false)` (in Spring, `conductor.workflows.discover-tasks=false`) hosts the workflow
+and leaves its tasks to another process.
+
 **The one sentence:** every static call imported from `Conductor` goes to the server and shows in
 the graph; everything else is just Java.
 
@@ -121,6 +133,11 @@ running, shows why on the execution page, and continues when a compatible build 
 discovery and switch previews read the compiled code and run nothing; `workers.discovery(false)`
 leaves the graph out of the registered definition.
 
+An execution keeps, in `metadata.native.graph` of its definition, the graph its code had when it
+started. A worker whose code has another graph holds the execution and names the difference, so
+changed code needs a new `@Workflow` version while executions run
+(`conductor.workflow.<name>.strictDefinition=false` relaxes this: determinism.md, rule 7).
+
 The `switch` on the payment method is plain Java, and because its arms call the server the
 execution shows it as a SWITCH, `switch_paymentMethod`: every arm, the one taken, and what the
 others would have called (see Plain ifs and switches below). The fraud check returns without a
@@ -141,7 +158,7 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 
 | Call in workflow code | Server task | Wakes the code |
 |---|---|---|
-| `tasks.method(args...)` on a task stub | SIMPLE, named by `@WorkerTask`; retried per its definition (3 retries, exponential backoff by default), then marked optional so a final failure reaches the code | when the task completes, or fails after its retries |
+| `tasks.method(args...)` on a task stub | SIMPLE, named by `@WorkerTask`; retried per its definition (by default 3 retries, 60 seconds apart, as a task of any Conductor workflow), then marked optional so a final failure reaches the code | when the task completes, or fails after its retries |
 | `task(name).input(...).as(T)` | SIMPLE, name chosen at runtime | when the task completes |
 | `once(name, () -> ...)` | none; the value is recorded (`recorded`) on the continuation marker of the task the code pauses on next | never; runs in place |
 | an `if` or `switch` whose arms call the server | SWITCH named after what it decides on (`if_flagged`, `switch_paymentMethod`; `native-code` on `switchCaseValue`). An `if` has the case `true` and its else as the default case (`if (!approved)` has the case `false`: the key is the value of what it is named after); a `switch` has a case per arm, keyed by its labels (`CARD`, `odd`, `even,zero`), and `default`. The arm taken holds the calls it made; the others show what they would call, as previews. Read from the compiled code; see Plain ifs and switches | never by itself; the arm's calls wake the code as usual |
@@ -229,6 +246,16 @@ cd order-service && ./mvnw -q compile exec:java
   return value or with a `WorkflowFailedException`. One thread per `Conductor` checks every pending
   future; cancelling one only stops waiting. Closing a `Conductor` stops its workers and cancels
   the futures still waiting; the client stays its creator's to shut down.
+- A workflow can also be started by calling its method, on a stub: `MoneyTransfer transfers =
+  conductor.workflowStub(MoneyTransfer.class)`. `transfers.transferMoney(a, b, amount)` starts an
+  execution, waits for it and returns its result; `conductor.start(() -> transfers.transferMoney(a,
+  b, amount))` starts one and returns its `WorkflowHandle` at once, for a workflow that runs long.
+  The wait has no limit unless `workflowStub(Type.class, timeout)` sets one. Each call starts a new
+  execution, so repeating one that timed out does the work again. The stub is a generated
+  subclass, as a task stub is: the class and its workflow methods cannot be final. An object made
+  with `new` is an ordinary object whose workflow method runs in the caller's thread, without
+  Conductor; `start(() -> ...)` refuses one it finds in a captured variable or a field. A stub is
+  for client code: called in workflow code it throws, and `child` is the call to use there.
 - A server that is down never fails the application. `start()` returns at once; the definitions
   are registered in the background, retried for as long as it takes with waits of 1, 2, 4...
   seconds up to a minute (randomised, so that many hosts do not retry in step), and each failed
@@ -240,11 +267,34 @@ cd order-service && ./mvnw -q compile exec:java
   under the application's packages, found as JPA entities are. A workflow class need not be a
   bean; each replay gets a new instance, with task stubs (below) for its task-class constructor
   parameters and other parameters and `@Autowired` fields injected from the context.
+  Where a workflow class is injected, it is as a stub: `orders.process(order)` starts an execution
+  and waits for its result, for at most `conductor.workflows.call-timeout` when that is set, and
+  `conductor.start(() -> orders.process(order))` returns its handle. This holds for a class that
+  is a `@Component` too, whose object then only runs its `@WorkerTask` methods, and in a service
+  that hosts no workflows. A `@Bean` method that returns `conductor.workflowStub(Type.class,
+  timeout)` gives one class a timeout of its own.
   `@WorkerTask` beans stay on the starter's worker executor (one poller per task); the starter also registers their task definitions. Hosting
   starts when the application has started and stops before the context closes;
   `conductor.workflows.enabled=false` turns it off in a service that only starts workflows.
   Example: `native-examples-spring`. Planned: `spring-boot-devtools` hot restart with in-flight
   executions surviving it. The build sets `-parameters`.
+- Finding executions: `conductor.search(OrderService::processOrder).status(RUNNING).startedAfter(t)
+  .limit(20).list()` gives typed `WorkflowHandle`s, newest first, and `.count()` how many there are.
+  It has only conditions the server indexes: status, correlation id, start time, and the text of the
+  input and output. A server ignores a condition on anything else, `@Variable`s included, and answers
+  with executions that do not match it, so there is no such condition to give; `query` reads the
+  variables of an execution found.
+- Managing one: a handle has `pause()`, `resume()` and `terminate(reason)` for a running execution,
+  `retry()` for one that failed (on from the failed task, or from where the code threw), and
+  `restart()` and `rerunFrom(taskReferenceName)` for one that has ended. Pause, resume and terminate
+  are tried again when the server gives no answer, three more times at most, after 2, 4 and 8
+  seconds (the `ConductorClient`'s `retryWaits`, which every client of it shares); retry, restart and rerun are sent once, since a
+  repeat would run tasks twice. A restart runs the code
+  registered now for the execution's version from its start; a rerun keeps what was recorded before
+  the task. The server refuses signals and updates for a paused execution. The
+  in-memory test server serves the search and all of these, and a `TestRun` has `pause()`,
+  `resume()`, `retry()`, `restart()` and `rerunFrom(...)`; it refuses a rerun from a task in a fork or a loop,
+  which needs a Conductor server.
 - Existing users: a `@WorkerTask` class is already a task class. Add a `@Workflow` method that
   calls it. Nothing else changes.
 
@@ -363,6 +413,7 @@ cd order-service && ./mvnw -q compile exec:java
 | A task fails and nothing catches `TaskFailure` | the workflow fails with that reason; the task shows FAILED, the failure is one continuation later than a JSON workflow's |
 | A task fails inside an `async` lane and the lane does not catch it | `join(...)` and `get()` raise it in the caller |
 | An `async` block makes no server call | allowed; it is plain Java and never appears in the graph |
+| The code has other calls than the definition the execution started with | the execution is held with a message naming the first difference and both source lines, and continues when the build it started on is running |
 | Replay diverges | the execution is held with a message naming the call and its source line, and retried with backoff until a compatible build runs it |
 | `switchOn` value matches no case and there is no `otherwise` | the SWITCH is drawn with every case, then `WorkflowFailedException` at the call: the workflow fails with `switch <name> has no case for <value>` |
 | A task is called before `async` lanes are joined | both run; the code goes on and the lanes run on their own |
@@ -545,7 +596,7 @@ Measured against a server built from the conductor branch (`localhost`, SQLite):
 after 5.3 s in each of four runs, replaying once.
 
 **Failures.** A task the code waits on is first retried like any Conductor task: worker tasks
-three times with exponential backoff by default (`@WorkerTask(retryCount, retryDelaySeconds)`),
+three times, 60 seconds apart, by default (`@WorkerTask(retryCount, retryDelaySeconds)`),
 HTTP and LLM steps with the same policy (`http(ref).retries(count, delay)`). A worker that throws
 `NonRetryableException` is not retried. When retries are exhausted the task is FAILED in the UI
 and, because it is emitted as `optional`, the server schedules the lane's next continuation

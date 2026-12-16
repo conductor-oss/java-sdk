@@ -12,8 +12,6 @@
  */
 package com.netflix.conductor.client.spring;
 
-import java.util.Map;
-
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.AutoConfigureOrder;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -51,8 +49,12 @@ public class ConductorWorkerAutoConfiguration {
         if (beanNames.length > 0) {
             annotatedWorkerExecutor.setMetricsCollector(applicationContext.getBean(MetricsCollector.class));
         }
-        Map<String, Object> beans = applicationContext.getBeansWithAnnotation(Component.class);
-        beans.values().forEach(annotatedWorkerExecutor::addBean);
+        for (String name : applicationContext.getBeanNamesForAnnotation(Component.class)) {
+            // the stub of a workflow class has the class's annotations, and runs no tasks
+            if (!WorkflowStubRegistrar.isStub(applicationContext, name)) {
+                annotatedWorkerExecutor.addBean(applicationContext.getBean(name));
+            }
+        }
         annotatedWorkerExecutor.startPolling();
     }
 }

@@ -152,7 +152,7 @@ public final class Entries {
     /** Whether a stack frame's class is workflow code: not the SDK, the JDK, or a task stub. */
     static boolean isWorkflowCode(String className) {
         return !className.startsWith("org.conductoross.conductor.sdk.") && !className.startsWith("java.")
-                && !className.startsWith("jdk.") && !className.startsWith("sun.") && !TaskStubs.isStubClass(className);
+                && !className.startsWith("jdk.") && !className.startsWith("sun.") && !TaskStubs.isGenerated(className);
     }
 
     /**

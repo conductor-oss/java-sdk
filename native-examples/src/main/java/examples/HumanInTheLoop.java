@@ -100,7 +100,7 @@ public class HumanInTheLoop {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(HumanInTheLoop.class).tasks(new Tasks()).start();
+            conductor.workflows(HumanInTheLoop.class).tasks(new Tasks()).init();
 
             Expense expense = new Expense("EXP-7", "ana", "mia", 840, "conference travel");
             WorkflowHandle<String> run = conductor.start(HumanInTheLoop::approve, expense);

@@ -142,7 +142,7 @@ public class Loops {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Loops.class).tasks(new Tasks()).start();
+            conductor.workflows(Loops.class).tasks(new Tasks()).init();
 
             String id = "batch-" + System.currentTimeMillis();
             WorkflowHandle<Report> run = conductor.start(Loops::run, new Batch(id, List.of("mug", "tea", "plate")));

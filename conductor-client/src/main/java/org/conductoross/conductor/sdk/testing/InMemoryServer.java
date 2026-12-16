@@ -761,6 +761,32 @@ final class InMemoryServer implements AutoCloseable {
         if (path.equals("/workflow") && method.equals("POST")) {
             return Reply.text(call(() -> engine.start((Map<String, Object>) body)));
         }
+        if (path.equals("/workflow/search") && method.equals("GET")) {
+            int start = Integer.parseInt(query.getOrDefault("start", "0"));
+            int size = Integer.parseInt(query.getOrDefault("size", "100"));
+            return Reply.json(call(() -> engine.search(query.get("query"), query.get("freeText"), start, size)));
+        }
+        if (p.length == 3 && p[0].equals("workflow")
+                && (method + " " + p[2]).matches("PUT pause|PUT resume|POST restart|POST retry")) {
+            call(() -> {
+                switch (p[2]) {
+                    case "pause" -> engine.pause(p[1]);
+                    case "resume" -> engine.resume(p[1]);
+                    case "retry" -> engine.retry(p[1]);
+                    default -> engine.restart(p[1]);
+                }
+                return null;
+            });
+            return Reply.empty();
+        }
+        if (p.length == 3 && p[0].equals("workflow") && p[2].equals("rerun") && method.equals("POST")) {
+            Object from = body instanceof Map<?, ?> request ? request.get("reRunFromTaskId") : null;
+            call(() -> {
+                engine.rerun(p[1], from == null ? null : from.toString());
+                return null;
+            });
+            return Reply.text(p[1]);
+        }
         if (p.length == 2 && p[0].equals("workflow") && method.equals("GET")) {
             boolean tasks = !"false".equals(query.get("includeTasks"));
             if (tasks) {

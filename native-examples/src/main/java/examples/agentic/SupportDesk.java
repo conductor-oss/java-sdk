@@ -52,7 +52,7 @@ public class SupportDesk {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         Conductor conductor = Conductor.of(client);
-        conductor.workflows(SupportDesk.class).start();
+        conductor.workflows(SupportDesk.class).init();
 
         String agents = System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765");
         List<Ticket> inbox = List.of(

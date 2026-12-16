@@ -53,6 +53,16 @@ public final class Functions {
         R apply(A a);
     }
 
+    /** One call of a workflow stub, for {@link Conductor#start(WorkflowCall)}. */
+    public interface WorkflowCall<R> extends Serializable {
+        R call() throws Exception;
+    }
+
+    /** One call of a workflow stub, of a workflow that returns nothing. */
+    public interface VoidWorkflowCall extends Serializable {
+        void call() throws Exception;
+    }
+
     public interface Proc0<T> extends Serializable {
         void apply(T target);
     }

@@ -65,7 +65,7 @@ class CompiledFidelityTest {
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
                 .tasks(new Fixtures.Tasks())
-                .start();
+                .init();
         hosted.awaitDefinitions(workflows);
     }
 

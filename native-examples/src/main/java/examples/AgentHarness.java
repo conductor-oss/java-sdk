@@ -157,7 +157,7 @@ public class AgentHarness {
         ConductorClient client = ConductorClient.fromEnvironment();
         String stub = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(AgentHarness.class).start();
+            conductor.workflows(AgentHarness.class).init();
 
             Goal goal = new Goal("Plan a day out in Lisbon tomorrow, museum tickets included.", stub + "/mcp",
                     stub + "/.well-known/agent-card.json", 10);

@@ -13,25 +13,19 @@
 package com.netflix.conductor.client.spring;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.Workers;
-import org.conductoross.conductor.sdk.Workflow;
 import org.conductoross.conductor.sdk.internal.TaskStubs;
 import org.springframework.aop.support.AopUtils;
-import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.config.DependencyDescriptor;
-import org.springframework.boot.autoconfigure.AutoConfigurationPackages;
 import org.springframework.context.SmartLifecycle;
-import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
-import org.springframework.util.ClassUtils;
 import org.springframework.util.ReflectionUtils;
 
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
@@ -48,7 +42,12 @@ import lombok.extern.slf4j.Slf4j;
  * real task object is rejected, since its calls would run in the workflow on every replay. Task beans keep running on the worker auto-configuration's executor; this only
  * registers their task definitions, from the {@code @WorkerTask} attributes.
  *
- * <p>Properties under {@code conductor.workflows}: {@code worker-id} and {@code dev-mode}. Per
+ * <p>The {@code @WorkerTask} methods of a workflow class itself run here too, on an instance
+ * injected in the same way, unless the class is a bean, whose tasks the worker auto-configuration
+ * polls. Where a workflow class is injected, it is as a stub: see {@link WorkflowStubRegistrar}.
+ *
+ * <p>Properties under {@code conductor.workflows}: {@code worker-id}, {@code dev-mode} and {@code
+ * discover-tasks} ({@code false} leaves the workflow classes' own tasks to another process). Per
  * workflow, read from the environment: {@code conductor.workflow.<name>.<setting>}, or {@code
  * conductor.workflow.all.<setting>}, for the settings {@link Workers} reads.
  */
@@ -71,7 +70,7 @@ public class ConductorWorkflowHost implements SmartLifecycle {
     public void start() {
         Set<Class<?>> types = workflowTypes();
         if (types.isEmpty()) {
-            log.info("No @Workflow classes under {}", packages());
+            log.info("No @Workflow classes under {}", WorkflowStubRegistrar.packages(beanFactory));
             return;
         }
         Workers w = conductor.workflows();
@@ -82,8 +81,18 @@ public class ConductorWorkflowHost implements SmartLifecycle {
         w.settings(environment::getProperty);
         w.devMode(environment.getProperty("conductor.workflows.dev-mode", Boolean.class, false));
         types.forEach(type -> host(w, type));
-        w.taskDefinitions(taskBeans().toArray());
-        workers = w.start();
+        List<Object> taskBeans = taskBeans();
+        w.taskDefinitions(taskBeans.toArray());
+        if (environment.getProperty("conductor.workflows.discover-tasks", Boolean.class, true)) {
+            // a workflow class with tasks of its own that is not a bean: nothing else polls for them
+            types.stream()
+                    .filter(TaskStubs::isTaskType)
+                    .filter(type -> taskBeans.stream().noneMatch(type::isInstance))
+                    .forEach(type -> w.tasks(taskObject(type)));
+        } else {
+            w.discoverTasks(false);
+        }
+        workers = w.init();
     }
 
     @Override
@@ -110,28 +119,27 @@ public class ConductorWorkflowHost implements SmartLifecycle {
         });
     }
 
-    private List<String> packages() {
-        return AutoConfigurationPackages.has(beanFactory) ? AutoConfigurationPackages.get(beanFactory) : List.of();
+    /** An object to run a workflow class's own tasks on, with its dependencies, real task beans included. */
+    private <T> T taskObject(Class<T> type) {
+        T object = TaskStubs.newTaskObject(type, p -> TaskStubs.isTaskType(p.getType())
+                ? beanFactory.getBeanProvider(p.getType()).getIfAvailable()
+                : beanFactory.resolveDependency(new DependencyDescriptor(MethodParameter.forParameter(p), true), null));
+        beanFactory.autowireBean(object);
+        return object;
     }
 
     Set<Class<?>> workflowTypes() {
-        ClassPathScanningCandidateComponentProvider scanner =
-                new ClassPathScanningCandidateComponentProvider(false, environment);
-        scanner.addIncludeFilter((reader, factory) ->
-                reader.getAnnotationMetadata().hasAnnotatedMethods(Workflow.class.getName()));
-        Set<Class<?>> types = new LinkedHashSet<>();
-        for (String pkg : packages()) {
-            for (BeanDefinition candidate : scanner.findCandidateComponents(pkg)) {
-                types.add(ClassUtils.resolveClassName(candidate.getBeanClassName(), beanFactory.getBeanClassLoader()));
-            }
-        }
-        return types;
+        return WorkflowStubRegistrar.workflowTypes(beanFactory, environment).keySet();
     }
 
     /** The same beans the worker auto-configuration polls: components with {@code @WorkerTask} methods. */
     private List<Object> taskBeans() {
         List<Object> beans = new ArrayList<>();
-        for (Object bean : beanFactory.getBeansWithAnnotation(Component.class).values()) {
+        for (String name : beanFactory.getBeanNamesForAnnotation(Component.class)) {
+            if (WorkflowStubRegistrar.isStub(beanFactory, name)) {
+                continue;
+            }
+            Object bean = beanFactory.getBean(name);
             boolean[] found = {false};
             ReflectionUtils.doWithMethods(AopUtils.getTargetClass(bean),
                     m -> found[0] = true, m -> m.isAnnotationPresent(WorkerTask.class));

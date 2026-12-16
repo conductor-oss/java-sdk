@@ -48,6 +48,11 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
  * Task classes as a workflow sees them. A workflow takes its task classes as constructor
  * parameters and gets a stub for each: a subclass whose {@code @WorkerTask} methods schedule the
  * task instead of running the method. The real objects run on the workers.
+ *
+ * <p>A workflow class can have {@code @WorkerTask} methods too. Its instances are then of a
+ * generated subclass, whose task methods schedule the task in the same way, so the workflow calls
+ * them directly: {@code withdraw(amount)}. Unlike a stub, such an instance has the class's state:
+ * its constructor runs.
  */
 public final class TaskStubs {
 
@@ -71,8 +76,41 @@ public final class TaskStubs {
     /** Marks a stub. */
     public interface Stub {}
 
+    /** Marks a workflow instance whose own task methods schedule their tasks. */
+    public interface OwnTasks {}
+
+    /** The classes generated here: how each is named, and its interface. */
+    enum Kind {
+        /** A task class, for a workflow to call. */
+        TASKS("task stub", STUB_SUFFIX, Stub.class),
+        /** A workflow class, for a client to start: {@link WorkflowStubs}. */
+        CLIENT("workflow stub", WorkflowStubs.STUB_SUFFIX, WorkflowStubs.Stub.class),
+        /** A workflow class with tasks of its own, as a worker runs it. */
+        WORKFLOW("workflow", WORKFLOW_SUFFIX, OwnTasks.class);
+
+        private final String text;
+        private final String suffix;
+        private final Class<?> marker;
+
+        Kind(String text, String suffix, Class<?> marker) {
+            this.text = text;
+            this.suffix = suffix;
+            this.marker = marker;
+        }
+    }
+
     /** Ends the name of each stub class. */
     private static final String STUB_SUFFIX = "$$ConductorStub";
+
+    /** Ends the name of each class made for a workflow with tasks of its own. */
+    private static final String WORKFLOW_SUFFIX = "$$ConductorWorkflow";
+
+    private static final Map<Class<?>, Constructor<?>> WORKFLOW_TYPES = new ConcurrentHashMap<>();
+
+    /** Whether a stack frame's class is generated here: never the workflow's own code. */
+    static boolean isGenerated(String className) {
+        return isStubClass(className) || className.endsWith(WORKFLOW_SUFFIX);
+    }
 
     /** Whether a stack frame's class is a stub, which is never the workflow's own code. */
     public static boolean isStubClass(String className) {
@@ -112,7 +150,8 @@ public final class TaskStubs {
     /**
      * A new instance of a workflow class: through its no-argument constructor, or else its only
      * constructor, with a stub for each task-class parameter and {@code other} supplying the rest.
-     * The instance is then checked: see {@link #check}.
+     * When the class has {@code @WorkerTask} methods, the instance is of a subclass whose task
+     * methods schedule their tasks. The instance is then checked: see {@link #check}.
      */
     public static <T> T newWorkflow(Class<T> type, Function<Parameter, Object> other) {
         Constructor<?> constructor = constructorOf(type);
@@ -121,6 +160,28 @@ public final class TaskStubs {
         for (int i = 0; i < parameters.length; i++) {
             args[i] = isTaskType(parameters[i].getType()) ? stub(parameters[i].getType()) : other.apply(parameters[i]);
         }
+        return create(type, isTaskType(type) ? WORKFLOW_TYPES.computeIfAbsent(type, TaskStubs::workflowType) : constructor, args);
+    }
+
+    /**
+     * An ordinary instance of a workflow class with task methods of its own, for a worker to run them
+     * on. {@code supply} gives each constructor parameter; a task class it has nothing for (null) gets
+     * a stub, which fails if a task calls it, since only workflow code schedules tasks.
+     */
+    public static <T> T newTaskObject(Class<T> type, Function<Parameter, Object> supply) {
+        Constructor<?> constructor = constructorOf(type);
+        Parameter[] parameters = constructor.getParameters();
+        Object[] args = new Object[parameters.length];
+        for (int i = 0; i < parameters.length; i++) {
+            args[i] = supply.apply(parameters[i]);
+            if (args[i] == null && isTaskType(parameters[i].getType())) {
+                args[i] = stub(parameters[i].getType());
+            }
+        }
+        return create(type, constructor, args);
+    }
+
+    private static <T> T create(Class<T> type, Constructor<?> constructor, Object[] args) {
         try {
             constructor.setAccessible(true);
             return type.cast(constructor.newInstance(args));
@@ -142,9 +203,17 @@ public final class TaskStubs {
 
     /**
      * Fails when a field of a workflow instance holds a real task object: its calls would run the
-     * method in the workflow's code, again on each replay, instead of scheduling the task.
+     * method in the workflow's code, again on each replay, instead of scheduling the task. Fails
+     * too for an instance a factory made of a class with task methods of its own, for the same reason.
      */
     public static void check(Object workflow) {
+        if (isTaskType(workflow.getClass()) && !(workflow instanceof OwnTasks)) {
+            String name = workflow.getClass().getSimpleName();
+            throw new IllegalStateException(name + " has @WorkerTask methods of its own and was created by a factory, so"
+                    + " a call of them would run in the workflow on every replay: register it with"
+                    + " conductor.workflows(" + name + ".class), which creates it, or move its tasks to a class"
+                    + " its constructor takes");
+        }
         for (Class<?> c = workflow.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
             for (Field f : c.getDeclaredFields()) {
                 if (Modifier.isStatic(f.getModifiers()) || !isTaskType(f.getType())) {
@@ -198,19 +267,56 @@ public final class TaskStubs {
                 }
             }
         }
+        return define(type, Kind.TASKS);
+    }
+
+    /** The constructor of the subclass a worker creates for a workflow class with task methods of its own. */
+    private static Constructor<?> workflowType(Class<?> type) {
+        String why = ", so its workflow cannot call its own tasks: make it non-";
+        if (Modifier.isFinal(type.getModifiers())) {
+            throw new IllegalStateException(type.getName() + " is final" + why + "final");
+        }
+        if (type.isSealed()) {
+            throw new IllegalStateException(type.getName() + " is sealed" + why + "sealed");
+        }
+        for (Method m : workerMethods(type).values()) {
+            String modifier = Modifier.isPrivate(m.getModifiers()) ? "private"
+                    : Modifier.isStatic(m.getModifiers()) ? "static"
+                    : Modifier.isFinal(m.getModifiers()) ? "final" : null;
+            if (modifier != null) {
+                throw new IllegalStateException(m.getDeclaringClass().getSimpleName() + "." + m.getName() + " is "
+                        + modifier + why + modifier);
+            }
+        }
+        if (Modifier.isPrivate(constructorOf(type).getModifiers())) {
+            throw new IllegalStateException("the constructor of " + type.getName() + " is private" + why + "private");
+        }
+        return define(type, Kind.WORKFLOW);
+    }
+
+    /** The method a call of the stub method {@code index} of {@code type} reaches. */
+    static Method target(Class<?> type, int index) {
+        return STUBBED.get(type)[index].target();
+    }
+
+    /** Generates and loads a subclass of a task or workflow class, and gives the constructor to create it with. */
+    static Constructor<?> define(Class<?> type, Kind kind) {
         try {
             Class<?> stub = MethodHandles.privateLookupIn(type, MethodHandles.lookup())
-                    .defineClass(stubClass(type, STUBBED.get(type)));
-            // a stub holds no state: create it without running the task class's constructor
+                    .defineClass(stubClass(type, STUBBED.get(type), kind));
+            if (kind == Kind.WORKFLOW) {
+                return stub.getDeclaredConstructor(constructorOf(type).getParameterTypes());
+            }
+            // a stub has none of the class's state: create it without running the class's constructor
             @SuppressWarnings("removal")
             Constructor<?> constructor = sun.reflect.ReflectionFactory.getReflectionFactory()
                     .newConstructorForSerialization(stub, Object.class.getDeclaredConstructor());
             return constructor;
         } catch (IllegalAccessException e) {
-            throw new IllegalStateException("cannot create a task stub of " + type.getName() + ": its package "
+            throw new IllegalStateException("cannot create a " + kind.text + " of " + type.getName() + ": its package "
                     + type.getPackageName() + " is not open to the SDK", e);
         } catch (NoSuchMethodException | LinkageError e) {
-            throw new IllegalStateException("cannot create a task stub of " + type.getName(), e);
+            throw new IllegalStateException("cannot create a " + kind.text + " of " + type.getName(), e);
         }
     }
 
@@ -423,24 +529,51 @@ public final class TaskStubs {
      *     return (Integer) TaskStubs.call(Tasks.class, 2, new Object[] {id});
      * }
      * }</pre>
+     *
+     * A workflow's stub differs in two ways: it has the field and the method of {@link
+     * WorkflowStubs.Stub}, and its methods pass the stub itself to {@link WorkflowStubs#call}. The
+     * subclass of a workflow with tasks of its own overrides only those, and has the constructor of
+     * its class.
      */
-    private static byte[] stubClass(Class<?> type, Stubbed[] methods) {
+    private static byte[] stubClass(Class<?> type, Stubbed[] methods, Kind kind) {
+        boolean client = kind == Kind.CLIENT;
         String parent = Type.getInternalName(type);
-        String marker = Type.getInternalName(Stub.class);
+        String marker = Type.getInternalName(kind.marker);
+        String name = parent + kind.suffix;
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         cw.visit(
                 Opcodes.V17,
                 Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER,
-                parent + STUB_SUFFIX,
+                name,
                 null,
                 type.isInterface() ? "java/lang/Object" : parent,
                 type.isInterface() ? new String[] {parent, marker} : new String[] {marker});
+        if (kind == Kind.WORKFLOW) {
+            constructor(cw, parent, constructorOf(type));
+        }
+        if (client) {
+            String invoker = Type.getDescriptor(WorkflowStubs.Invoker.class);
+            cw.visitField(Opcodes.ACC_PUBLIC, WorkflowStubs.INVOKER, invoker, null, null).visitEnd();
+            MethodVisitor getter = cw.visitMethod(Opcodes.ACC_PUBLIC, WorkflowStubs.INVOKER, "()" + invoker, null, null);
+            getter.visitCode();
+            getter.visitVarInsn(Opcodes.ALOAD, 0);
+            getter.visitFieldInsn(Opcodes.GETFIELD, name, WorkflowStubs.INVOKER, invoker);
+            getter.visitInsn(Opcodes.ARETURN);
+            getter.visitMaxs(0, 0); // computed
+            getter.visitEnd();
+        }
         for (int index = 0; index < methods.length; index++) {
+            if (kind == Kind.WORKFLOW && !methods[index].target().isAnnotationPresent(WorkerTask.class)) {
+                continue;
+            }
             Method m = methods[index].overridden();
             int access = m.getModifiers() & (Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED)
                     | (m.isVarArgs() ? Opcodes.ACC_VARARGS : 0);
             MethodVisitor mv = cw.visitMethod(access, m.getName(), Type.getMethodDescriptor(m), null, null);
             mv.visitCode();
+            if (client) {
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+            }
             mv.visitLdcInsn(Type.getType(type));
             mv.visitLdcInsn(index);
             Type[] parameters = Type.getArgumentTypes(m);
@@ -457,9 +590,12 @@ public final class TaskStubs {
             }
             mv.visitMethodInsn(
                     Opcodes.INVOKESTATIC,
-                    Type.getInternalName(TaskStubs.class),
+                    Type.getInternalName(client ? WorkflowStubs.class : TaskStubs.class),
                     "call",
-                    "(Ljava/lang/Class;I[Ljava/lang/Object;)Ljava/lang/Object;",
+                    client
+                            ? "(" + Type.getDescriptor(WorkflowStubs.Stub.class)
+                                    + "Ljava/lang/Class;I[Ljava/lang/Object;)Ljava/lang/Object;"
+                            : "(Ljava/lang/Class;I[Ljava/lang/Object;)Ljava/lang/Object;",
                     false);
             Type result = Type.getReturnType(m);
             if (result.getSort() == Type.VOID) {
@@ -475,6 +611,23 @@ public final class TaskStubs {
         }
         cw.visitEnd();
         return cw.toByteArray();
+    }
+
+    /** A constructor with the parameters of the superclass's, which it passes on. */
+    private static void constructor(ClassWriter cw, String parent, Constructor<?> constructor) {
+        String descriptor = Type.getConstructorDescriptor(constructor);
+        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", descriptor, null, null);
+        mv.visitCode();
+        mv.visitVarInsn(Opcodes.ALOAD, 0);
+        int local = 1;
+        for (Type parameter : Type.getArgumentTypes(descriptor)) {
+            mv.visitVarInsn(parameter.getOpcode(Opcodes.ILOAD), local);
+            local += parameter.getSize();
+        }
+        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, parent, "<init>", descriptor, false);
+        mv.visitInsn(Opcodes.RETURN);
+        mv.visitMaxs(0, 0); // computed
+        mv.visitEnd();
     }
 
     /** The wrapper class of a primitive type, or null for another type. */

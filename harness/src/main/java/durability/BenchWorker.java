@@ -28,7 +28,7 @@ public class BenchWorker {
                 .workflows(LedgerWorkflow.class, LedgerChild.class)
                 .devMode(System.getenv("CONDUCTOR_DEV") != null)
                 .tasks(new LedgerTasks())
-                .start();
+                .init();
         System.out.println("bench worker " + System.getenv("CONDUCTOR_WORKER_ID") + " started, pid "
                 + ProcessHandle.current().pid());
         Thread.currentThread().join();

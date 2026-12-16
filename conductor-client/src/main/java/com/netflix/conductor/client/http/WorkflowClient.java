@@ -285,6 +285,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)
                 .path("/workflow/{workflowId}")
+                .retried(true)
                 .addPathParam("workflowId", workflowId)
                 .addQueryParam("includeTasks", includeTasks)
                 .build();
@@ -424,6 +425,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.PUT)
                 .path("/workflow/{workflowId}/pause")
+                .retried(true)
                 .addPathParam("workflowId", workflowId)
                 .build();
 
@@ -440,6 +442,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.PUT)
                 .path("/workflow/{workflowId}/resume")
+                .retried(true)
                 .addPathParam("workflowId", workflowId)
                 .build();
 
@@ -567,6 +570,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.DELETE)
                 .path("/workflow/{workflowId}")
+                .retried(true)
                 .addPathParam("workflowId", workflowId)
                 .addQueryParam("reason", reason)
                 .build();
@@ -587,6 +591,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.DELETE)
                 .path("/workflow/{workflowId}")
+                .retried(true)
                 .addPathParam("workflowId", workflowId)
                 .addQueryParam("reason", reason)
                 .addQueryParam("triggerFailureWorkflow", triggerFailureWorkflow)
@@ -617,6 +622,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)
                 .path("/workflow/search-v2")
+                .retried(true)
                 .addQueryParam("query", query)
                 .build();
 
@@ -641,6 +647,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)
                 .path("/workflow/search")
+                .retried(true)
                 .addQueryParam("start", start)
                 .addQueryParam("size", size)
                 .addQueryParam("sort", sort)
@@ -669,6 +676,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)
                 .path("/workflow/search-v2")
+                .retried(true)
                 .addQueryParam("start", start)
                 .addQueryParam("size", size)
                 .addQueryParam("sort", sort)

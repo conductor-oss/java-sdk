@@ -2353,7 +2353,7 @@ final class Evaluator {
         if (recv instanceof Closure || recv instanceof Fresh f && !Set.of("size", "isEmpty", "get").contains(mi.name)) {
             return false;
         }
-        if (recv instanceof Concrete c && c.value() != null
+        if (ownTask(recv, mi) || recv instanceof Concrete c && c.value() != null
                 && (TaskStubs.isStubClass(c.value().getClass().getName()) || c.value().getClass().getName().startsWith(SDK_PACKAGE))) {
             return false;
         }
@@ -2863,8 +2863,9 @@ final class Evaluator {
             }
             return fromJava(callClosure(c, real), ret);
         }
-        // a task, through its stub
-        if (recv instanceof Concrete c && c.value() != null && TaskStubs.isStubClass(c.value().getClass().getName())) {
+        // a task, through its stub, or the workflow's own
+        if (recv instanceof Concrete c && c.value() != null
+                && (TaskStubs.isStubClass(c.value().getClass().getName()) || ownTask(recv, mi))) {
             Method m = workerMethod(c.value().getClass(), mi);
             if (m != null) {
                 // the method is never run: its arguments are only encoded, so any value can be a marker
@@ -3874,6 +3875,12 @@ final class Evaluator {
             }
         });
         return names;
+    }
+
+    /** Whether a call is of a {@code @WorkerTask} method of the workflow class itself. */
+    private boolean ownTask(Value recv, MethodInsnNode mi) {
+        return recv instanceof Concrete c && c.value() == instance && instance instanceof TaskStubs.OwnTasks
+                && mi.getOpcode() != Opcodes.INVOKESPECIAL && workerMethod(instance.getClass(), mi) != null;
     }
 
     private Method workerMethod(Class<?> stubClass, MethodInsnNode mi) {

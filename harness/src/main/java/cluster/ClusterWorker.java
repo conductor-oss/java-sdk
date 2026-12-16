@@ -34,7 +34,7 @@ public class ClusterWorker {
     public static void main(String[] args) throws InterruptedException {
         Conductor conductor = Conductor.of(ConductorClient.fromEnvironment());
         long lease = Long.parseLong(System.getenv().getOrDefault("CC_LEASE_SECONDS", "30"));
-        ClusterWorkflows.host(conductor.tasks()).continuationTimeout(Duration.ofSeconds(lease)).start();
+        ClusterWorkflows.host(conductor.tasks()).continuationTimeout(Duration.ofSeconds(lease)).init();
         System.out.println(READY);
         Thread.currentThread().join();
     }

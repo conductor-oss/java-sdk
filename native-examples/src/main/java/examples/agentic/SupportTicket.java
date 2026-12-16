@@ -111,7 +111,7 @@ public class SupportTicket {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         Conductor conductor = Conductor.of(client);
-        conductor.workflows(SupportTicket.class).start();
+        conductor.workflows(SupportTicket.class).init();
 
         String message = args.length > 0 ? args[0] : "I was charged twice for order 1042, please refund one.";
         Ticket ticket = new Ticket("T-1", "ana", message, System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765"));

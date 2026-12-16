@@ -132,7 +132,7 @@ public class ErrorHandling {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(ErrorHandling.class).tasks(new Tasks()).start();
+            conductor.workflows(ErrorHandling.class).tasks(new Tasks()).init();
             String stamp = String.valueOf(System.currentTimeMillis());
 
             WorkflowHandle<List<String>> booked = conductor.start(ErrorHandling::book, new Trip("ok-" + stamp, 45_000));

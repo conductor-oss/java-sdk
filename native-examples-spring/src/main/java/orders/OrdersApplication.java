@@ -18,8 +18,8 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 /**
  * A Spring Boot service with a native workflow. The Conductor starter does all the wiring: it finds
  * {@link OrderWorkflow} (any class with a {@code @Workflow} method under this package), registers
- * its definition and the task definitions of {@link OrderTasks}, polls for both, and provides the
- * {@code Conductor} bean that {@link OrderController} starts executions with.
+ * its definition and those of its tasks, polls for both, and injects it into {@link
+ * OrderController} as a stub whose calls start executions.
  */
 @SpringBootApplication
 public class OrdersApplication {

@@ -74,7 +74,7 @@ public class Research {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Research.class).start();
+            conductor.workflows(Research.class).init();
             WorkflowHandle<Report> run = conductor.start(Research::research, "durable execution");
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));

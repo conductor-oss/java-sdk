@@ -103,7 +103,7 @@ public class Chat {
     public static void main(String[] args) throws InterruptedException {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Chat.class).start();
+            conductor.workflows(Chat.class).init();
             WorkflowHandle<Summary> chat = conductor.start(Chat::chat, "ana");
             System.out.println("execution: " + chat.workflowId());
             for (String text : List.of("Hi, I'm Ana", "What's my name?")) {

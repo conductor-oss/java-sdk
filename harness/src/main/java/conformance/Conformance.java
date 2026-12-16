@@ -98,7 +98,7 @@ public class Conformance {
         @WorkerTask("ttwo") public String two(@InputParam("p") String p, @InputParam("n") int n) { return p + n; }
         @WorkerTask("tdollar") public String dollar(@InputParam("x") String x) { return "${workflow.input}"; }
         @WorkerTask("tslow") public String slow(@InputParam("x") String x) { try { Thread.sleep(Long.parseLong(x)); } catch (InterruptedException e) { throw new RuntimeException(e); } return "s" + x; }
-        @WorkerTask("tflaky") public String flaky(@InputParam("k") String k) { if (flaky.merge(k, 1, Integer::sum) < 3) throw new RuntimeException("try again"); return "ok after " + flaky.get(k); }
+        @WorkerTask(value = "tflaky", retryDelaySeconds = 1) public String flaky(@InputParam("k") String k) { if (flaky.merge(k, 1, Integer::sum) < 3) throw new RuntimeException("try again"); return "ok after " + flaky.get(k); }
         @WorkerTask("tpollno") public Status pollNo(@InputParam("k") String k) { return new Status(false, 1); }
         @WorkerTask("tcolor") public Color color(@InputParam("x") String x) { return Color.BLUE; }
     }

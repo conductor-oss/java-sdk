@@ -26,13 +26,17 @@ import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.JsonSchemas;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.Replayer;
+import org.conductoross.conductor.sdk.internal.StartedDefinition;
 import org.conductoross.conductor.sdk.internal.TaskStubs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.netflix.conductor.client.exception.ConductorClientException;
 import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
+
+import tools.jackson.core.type.TypeReference;
 
 /** Registers skeleton workflow definitions and task definitions from annotations. */
 final class Registration {
@@ -69,7 +73,7 @@ final class Registration {
         if (!workers.isEmpty()) {
             // a task another team already defined keeps its definition and its schemas: its
             // retries and timeouts are theirs, and this process just becomes one more worker of it
-            for (Map<String, Object> existing : Http.getList(client, "/metadata/taskdefs")) {
+            for (Map<String, Object> existing : client.get("/metadata/taskdefs", null, new TypeReference<List<Map<String, Object>>>() {})) {
                 if (!NATIVE_OWNER.equals(existing.get("ownerEmail"))) {
                     workers.remove(String.valueOf(existing.get("name")));
                 }
@@ -85,10 +89,10 @@ final class Registration {
             Map<String, Object> def = new LinkedHashMap<>();
             def.putAll(refs);
             def.put("name", e.getKey());
-            // Conductor's default of three retries, with exponential backoff from one second
+            // as a task of any Conductor workflow: three retries, a fixed 60 seconds apart
             def.put("retryCount", wt.retryCount() >= 0 ? wt.retryCount() : 3);
-            def.put("retryLogic", "EXPONENTIAL_BACKOFF");
-            def.put("retryDelaySeconds", wt.retryDelaySeconds() >= 0 ? wt.retryDelaySeconds() : 1);
+            def.put("retryLogic", "FIXED");
+            def.put("retryDelaySeconds", wt.retryDelaySeconds() >= 0 ? wt.retryDelaySeconds() : 60);
             def.put("timeoutSeconds", 0);
             def.put("responseTimeoutSeconds", wt.responseTimeoutSeconds() > 0 ? wt.responseTimeoutSeconds() : 120);
             // a worker that dies holding a task: the response timeout reschedules it
@@ -122,7 +126,7 @@ final class Registration {
             defined.add(spec);
         }
         if (!taskDefs.isEmpty()) {
-            Http.post(client, "/metadata/taskdefs", taskDefs, String.class);
+            client.post("/metadata/taskdefs", taskDefs, new TypeReference<String>() {});
         }
         Map<Map<String, Object>, String> notAccepted =
                 workflowDefs.isEmpty() ? Map.of() : putEach(client, workflowDefs);
@@ -158,19 +162,19 @@ final class Registration {
      */
     private static Map<Map<String, Object>, String> putEach(ConductorClient client, List<Map<String, Object>> workflowDefs) {
         try {
-            Http.put(client, "/metadata/workflow", workflowDefs);
+            client.put("/metadata/workflow", workflowDefs);
             return Map.of();
         } catch (RuntimeException e) {
-            if (!Http.isRefusal(e)) {
+            if (!ConductorClient.isRefusal(e)) {
                 throw e;
             }
         }
         Map<Map<String, Object>, String> refused = new java.util.IdentityHashMap<>();
         for (Map<String, Object> def : workflowDefs) {
             try {
-                Http.put(client, "/metadata/workflow", List.of(def));
+                client.put("/metadata/workflow", List.of(def));
             } catch (RuntimeException e) {
-                if (!Http.isRefusal(e)) {
+                if (!ConductorClient.isRefusal(e)) {
                     throw e;
                 }
                 String why = e instanceof com.netflix.conductor.client.exception.ConductorClientException ce
@@ -200,9 +204,10 @@ final class Registration {
     /** The registered definition of a workflow's version; null only when the server has none. */
     private static Map<String, Object> registered(ConductorClient client, WorkflowSpec spec) {
         try {
-            return Http.getMap(client, "/metadata/workflow/" + spec.name, Map.of("version", String.valueOf(spec.version)));
+            return client.get("/metadata/workflow/" + spec.name, Map.of("version", String.valueOf(spec.version)),
+                    new TypeReference<Map<String, Object>>() {});
         } catch (RuntimeException e) {
-            if (Http.isNotFound(e)) {
+            if (e instanceof ConductorClientException answered && answered.getStatus() == 404) {
                 return null;
             }
             // an outage is not an answer: the registration is retried, and the check with it
@@ -248,7 +253,7 @@ final class Registration {
                 schedule.put("description", s.description().isBlank() ? "Schedule of native workflow " + spec.name : s.description());
                 schedule.put("startWorkflowRequest", start);
                 try {
-                    Http.post(client, "/scheduler/schedules", schedule, Map.class);
+                    client.post("/scheduler/schedules", schedule, new TypeReference<Map<String, Object>>() {});
                 } catch (RuntimeException e) {
                     LOGGER.warn("Could not register schedule {} (is conductor.scheduler.enabled=true?): {}", name, e.toString());
                 }
@@ -296,10 +301,14 @@ final class Registration {
         // those runnable at once together, and they complete together (Workers.continueMembers)
         nativeMeta.put("batch", continuationBatch);
         // The graph discovered from the code, for the definition view and inventory. An
-        // execution's own copy of the definition starts empty and grows with what the code calls.
+        // execution's own copy of the tasks starts empty and grows with what the code calls.
         List<Map<String, Object>> discovered;
         try {
             discovered = discover ? Replayer.discover(spec) : List.of();
+            if (discover) {
+                // kept by each execution as it started, to tell later that the code has changed
+                StartedDefinition.put(nativeMeta, discovered);
+            }
         } catch (RuntimeException e) {
             discovered = List.of();
             LOGGER.warn("Could not discover the graph of workflow {}: {}", spec.name, e.getMessage());
@@ -393,7 +402,7 @@ final class Registration {
                     schema.put("version", version);
                     schema.put("type", "JSON");
                     schema.put("data", data);
-                    Http.post(client, "/schema", List.of(schema), Object.class);
+                    client.post("/schema", List.of(schema), new TypeReference<Object>() {});
                     versions.add(schema);
                     byName.put(name, versions);
                 }
@@ -411,7 +420,7 @@ final class Registration {
         private Map<String, List<Map<String, Object>>> registered() {
             if (byName == null) {
                 byName = new LinkedHashMap<>();
-                for (Map<String, Object> s : Http.getList(client, "/schema")) {
+                for (Map<String, Object> s : client.get("/schema", null, new TypeReference<List<Map<String, Object>>>() {})) {
                     byName.computeIfAbsent(String.valueOf(s.get("name")), k -> new ArrayList<>()).add(s);
                 }
             }

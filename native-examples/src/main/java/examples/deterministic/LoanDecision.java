@@ -109,7 +109,7 @@ public class LoanDecision {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(LoanDecision.class).tasks(new Tasks()).start();
+            conductor.workflows(LoanDecision.class).tasks(new Tasks()).init();
             // the graph the server runs: the steps at the top level
             Map<String, Object> def = Conductor.definitions(LoanDecision.class).get(0);
             System.out.println("compiled into: " + ((List<Map<String, Object>>) def.get("tasks")).stream()

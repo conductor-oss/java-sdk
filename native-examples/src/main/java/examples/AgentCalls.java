@@ -84,7 +84,7 @@ public class AgentCalls {
         ConductorClient client = ConductorClient.fromEnvironment();
         String stub = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(AgentCalls.class).start();
+            conductor.workflows(AgentCalls.class).init();
 
             Request request = new Request(stub + "/.well-known/agent-card.json", "Why was order 1042 charged twice?");
             WorkflowHandle<List<String>> run = conductor.start(AgentCalls::ask, request);

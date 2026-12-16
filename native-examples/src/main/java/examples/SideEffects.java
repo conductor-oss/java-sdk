@@ -150,7 +150,7 @@ public class SideEffects {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             // keep no execution in memory: the code runs again from the top for every continuation
-            conductor.workflows(SideEffects.class).tasks(new Tasks()).parkTimeout(Duration.ZERO).start();
+            conductor.workflows(SideEffects.class).tasks(new Tasks()).parkTimeout(Duration.ZERO).init();
             WorkflowHandle<Refund> run = conductor.start(SideEffects::refund, new Request("order-7", "ada", 25_000));
             Refund refund = run.result(Duration.ofSeconds(30));
             System.out.println("execution: " + run.workflowId());

@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -23,6 +24,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -196,7 +198,11 @@ final class ServerEngine {
         int seq;
 
         boolean terminal() {
-            return !"RUNNING".equals(status);
+            return !"RUNNING".equals(status) && !paused();
+        }
+
+        boolean paused() {
+            return "PAUSED".equals(status);
         }
 
         Row latest(String ref) {
@@ -338,8 +344,8 @@ final class ServerEngine {
 
     /** Schedules what can run, ends what is ready, completes the run, and offers the slot. */
     void decide(Run run) {
-        if (run.terminal()) {
-            return;
+        if (run.terminal() || run.paused()) {
+            return; // the decide of a resume goes on from here
         }
         for (int pass = 0; pass < 10_000; pass++) {
             if (!walk(run, run.top(), "") || run.terminal()) {
@@ -1086,6 +1092,10 @@ final class ServerEngine {
             server.remove(queue, messageId); // not what was offered: a stale wake-up
             return null;
         }
+        if (run.paused()) {
+            server.remove(queue, messageId); // the marker keeps the slot, and the resume pushes it again
+            return null;
+        }
         long timeout = continuationTimeoutMillis(run);
         server.setUnackTimeout(queue, messageId, timeout);
         if (pinned != null && queue.equals(pinned)) {
@@ -1256,7 +1266,11 @@ final class ServerEngine {
         boolean rejected = false;
         boolean waitsForHandlers = false;
         long retryDelay = 0;
-        if (!"COMPLETED".equals(status)) {
+        if (run.paused()) {
+            // what the code did while the pause arrived is not applied: it runs again after the resume
+            defer(run, marker, messageId, run.reason);
+            deferred = true;
+        } else if (!"COMPLETED".equals(status)) {
             retryDelay = Math.min(1L << Math.min(marker.retryCount, 6), 60) * 1000;
             defer(run, marker, messageId, "FAILED_WITH_TERMINAL_ERROR".equals(status)
                     ? "diverged: " + result.get("reasonForIncompletion")
@@ -1364,6 +1378,13 @@ final class ServerEngine {
                 ? String.valueOf(error.get("ref")) : null;
         List<Object[]> runsOf = runs(fragment, awaited);
         validate(run, fragment, runsOf, thrownRef);
+        // which continuation appended each entry: a rerun undoes a continuation's entries
+        String appendedBy = lane + "#" + (awaited != null ? continuationNumber(awaited.entry)
+                : MAIN.equals(lane) ? 1 : run.handlers.n);
+        for (Map<String, Object> entry : fragment) {
+            ((Map<String, Object>) entry.computeIfAbsent("metadata", k -> new LinkedHashMap<String, Object>()))
+                    .put("appendedBy", appendedBy);
+        }
         for (Object[] r : runsOf) {
             String anchor = (String) r[0];
             List<Map<String, Object>> entries = (List<Map<String, Object>>) r[1];
@@ -1606,8 +1627,8 @@ final class ServerEngine {
         if (run == null) {
             throw new HttpError(404, "no execution " + workflowId);
         }
-        if (run.terminal()) {
-            throw new HttpError(409, "workflow " + workflowId + " is " + run.status);
+        if (run.terminal() || run.paused()) {
+            throw new HttpError(409, "Workflow " + workflowId + " is not in RUNNING state (current: " + run.status + ")");
         }
         if (run.handlers == null) {
             throw new HttpError(400, "workflow " + run.name + " has no handlers");
@@ -1630,6 +1651,329 @@ final class ServerEngine {
             throw new HttpError(404, "no execution " + workflowId);
         }
         endRun(run, "TERMINATED", reason, null);
+    }
+
+    void pause(String workflowId) {
+        Run run = existing(workflowId);
+        if (run.terminal()) {
+            throw new HttpError(409, "workflow " + workflowId + " has ended, status cannot be updated.");
+        }
+        run.status = "PAUSED";
+    }
+
+    void resume(String workflowId) {
+        Run run = existing(workflowId);
+        if (run.terminal()) {
+            throw new HttpError(409, "workflow " + workflowId + " is not PAUSED so cannot resume. Current status is "
+                    + run.status);
+        }
+        run.status = "RUNNING";
+        decide(run);
+    }
+
+    /** Puts an ended execution back at its start, with the definition registered now ({@code NativeDriver.startOver}). */
+    void restart(String workflowId) {
+        Run run = existing(workflowId);
+        if (!run.terminal()) {
+            throw new HttpError(409, "workflow " + workflowId + " is not in terminal state, unable to restart.");
+        }
+        run.def = copy(defs.get(run.name).get(run.version));
+        run.def.put("tasks", new ArrayList<>());
+        // the rows stay known by id, all ended: a late result for one of them is ignored
+        run.rows.clear();
+        run.latest.clear();
+        run.markers.clear();
+        run.variables = new LinkedHashMap<>();
+        run.output = new LinkedHashMap<>();
+        run.replies = new LinkedHashMap<>();
+        run.messages.clear();
+        run.claimed.clear();
+        run.reason = null;
+        run.failedTaskId = null;
+        run.pinnedTo = null;
+        run.stamp = null;
+        // a retry of the marker, so that a completion of an offer made before the restart is refused
+        run.bootstrap = run.bootstrap.reset();
+        run.handlers = Boolean.TRUE.equals(run.nativeMeta().get("handlers"))
+                ? (run.handlers == null ? Marker.handlerRun(1) : run.handlers.reset())
+                : null;
+        run.createTime = server.now();
+        run.endTime = 0;
+        run.status = "RUNNING";
+        decide(run);
+    }
+
+    /**
+     * Runs an ended execution again from one of its tasks, as {@code NativeRerunPlanner} plans it:
+     * every continuation applied once the task had ended runs again, so the entries those appended go,
+     * with their tasks; the tasks after the task in its own list are scheduled again; the variables
+     * are those the earliest of these continuations started from. With no task, as a restart.
+     *
+     * <p>From a task in a fork or a loop it is refused: a Conductor server reopens the join or the
+     * loop, and this one does not.
+     */
+    void rerun(String workflowId, String taskId) {
+        if (taskId == null) {
+            restart(workflowId);
+            return;
+        }
+        Run run = existing(workflowId);
+        if (!run.terminal()) {
+            throw new HttpError(409, "workflow " + workflowId + " is not in terminal state, unable to rerun.");
+        }
+        Row given = rowsById.get(taskId);
+        if (given == null || !run.rows.contains(given)) {
+            throw new HttpError(400, "Task " + taskId + " not found");
+        }
+        Row from = given.retried ? run.latest(given.ref) : given; // an attempt stands for its task
+        if (Set.of("SWITCH", "FORK_JOIN", "JOIN").contains(from.type)) {
+            throw new HttpError(400, "Cannot rerun from task " + from.taskId + ": a " + from.type
+                    + " belongs to the code. Rerun from a task before it, or from a task inside it.");
+        }
+        Set<String> following = new HashSet<>();
+        boolean[] nested = {false};
+        following(run.top(), from.ref, following, nested);
+        if (nested[0] || from.ref.contains("__")) {
+            throw new HttpError(400, "the in-memory server does not rerun from a task in a fork or a loop ("
+                    + from.ref + "); test that against a Conductor server");
+        }
+        long cut = from.endTime > 0 ? from.endTime : Long.MAX_VALUE;
+        Set<String> again = new HashSet<>();
+        Marker earliest = null;
+        for (Row row : run.rows) {
+            Marker marker = run.markers.get(row.taskId);
+            if (marker != null && marker.applied() && marker.endTime >= cut) {
+                again.add(continuationKey(row));
+                if (earliest == null || marker.endTime < earliest.endTime) {
+                    earliest = marker;
+                }
+            }
+        }
+        Set<String> dropEntries = new HashSet<>();
+        forEachEntry(run.top(), e -> {
+            if (again.contains(meta(e).get("appendedBy"))) {
+                forEachEntry(List.of(e), inner -> dropEntries.add(ref(inner)));
+            }
+        });
+        Set<String> dropRefs = new HashSet<>(dropEntries);
+        dropRefs.addAll(following);
+        if (earliest != null && !earliest.resumedWith.isEmpty()) {
+            run.variables = copy(earliest.resumedWith);
+        }
+        // the dropped rows stay known by id, all ended: a late result for one of them is ignored
+        run.rows.removeIf(row -> row.seq > from.seq && dropRefs.contains(row.ref));
+        run.latest.clear();
+        run.rows.stream().sorted(Comparator.comparingInt(r -> r.seq)).forEach(row -> run.latest.put(row.ref, row));
+        Set<String> kept = new HashSet<>();
+        run.rows.forEach(row -> kept.add(row.taskId));
+        run.markers.keySet().retainAll(kept);
+        removeEntries(run.top(), dropEntries);
+
+        List<Row> runAgain = new ArrayList<>();
+        for (Row row : run.latest.values()) {
+            Marker marker = run.markers.get(row.taskId);
+            if (marker != null && (row == from || again.contains(continuationKey(row)))) {
+                run.markers.put(row.taskId, marker.reset());
+                runAgain.add(row);
+            }
+        }
+        if (run.top().isEmpty()) {
+            run.bootstrap = run.bootstrap.reset();
+        }
+        run.status = "RUNNING";
+        run.reason = null;
+        run.failedTaskId = null;
+        run.endTime = 0;
+        run.output = new LinkedHashMap<>();
+        run.pinnedTo = null;
+        run.stamp = null;
+        for (Row row : new ArrayList<>(run.latest.values())) {
+            boolean join = "JOIN".equals(row.type) && row != from && runAgain.contains(row)
+                    && ("COMPLETED".equals(row.status) || "COMPLETED_WITH_ERRORS".equals(row.status));
+            if (join) {
+                row.status = "IN_PROGRESS"; // it waits again: the lanes it waited for may run again
+                row.endTime = 0;
+                row.output = new LinkedHashMap<>();
+                row.version++;
+            } else if (row == from || "CANCELED".equals(row.status)) {
+                // the task itself, and what the end of the execution stopped
+                row.status = "SCHEDULED";
+                row.output = new LinkedHashMap<>();
+                row.reason = null;
+                row.startTime = 0;
+                row.endTime = 0;
+                row.pollCount = 0;
+                row.workerId = null;
+                row.queue = null;
+                row.retried = false;
+                row.scheduledTime = server.now();
+                row.version++;
+                dispatch(run, row, suffixOf(row));
+            }
+        }
+        decide(run);
+    }
+
+    /**
+     * Gives a failed execution another try, as {@code NativeDriver.retry}: from the task whose failure
+     * ended it; or, when the code itself failed, by running the main lane's last continuation again,
+     * without the mark of where it threw.
+     */
+    void retry(String workflowId) {
+        Run run = existing(workflowId);
+        if (!run.terminal()) {
+            throw new HttpError(404, "Workflow is still running.  status=" + run.status);
+        }
+        if ("COMPLETED".equals(run.status)) {
+            throw new HttpError(409, "Workflow " + workflowId
+                    + " is COMPLETED and cannot be retried; rerun or restart it instead");
+        }
+        Row failed = run.failedTaskId == null ? null : rowsById.get(run.failedTaskId);
+        if (failed != null && run.rows.contains(failed) && "TERMINATE".equals(failed.type)) {
+            // where the code threw: the mark goes, with what the continuation that threw drew
+            Row thrown = failed;
+            run.rows.remove(thrown);
+            run.latest.remove(thrown.ref);
+            Object key = thrown.entry == null ? null : meta(thrown.entry).get("appendedBy");
+            Set<String> refs = new HashSet<>();
+            forEachEntry(run.top(), e -> {
+                if (key != null && key.equals(meta(e).get("appendedBy"))) {
+                    forEachEntry(List.of(e), inner -> refs.add(ref(inner)));
+                }
+            });
+            if (run.rows.stream().anyMatch(row -> refs.contains(row.ref))) {
+                refs.clear();
+            }
+            forEachEntry(run.top(), e -> {
+                if (thrown.ref.equals(meta(e).get("previewAfter"))) {
+                    refs.add(ref(e));
+                }
+            });
+            refs.add(thrown.ref);
+            removeEntries(run.top(), refs);
+            run.failedTaskId = null;
+            failed = null;
+        }
+        if (failed != null && run.rows.contains(failed)) {
+            rerun(workflowId, failed.taskId);
+            return;
+        }
+        Marker last = lastMain(run);
+        if (last == null) {
+            last = run.bootstrap;
+        }
+        last.endTime = 0;
+        last.leased = false;
+        last.retryCount++;
+        last.done = false;
+        run.pinnedTo = null;
+        run.stamp = null;
+        run.status = "RUNNING";
+        run.reason = null;
+        run.failedTaskId = null;
+        run.endTime = 0;
+        decide(run);
+    }
+
+    private static String continuationKey(Row row) {
+        return lane(row.entry) + "#" + continuationNumber(row.entry);
+    }
+
+    /**
+     * The entries after {@code ref} in the flow of its own list: those after it, and after a switch
+     * that holds it. {@code nested} when a fork or a loop holds it. Returns whether the list has it.
+     */
+    private static boolean following(List<Map<String, Object>> list, String ref, Set<String> refs, boolean[] nested) {
+        for (int i = 0; i < list.size(); i++) {
+            Map<String, Object> e = list.get(i);
+            boolean found = ref.equals(ref(e));
+            for (List<Map<String, Object>> child : found ? List.<List<Map<String, Object>>>of() : children(e)) {
+                if (following(child, ref, refs, nested)) {
+                    found = true;
+                    nested[0] |= !"SWITCH".equals(type(e));
+                    break;
+                }
+            }
+            if (found) {
+                forEachEntry(list.subList(i + 1, list.size()), next -> refs.add(ref(next)));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void removeEntries(List<Map<String, Object>> list, Set<String> refs) {
+        list.removeIf(e -> refs.contains(ref(e)));
+        for (Map<String, Object> e : list) {
+            children(e).forEach(child -> removeEntries(child, refs));
+        }
+    }
+
+    private Run existing(String workflowId) {
+        Run run = runs.get(workflowId);
+        if (run == null) {
+            throw new HttpError(404, "no execution " + workflowId);
+        }
+        return run;
+    }
+
+    // ------------------------------------------------------------------ search
+
+    private static final Pattern CONDITION = Pattern.compile("^(\\w+)\\s*(=|>|<|IN)\\s*(.*)$");
+
+    /** {@code GET /workflow/search}: the summaries of the executions that match, newest first. */
+    Map<String, Object> search(String query, String freeText, int start, int size) {
+        List<Run> found = new ArrayList<>(runs.values());
+        Collections.reverse(found); // of two started in the same millisecond, the later one first
+        found.sort(Comparator.comparingLong((Run r) -> r.createTime).reversed());
+        if (query != null && !query.isBlank()) {
+            for (String condition : query.split(" AND ")) {
+                found.removeIf(run -> !matches(run, condition.trim()));
+            }
+        }
+        if (freeText != null && !freeText.isBlank() && !freeText.equals("*")) {
+            String text = freeText.toLowerCase(Locale.ROOT);
+            found.removeIf(run -> !(run.input + " " + run.output).toLowerCase(Locale.ROOT).contains(text));
+        }
+        List<Map<String, Object>> results = new ArrayList<>();
+        for (Run run : found.subList(Math.min(start, found.size()), Math.min(start + size, found.size()))) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("workflowId", run.id);
+            summary.put("workflowType", run.name);
+            summary.put("version", run.version);
+            summary.put("status", run.status);
+            summary.put("correlationId", run.correlationId);
+            summary.put("startTime", Instant.ofEpochMilli(run.createTime).toString());
+            summary.put("endTime", run.endTime == 0 ? null : Instant.ofEpochMilli(run.endTime).toString());
+            summary.put("input", String.valueOf(run.input));
+            summary.put("output", String.valueOf(run.output));
+            summary.put("reasonForIncompletion", run.reason);
+            results.add(summary);
+        }
+        return new LinkedHashMap<>(Map.of("totalHits", found.size(), "results", results));
+    }
+
+    private static boolean matches(Run run, String condition) {
+        Matcher m = CONDITION.matcher(condition);
+        if (!m.matches()) {
+            throw new HttpError(400, "Incorrectly formatted query string: " + condition);
+        }
+        Object value = switch (m.group(1)) {
+            case "workflowId" -> run.id;
+            case "workflowType" -> run.name;
+            case "status" -> run.status;
+            case "correlationId" -> run.correlationId;
+            case "startTime" -> run.createTime;
+            case "endTime" -> run.endTime;
+            // a Conductor server leaves the condition out, and answers with executions that do not match it
+            default -> throw new HttpError(400, "executions cannot be searched by " + m.group(1));
+        };
+        List<String> wanted = List.of(m.group(3).replaceAll("[\"'()]", "").split(","));
+        return switch (m.group(2)) {
+            case ">" -> ((Number) value).longValue() > Long.parseLong(wanted.get(0));
+            case "<" -> ((Number) value).longValue() < Long.parseLong(wanted.get(0));
+            default -> wanted.contains(String.valueOf(value));
+        };
     }
 
     /** Whether the code returned and everything it appended has run (as {@code NativeDriver.isComplete}). */

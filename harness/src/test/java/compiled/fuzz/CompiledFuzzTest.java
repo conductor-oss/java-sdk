@@ -153,7 +153,7 @@ class CompiledFuzzTest {
                 conductor.workflows(types)
                         .settings(key -> key.endsWith(".threadCount") ? "2" : System.getProperty(key))
                         .tasks(new FuzzTypes.Tasks())
-                        .start();
+                        .init();
                 hosted.awaitDefinitions(types);
 
                 List<Object[]> runs = new ArrayList<>();

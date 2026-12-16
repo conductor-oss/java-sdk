@@ -111,7 +111,7 @@ public class Signals {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Cart.class).tasks(new Tasks()).start();
+            conductor.workflows(Cart.class).tasks(new Tasks()).init();
 
             WorkflowHandle<String> cart = conductor.start(Cart::shop, "ana");
             System.out.println("execution: " + cart.workflowId());

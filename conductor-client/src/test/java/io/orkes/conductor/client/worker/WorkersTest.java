@@ -40,7 +40,7 @@ class WorkersTest {
     }
 
     @Test
-    void testStartAllThrowsWithoutRootUri() {
+    void testInitAllThrowsWithoutRootUri() {
         Workers workers = new Workers();
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,

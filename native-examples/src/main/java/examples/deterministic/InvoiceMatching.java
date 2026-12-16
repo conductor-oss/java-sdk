@@ -96,7 +96,7 @@ public class InvoiceMatching {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(InvoiceMatching.class).tasks(new Tasks()).start();
+            conductor.workflows(InvoiceMatching.class).tasks(new Tasks()).init();
             for (String messageId : List.of("m1", "m2", "m3")) {
                 WorkflowHandle<String> run = conductor.start(InvoiceMatching::match, messageId);
                 System.out.println(messageId + ": " + run.result(Duration.ofSeconds(30)) + "  (" + run.workflowId() + ")");

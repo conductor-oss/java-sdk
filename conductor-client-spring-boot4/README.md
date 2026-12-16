@@ -47,6 +47,46 @@ class GreetingTasks {
 
 **Expected result:** a registered `greet` task is polled by the Spring-managed worker and completes. Set `conductor.worker.greet.threadCount` to control its worker concurrency, and make external effects idempotent.
 
+## Native workflows
+
+A class with a `@Workflow` method can have its `@WorkerTask` methods and its dependencies in the same bean. Inject the class and call it; what is injected is a stub, so the call starts a workflow:
+
+```java
+@Component
+public class OrderWorkflow {
+    @Workflow(name = "order", version = 1)
+    public String process(String orderId) {
+        return charge(orderId);          // schedules the task and waits for it
+    }
+
+    @WorkerTask("order_charge")
+    public String charge(String orderId) {
+        return "charged " + orderId;
+    }
+}
+
+@Service
+class Orders {
+    private final Conductor conductor;
+    private final OrderWorkflow orders;
+
+    Orders(Conductor conductor, OrderWorkflow orders) {
+        this.conductor = conductor;
+        this.orders = orders;
+    }
+
+    String processAndWait(String orderId) {
+        return orders.process(orderId);  // waits for the result
+    }
+
+    String processInBackground(String orderId) {
+        return conductor.start(() -> orders.process(orderId)).workflowId();
+    }
+}
+```
+
+Set `conductor.workflows.call-timeout` (`30s`, for instance) to limit how long a call waits: it then throws `WorkflowTimeoutException` with the workflow's id, and the workflow goes on. Compile with `-parameters`, which names the inputs. The workflow must be under the application's packages. See the [example service](../native-examples-spring/README.md).
+
 ## Migration from Boot 3
 
 Switch only the dependency artifact from `conductor-client-spring` to `conductor-client-spring-boot4`; the `conductor.client.*` configuration and worker annotations are intentionally the same. Verify Java 21 and your Boot 4 dependency set first. If you supplied custom client/runner beans, retain them: `@ConditionalOnMissingBean` keeps your implementations in control.
