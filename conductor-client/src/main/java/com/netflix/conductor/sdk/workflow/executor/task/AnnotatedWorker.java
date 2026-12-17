@@ -20,6 +20,7 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.*;
 
+import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.internal.Json;
 
 import com.netflix.conductor.client.worker.Worker;
@@ -120,9 +121,9 @@ public class AnnotatedWorker implements Worker {
 
         if (parameterTypes.length == 1 && parameterTypes[0].equals(Task.class)) {
             return new Object[]{task};
-        } else if (parameterTypes.length == 1 && parameterTypes[0].equals(Map.class) && !calledByNativeWorkflow(task)) {
-            // the whole input; a native workflow sends the map under its parameter's name, as it
-            // sends every argument, and it is bound from there like any other parameter
+        } else if (parameterTypes.length == 1 && parameterTypes[0].equals(Map.class) && !argumentsSentByName(task)) {
+            // the whole input; a call that sends its arguments by name sends the map under its
+            // parameter's name, and it is bound from there like any other parameter
             return new Object[]{task.getInputData()};
         }
 
@@ -143,17 +144,17 @@ public class AnnotatedWorker implements Worker {
                 values[i] = getInputValue(task, parameterType, type, paramAnnotation);
             } else if (parameters[i].isNamePresent()
                     && task.getInputData().containsKey(parameters[i].getName())
-                    && (calledByNativeWorkflow(task) || !bindsWholeInput(parameters[i]))) {
+                    && (argumentsSentByName(task) || !bindsWholeInput(parameters[i]))) {
                 // Compiled with -parameters and the input has a key with the parameter's name:
-                // bind that value. A native workflow sends every argument under its parameter's
-                // name. From any other workflow only a parameter that could not hold the whole
+                // bind that value. A call that sends its arguments by name sends every argument
+                // that way. From any other call only a parameter that could not hold the whole
                 // input (a string, a number, a list) binds this way: an object parameter keeps
                 // binding the whole input, as it always has, also when one of the object's fields
                 // has the parameter's name.
                 values[i] = convertNamed(task.getInputData().get(parameters[i].getName()), parameters[i]);
-            } else if (parameters[i].isNamePresent() && calledByNativeWorkflow(task)) {
-                // A native workflow sends every argument under its parameter's name and leaves a
-                // null one out: the argument was null, never the whole input
+            } else if (parameters[i].isNamePresent() && argumentsSentByName(task)) {
+                // A call that sends its arguments by name leaves a null one out: the argument was
+                // null, never the whole input
                 values[i] = convertNamed(null, parameters[i]);
             } else {
                 values[i] = convertValue(task.getInputData(), parameterTypes[i]);
@@ -210,10 +211,18 @@ public class AnnotatedWorker implements Worker {
         }
     }
 
-    /** Whether a native workflow scheduled the task: its entry names the lane of the code that called it. */
-    private static boolean calledByNativeWorkflow(Task task) {
+    /**
+     * Whether the call sends each argument under its parameter's name: a native call (its entry has
+     * a {@link Entries#LANE}) or a compiled call to a {@code @WorkerTask} method
+     * ({@link Entries#ARGUMENTS}).
+     */
+    private static boolean argumentsSentByName(Task task) {
         WorkflowTask entry = task.getWorkflowTask();
-        return entry != null && entry.getMetadata() != null && entry.getMetadata().get("lane") != null;
+        if (entry == null || entry.getMetadata() == null) {
+            return false;
+        }
+        Map<String, Object> metadata = entry.getMetadata();
+        return metadata.get(Entries.LANE) != null || Entries.BY_NAME.equals(metadata.get(Entries.ARGUMENTS));
     }
 
     /** Whether the whole input, a JSON object, could be bound to this parameter. */

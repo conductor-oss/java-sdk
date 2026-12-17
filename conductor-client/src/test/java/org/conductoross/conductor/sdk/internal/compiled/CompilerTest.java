@@ -208,6 +208,25 @@ class CompilerTest {
         }
     }
 
+    /**
+     * A call to a {@code @WorkerTask} method whose input only Java computes, beside a call by task
+     * name, whose input is flat.
+     */
+    public static class Arguments {
+        private static final Pattern SPACES = Pattern.compile("\\s+");
+        private final Tasks tasks;
+
+        public Arguments(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "ct_arguments")
+        public String run(@InputParam("text") String text) {
+            String shouted = tasks.shout(SPACES.matcher(text).replaceAll("-"));
+            return Conductor.task("ct_greet").input("name", shouted).as(String.class);
+        }
+    }
+
     /** switchOn cases that are method references to tasks, and one lambda serving two cases. */
     public static class Cases {
         private final Tasks tasks;
@@ -388,6 +407,12 @@ class CompilerTest {
         Map<String, Object> meta = (Map<String, Object>) c.definition.get("metadata");
         assertTrue(meta.containsKey("compiled") && !meta.containsKey("native"), meta.toString());
         Entries.forEachEntry(tasks, e -> assertFalse(e.containsKey("optional"), e.toString()));
+        // a call to a @WorkerTask method says its arguments come by name, and has no lane
+        for (Map<String, Object> call : List.of(tasks.get(1), tasks.get(3))) {
+            Map<String, Object> callMeta = (Map<String, Object>) call.get("metadata");
+            assertEquals(Entries.BY_NAME, callMeta.get(Entries.ARGUMENTS), call.toString());
+            assertFalse(callMeta.containsKey(Entries.LANE), call.toString());
+        }
         assertEquals(c.glueType, tasks.get(0).get("name"));
         assertTrue(c.glueType.startsWith("ct_hello.v1.glue."), c.glueType);
     }
@@ -432,6 +457,36 @@ class CompilerTest {
         // the first Java that may throw is the matcher: Java decides from there
         assertTrue(c.notes.stream().anyMatch(n -> n.contains("Pattern.matcher") && n.contains("a glue task decides it")),
                 c.notes.toString());
+        // the calls a glue task decides send their arguments by name, as a direct call does
+        for (String ref : g.frontiers.values()) {
+            assertEquals(Entries.BY_NAME, metadata(c, ref).get(Entries.ARGUMENTS), ref);
+        }
+    }
+
+    @Test
+    void onlyACallToAWorkerTaskMethodSaysItsArgumentsComeByName() {
+        Compiler.Compiled c = compile(Arguments.class);
+        // the stub call's input only Java computes: a glue task hands it over, by name
+        assertTrue(c.notes.stream().anyMatch(n -> n.contains("a glue task computes the call's input")), c.notes.toString());
+        Map<String, Object> stub = metadata(c, "ct_shout");
+        assertEquals(Entries.BY_NAME, stub.get(Entries.ARGUMENTS), stub.toString());
+        assertFalse(stub.containsKey(Entries.LANE), stub.toString());
+        // a call by task name sends its input as given: the worker binds it as it always has
+        Map<String, Object> byTaskName = metadata(c, "ct_greet");
+        assertFalse(byTaskName.containsKey(Entries.ARGUMENTS), byTaskName.toString());
+        assertFalse(byTaskName.containsKey(Entries.LANE), byTaskName.toString());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> metadata(Compiler.Compiled c, String ref) {
+        List<Map<String, Object>> found = new ArrayList<>();
+        Entries.forEachEntry(tasks(c), e -> {
+            if (ref.equals(e.get("taskReferenceName"))) {
+                found.add(e);
+            }
+        });
+        assertEquals(1, found.size(), ref + " in " + tasks(c));
+        return (Map<String, Object>) found.get(0).get("metadata");
     }
 
     @Test

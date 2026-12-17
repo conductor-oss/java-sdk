@@ -27,6 +27,17 @@ public final class Entries {
     /** Output key of a human task its condition closed, and its value; namespaced, as conductor.failedStatus is, so no answer collides with it. */
     public static final String ENDED_BY = "conductor.endedBy";
     public static final String ENDED_BY_CONDITION = "condition";
+    /** Metadata key of a native call: the lane of the code that made it. The server reads it as native code. */
+    public static final String LANE = "lane";
+    /**
+     * Metadata key, and its value, on a compiled workflow's call to a {@code @WorkerTask} method
+     * ({@link Command#argumentsByName}): the input holds each argument under its parameter's name,
+     * so the worker binds each parameter from that key, never from the whole input. A native call
+     * says the same with its {@link #LANE}, which a compiled definition must not carry. Namespaced,
+     * as {@link #ENDED_BY} is, so that metadata a user writes cannot collide with it.
+     */
+    public static final String ARGUMENTS = "conductor.arguments";
+    public static final String BY_NAME = "byName";
 
     private static final StackWalker WALKER = StackWalker.getInstance();
 
@@ -61,7 +72,7 @@ public final class Entries {
 
     public static Map<String, Object> metadata(String lane, String site) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("lane", lane);
+        m.put(LANE, lane);
         if (site != null) {
             m.put("site", site);
         }

@@ -681,6 +681,7 @@ public final class TaskStubs {
                 command.input.put(names[i], Json.plain(args[i]));
             }
         }
+        command.argumentsByName = true;
         command.resultType = method.getGenericReturnType();
         // a worker puts a result named with @OutputParam under that name, not "result"
         OutputParam named = method.getAnnotatedReturnType().getAnnotation(OutputParam.class);

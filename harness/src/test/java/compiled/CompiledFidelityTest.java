@@ -60,7 +60,7 @@ class CompiledFidelityTest {
         Class<?>[] workflows = {Fixtures.Hello.class, Fixtures.Ship.class, Fixtures.Glue.class, Fixtures.Nulls.class,
             Fixtures.Values.class, Fixtures.Outside.class, Fixtures.Switches.class, Fixtures.Computed.class,
             Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
-            Fixtures.CharInputs.class, Fixtures.ComputedChars.class};
+            Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Unannotated.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
         conductor.workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
@@ -117,6 +117,16 @@ class CompiledFidelityTest {
                 }
             }
         }
+    }
+
+    @Test
+    void workerParametersWithNoInputParamBindByName() {
+        Pairs report = new Pairs();
+        for (String text : new String[] {"ab", "a b"}) {
+            report.same(() -> conductor.start(Fixtures.Unannotated::nativeRun, text),
+                    () -> conductor.start(Fixtures.Unannotated::compiledRun, text));
+        }
+        report.check();
     }
 
     @Test
