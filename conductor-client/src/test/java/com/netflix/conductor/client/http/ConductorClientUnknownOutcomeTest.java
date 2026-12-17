@@ -13,13 +13,20 @@
 package com.netflix.conductor.client.http;
 
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.net.SocketFactory;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,9 +36,14 @@ import com.netflix.conductor.client.exception.ConductorClientException;
 import com.netflix.conductor.client.http.ConductorClientRequest.Method;
 
 import com.sun.net.httpserver.HttpServer;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.SocketPolicy;
 import tools.jackson.core.type.TypeReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -193,5 +205,83 @@ class ConductorClientUnknownOutcomeTest {
                 assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
         assertEquals(0, e.getStatus());
         assertTrue(System.nanoTime() - before >= 120_000_000L, "it waited 3 times 40 ms between its 4 attempts");
+    }
+
+    /**
+     * The failure says "Failed to connect", and the server applied the request: the request went
+     * out on a pooled connection, the server got it and the connection broke, and the attempt that
+     * OkHttp then makes on its own found no server. The error is that of the last attempt. The
+     * request is sent once, because it was written, whatever the error says.
+     */
+    @Test
+    void aRequestThatChangesStateIsSentOnceWhenItWasWrittenAndTheFailureSaysFailedToConnect() throws IOException {
+        AtomicBoolean refuseTheNextConnection = new AtomicBoolean();
+        try (MockWebServer killed = new MockWebServer()) {
+            killed.enqueue(new MockResponse().setBody("{}")); // puts the connection in the pool
+            killed.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));
+            killed.enqueue(new MockResponse().setBody("{}")); // served only if the request is sent again
+            killed.start(InetAddress.getByName("127.0.0.1"), 0);
+            ConductorClient pooled = ConductorClient.builder()
+                    .basePath("http://127.0.0.1:" + killed.getPort())
+                    .retryWaits(1, 2, 3)
+                    .configureOkHttp(b -> b.socketFactory(new RefusingOnce(refuseTheNextConnection)))
+                    .build();
+            try {
+                pooled.execute(request(Method.GET).path("/thing").build(), new TypeReference<Object>() {});
+                refuseTheNextConnection.set(true);
+
+                ConductorClientException e = assertThrows(ConductorClientException.class,
+                        () -> pooled.execute(request(Method.PUT).retried(true).path("/thing").build(),
+                                new TypeReference<Object>() {}));
+
+                assertInstanceOf(ConnectException.class, e.getCause(), "the failure of the last attempt: " + e);
+                assertFalse(refuseTheNextConnection.get(), "OkHttp made a second attempt, which found no server");
+                assertEquals(2, killed.getRequestCount(), "the request that pooled the connection, and one PUT");
+            } finally {
+                pooled.shutdown();
+            }
+        }
+    }
+
+    /** Makes sockets as usual, but the one made while the flag is set cannot connect: no server is there. */
+    private static final class RefusingOnce extends SocketFactory {
+        private final AtomicBoolean refuse;
+
+        RefusingOnce(AtomicBoolean refuse) {
+            this.refuse = refuse;
+        }
+
+        @Override
+        public Socket createSocket() {
+            if (!refuse.compareAndSet(true, false)) {
+                return new Socket();
+            }
+            return new Socket() {
+                @Override
+                public void connect(SocketAddress endpoint, int timeout) throws IOException {
+                    throw new ConnectException("Connection refused");
+                }
+            };
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localHost, int localPort) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress host, int port) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) {
+            throw new UnsupportedOperationException();
+        }
     }
 }
