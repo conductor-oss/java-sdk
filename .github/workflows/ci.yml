@@ -1,5 +1,15 @@
-name: Java Client Build
+name: CI
 
+# The one pipeline for pull requests and pushes to main. Each suite is a job:
+#
+#   documentation-validation  docs links, schema and the documented quickstart
+#   build                     compile and unit tests (the required check)
+#   integration-tests-oss     integration suite against a local Conductor OSS stack
+#   integration-tests         integration suite against the Orkes deployment (needs secrets)
+#   agent-e2e                 agent suites against the OSS server JAR, with real LLMs
+#   native-server-tests       native workflow suites, only when their code changes
+#
+# Releases are separate: publish-release.yml, release_draft.yml and harness-image.yml.
 on:
   push:
     branches:
@@ -8,9 +18,18 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      oss_conductor_version:
+        description: 'OSS Conductor image tag for integration-tests-oss (falls back to the E2E_TEST_OSS_CONDUCTOR_VERSION org var, then to the default in scripts/docker-compose-oss.yaml on fork PRs)'
+        required: false
+        type: string
+      conductor_version:
+        description: 'Conductor OSS server version on Maven Central for native-server-tests (default: the version pinned in that job)'
+        required: false
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -18,6 +37,8 @@ jobs:
     runs-on: ubuntu-latest
     name: Documentation validation
     timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
@@ -118,6 +139,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     name: Java Client Build
+    permissions:
+      contents: read
+      checks: write        # for the test report check run
     env:
       CONDUCTOR_SERVER_URL: ${{ vars.SERVER_URL }}
       CONDUCTOR_AUTH_KEY: ${{ secrets.AUTH_KEY }}
@@ -153,3 +177,459 @@ jobs:
       - name: Check Tests Status
         if: steps.tests.outcome == 'failure'
         run: exit 1
+
+  # Runs the integration suite against a local, disposable Conductor OSS stack
+  # (scripts/docker-compose-oss.yaml) instead of the Orkes deployment that the
+  # integration-tests job targets. Orkes-Enterprise-only tests skip themselves via
+  # @DisabledOnOss, which checks CONDUCTOR_SERVER_TYPE=oss.
+  # scripts/run-integration-oss.sh runs the same suite locally. It needs no secrets,
+  # so it also runs for fork PRs.
+  integration-tests-oss:
+    runs-on: ubuntu-latest
+    name: Integration Tests (OSS)
+    timeout-minutes: 30
+
+    permissions:
+      contents: read       # minimal read access
+      checks: write        # needed for the test report check run
+
+    env:
+      CONDUCTOR_SERVER_URL: http://localhost:8080/api
+      CONDUCTOR_SERVER_TYPE: oss
+      IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+
+    steps:
+      # OSS_CONDUCTOR_VERSION is resolved here rather than in the job `env` so
+      # that the two ways it can come back empty get different treatment:
+      #
+      #   - Fork PR: GitHub withholds org/repo variables from pull_request runs
+      #     on forks exactly as it withholds secrets, so vars.* is always "" for
+      #     an outside contributor (observed in csharp-sdk#178). This job needs
+      #     no secrets, only a tag, so leave the var unset and let the default
+      #     baked into the `image:` line of scripts/docker-compose-oss.yaml
+      #     apply. That is the same tag a plain local run of
+      #     scripts/run-integration-oss.sh gets, and the one place it is
+      #     written -- no second copy to drift out of sync here.
+      #   - Anything else: the org variable is genuinely missing or its
+      #     repository access policy no longer covers this repo. Fail loudly
+      #     rather than silently drifting onto the default.
+      - name: Resolve OSS Conductor version
+        env:
+          REQUESTED_VERSION: ${{ inputs.oss_conductor_version || vars.E2E_TEST_OSS_CONDUCTOR_VERSION }}
+        run: |
+          if [ -n "$REQUESTED_VERSION" ]; then
+            echo "OSS_CONDUCTOR_VERSION=${REQUESTED_VERSION}" >> "$GITHUB_ENV"
+          elif [ "$IS_FORK_PR" = "true" ]; then
+            echo "::notice::Fork PR: org variables are withheld, falling back to the default tag in scripts/docker-compose-oss.yaml"
+          else
+            echo "::error::No Conductor OSS image tag resolved. Set the E2E_TEST_OSS_CONDUCTOR_VERSION organization variable (and ensure its repository access policy includes this repo), or pass the oss_conductor_version input via workflow_dispatch."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # The build below runs PR code; don't leave the token in .git/config for it.
+          persist-credentials: false
+
+      - name: Set up Zulu JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      # `docker compose up` only pulls an image when it is missing locally. On a
+      # GitHub-hosted runner the VM is ephemeral and starts with no cached copy
+      # of this image, so `up` would pull anyway and this step is redundant
+      # today. It is here deliberately: it costs no extra network pull (`up`
+      # then finds the image locally), it separates "couldn't pull the image"
+      # from "the stack didn't come up" into two distinct red steps, and it is
+      # what keeps a mutable tag from going stale if this job ever moves to a
+      # self-hosted runner with a warm Docker daemon -- the same reason
+      # scripts/run-integration-oss.sh pulls. It also prints the tag actually in
+      # use, which for a fork PR comes from the compose file's default.
+      - name: Pull Conductor OSS image
+        run: |
+          echo "Using $(docker compose -f scripts/docker-compose-oss.yaml config --images | grep -m1 '^conductoross/conductor:')"
+          docker compose -f scripts/docker-compose-oss.yaml pull conductor-server
+
+      - name: Start Conductor OSS stack
+        run: docker compose -f scripts/docker-compose-oss.yaml up -d
+
+      - name: Wait for Conductor to be healthy
+        # Matches HEALTH_TIMEOUT in scripts/run-integration-oss.sh, and stays under the compose
+        # healthcheck's own ~200s budget.
+        run: timeout 180 bash -c 'until curl -sf http://localhost:8080/health; do sleep 5; done'
+
+      - name: Run integration tests (OSS)
+        run: ./gradlew :tests:test -PIntegrationTests
+
+      - name: Dump Conductor logs
+        if: failure()
+        run: docker compose -f scripts/docker-compose-oss.yaml logs conductor-server
+
+      - name: Publish Test Report
+        if: always()
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: 'tests/build/test-results/test/TEST-*.xml'
+          # Distinct from the other jobs' reports. The action defaults every caller to
+          # 'JUnit Test Report', so they would overwrite each other.
+          check_name: OSS Integration Test Report
+          # A fork PR's token is read-only and cannot create a check run; report through
+          # annotations and the job summary instead.
+          annotate_only: ${{ env.IS_FORK_PR == 'true' }}
+
+  # Runs the integration suite against the Orkes deployment named by vars.SERVER_URL.
+  # It needs the AUTH_KEY / AUTH_SECRET secrets, which GitHub withholds from fork and
+  # Dependabot pull requests, so it is skipped for those: the OSS job above covers them.
+  integration-tests:
+    runs-on: ubuntu-latest
+    environment: integration-tests
+    needs: build
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
+    name: Integration Tests
+    permissions:
+      contents: read
+      checks: write        # for the test report check run
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # The build below runs PR code; don't leave the token in .git/config for it.
+          persist-credentials: false
+      - name: Set up Zulu JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: "zulu"
+          java-version: "21"
+      - name: Run Integration tests
+        run: |
+          ./gradlew test -PIntegrationTests
+        env:
+          CONDUCTOR_SERVER_URL: ${{ vars.SERVER_URL }}
+          CONDUCTOR_AUTH_KEY: ${{ secrets.AUTH_KEY }}
+          CONDUCTOR_AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
+      - name: Publish Test Report
+        uses: mikepenz/action-junit-report@v6
+        if: always()
+        with:
+          report_paths: '**/build/test-results/test/TEST-*.xml'
+          # Distinct from the other jobs' reports, which would overwrite each other.
+          check_name: Integration Test Report
+
+  # Runs the agent e2e suites (e2e/) against the Conductor OSS
+  # server boot JAR (Maven Central) — the server this SDK ships against, with
+  # the agent runtime on by default from 3.32.0-rc.8 onward. A separate agent
+  # server JAR is no longer used here.
+  #
+  # These tests call real LLMs via the OPENAI_API_KEY / ANTHROPIC_API_KEY
+  # repo secrets. The suites themselves never read the keys (asserted by
+  # Suite2ToolCallingCredentials) — only the server process gets them.
+  # Fork PRs cannot see repo secrets, so for them the run fails at the
+  # silently-empty guard rather than passing vacuously.
+  agent-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Calls real LLMs, so it runs for pull requests and manual runs, not for pushes to main.
+    if: github.event_name != 'push'
+    permissions:
+      contents: read
+    env:
+      # Tracks the org-level E2E_TEST_OSS_CONDUCTOR_VERSION, set by conductor's
+      # publish.yml on each release (shared with the pull_request.yml docker e2e).
+      # Fork PRs can't read org vars, so they fall back to the pinned default.
+      CONDUCTOR_SERVER_VERSION: ${{ vars.E2E_TEST_OSS_CONDUCTOR_VERSION || '3.33.0' }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CONDUCTOR_SERVER_URL: http://localhost:8080/api
+      # Default model for every suite. Tracks the org-level E2E_TEST_OPENAI_MODEL
+      # (shared with python-sdk), with gpt-6-luna as the pinned fallback for fork
+      # PRs that can't read org vars. The Orkes-Developers OpenAI project only
+      # allows the gpt-5.6 / gpt-6 families; gpt-6-luna is OpenAI's replacement
+      # for gpt-4o-mini, which shuts down on 2027-01-14.
+      CONDUCTOR_AGENT_LLM_MODEL: ${{ vars.E2E_TEST_OPENAI_MODEL || 'openai/gpt-6-luna' }}
+      SKIP_IMAGE_GEN: 'true'  # no image models in the Orkes-Developers OpenAI project; dall-e-3 is retired, so re-enabling also needs gpt-image-1
+    steps:
+      # A dead key, exhausted quota, retired model or provider outage makes
+      # every agent test wait out its timeout — the job then hits timeout-minutes
+      # before the runner reports a single failure. Call the model the suites use
+      # directly, before any setup: the HTTP status and body name the cause in
+      # seconds. No suite calls Anthropic through the server, so only OpenAI is
+      # checked.
+      - name: LLM provider check
+        timeout-minutes: 1
+        run: |
+          fail=0
+          probe() {  # label, url, curl args...
+            local label=$1 url=$2; shift 2
+            local code
+            code=$(curl -sS -m 15 -o "$RUNNER_TEMP/probe.json" -w '%{http_code}' "$url" "$@" \
+              -H 'content-type: application/json') || true
+            echo "$label: HTTP $code"
+            if [ "$code" != 200 ]; then
+              echo "::error::$label check failed (HTTP $code; 000 = no response in 15s)"
+              cat "$RUNNER_TEMP/probe.json" 2>/dev/null || true; echo
+              fail=1
+            fi
+          }
+          # Responses API, as the server uses; 16 is its minimum max_output_tokens.
+          openai_model=${CONDUCTOR_AGENT_LLM_MODEL#openai/}
+          probe "OpenAI $openai_model" https://api.openai.com/v1/responses \
+            -H "authorization: Bearer $OPENAI_API_KEY" \
+            -d "{\"model\":\"$openai_model\",\"input\":\"ping\",\"max_output_tokens\":16,\"reasoning\":{\"effort\":\"none\"}}"
+          exit $fail
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Two JDKs: the Conductor server needs Java 25 (3.34.0-rc3 onwards are class
+      # file version 69), but this repo's Gradle 8.14.3 cannot run on 25. 21 is
+      # listed last so it stays the default JAVA_HOME for the Gradle build;
+      # "Start server" runs the JAR with JAVA_HOME_25_X64.
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            21
+
+      # Python is only needed for mcp-testkit and the XML guard.
+      # No `cache: pip` — it hard-fails without a requirements file.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache server JAR
+        id: jar_cache
+        uses: actions/cache@v4
+        with:
+          path: conductor-server.jar
+          key: conductor-oss-server-${{ env.CONDUCTOR_SERVER_VERSION }}
+
+      - name: Download server JAR from Maven Central
+        if: steps.jar_cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 3 -o conductor-server.jar \
+            "https://repo1.maven.org/maven2/org/conductoross/conductor-server/${CONDUCTOR_SERVER_VERSION}/conductor-server-${CONDUCTOR_SERVER_VERSION}-boot.jar"
+
+      - name: Install mcp-testkit
+        run: |
+          python -m pip install --upgrade pip
+          pip install mcp-testkit
+
+      - name: Start mcp-testkit
+        run: |
+          mcp-testkit --transport http --port 3001 &
+          sleep 2
+
+      - name: Start server
+        run: |
+          "$JAVA_HOME_25_X64/bin/java" -jar conductor-server.jar --server.port=8080 > server.log 2>&1 &
+
+      - name: Wait for server health
+        run: |
+          for i in $(seq 1 45); do
+            if curl -sf http://localhost:8080/health | grep -q '"healthy"[[:space:]]*:[[:space:]]*true'; then
+              echo "server healthy after ~$((i*2))s"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::server failed to become healthy within 90s"
+          tail -100 server.log
+          exit 1
+
+      - name: Run e2e suites
+        run: ./gradlew :e2e:test -Pe2e
+
+      # The uploaded server.log is lost when the run is re-run, and a run
+      # killed at timeout-minutes never reports its test failures — keep the
+      # server's own errors in the job log, which survives both.
+      - name: Show server errors
+        if: failure() || cancelled()
+        run: |
+          [ -f server.log ] || exit 0
+          grep -nE ' (ERROR|WARN) |Exception|[Qq]uota|rate.?limit|\b(401|403|404|429)\b' server.log \
+            | grep -vE 'cannot init (Cohere|Mistral)' | tail -150 || true
+
+      # BaseTest assumeTrue-skips every suite when the server is unreachable —
+      # without this guard a boot failure after the health gate (or a future
+      # gate regression) would yield a green job that ran nothing.
+      - name: Guard against silently-empty runs
+        if: always()
+        run: |
+          python - <<'EOF'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          total = executed = 0
+          for path in glob.glob("e2e/build/test-results/test/TEST-*.xml"):
+              root = ET.parse(path).getroot()
+              t = int(root.get("tests", 0))
+              sk = int(root.get("skipped", 0))
+              total += t
+              executed += t - sk
+          print(f"executed {executed}/{total} tests")
+          sys.exit(0 if executed > 0 else 1)
+          EOF
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-e2e-results
+          path: |
+            e2e/build/test-results/test/
+            e2e/build/reports/tests/test/
+            server.log
+          retention-days: 14
+
+  # The native workflow suites take the longest, so they run only for changes that can
+  # affect native workflows: the client, the harness, the native examples and this file.
+  # A manual run always runs them; a push to main never does.
+  native-changes:
+    runs-on: ubuntu-latest
+    name: Detect native workflow changes
+    if: github.event_name != 'push'
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # A pull request is checked out as its merge commit: the first parent is the base.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Look for native workflow changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD^1 HEAD \
+                 | grep -qE '^(conductor-client|harness|native-examples)/|^\.github/workflows/ci\.yml$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Runs the native workflow suites (:harness:serverTest) against a released Conductor OSS server:
+  # the boot jar from Maven Central. The tests start the server jar (JDK 25) and the AI stub
+  # (Python) themselves (servertest.LiveServer), so this job needs no Docker and no secrets.
+  native-server-tests:
+    runs-on: ubuntu-latest
+    name: Native Workflow Server Tests
+    timeout-minutes: 30
+    needs: native-changes
+    if: needs.native-changes.outputs.run == 'true'
+    permissions:
+      contents: read
+      checks: write        # for the test report check run
+    env:
+      # The one place the server's version is written. 4.0.0-rc1 is the first release with native
+      # workflows. This does not follow the E2E_TEST_OSS_CONDUCTOR_VERSION org variable, as
+      # the agent-e2e job does: that variable can name a release without native workflows.
+      CONDUCTOR_SERVER_VERSION: ${{ inputs.conductor_version || '4.0.0-rc1' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # The build below runs PR code; don't leave the token in .git/config for it.
+          persist-credentials: false
+
+      # Two JDKs: the server needs Java 25, the build Java 21. 21 is last, so it is JAVA_HOME;
+      # the harness build finds the server's Java in JAVA_HOME_25_X64.
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            21
+
+      - name: Cache server JAR
+        id: jar_cache
+        uses: actions/cache@v4
+        with:
+          path: conductor-server.jar
+          key: conductor-oss-server-${{ env.CONDUCTOR_SERVER_VERSION }}
+
+      - name: Download server JAR from Maven Central
+        if: steps.jar_cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 3 -o conductor-server.jar \
+            "https://repo1.maven.org/maven2/org/conductoross/conductor-server/${CONDUCTOR_SERVER_VERSION}/conductor-server-${CONDUCTOR_SERVER_VERSION}-boot.jar"
+
+      - name: Run the server tests
+        run: ./gradlew :harness:serverTest -PconductorServerJar="$PWD/conductor-server.jar"
+
+      # The step log has 15 lines of stack trace per failure. This puts a short table in the
+      # job summary: the failures per suite, and the most frequent failure messages.
+      - name: Summarize the failures
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import collections, glob, re, xml.etree.ElementTree as ET
+          total = failed = skipped = 0
+          suites, messages = collections.Counter(), collections.Counter()
+          for path in glob.glob('harness/build/test-results/serverTest/TEST-*.xml'):
+              root = ET.parse(path).getroot()
+              for case in root.iter('testcase'):
+                  total += 1
+                  skipped += case.find('skipped') is not None
+                  problems = case.findall('failure') + case.findall('error')
+                  if not problems:
+                      continue
+                  failed += 1
+                  suites[root.get('name')] += 1
+                  first = ((problems[0].get('message') or '').strip().splitlines() or ['(no message)'])[0]
+                  first = re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', '<id>', first)
+                  first = re.sub(r'localhost:\d+', 'localhost:<port>', first)
+                  messages[first[:160].replace('|', '/')] += 1
+          print('## Native workflow server tests')
+          import os
+          print(f'Server: Conductor OSS `{os.environ["CONDUCTOR_SERVER_VERSION"]}`. '
+                f'**{total} tests, {failed} failed, {skipped} skipped.**')
+          if total == 0:
+              print('No test results: the build failed before the tests ran. See the step log.')
+          if failed:
+              print('\n### Failures per suite\n\n| Suite | Failed |\n|---|---|')
+              for name, n in suites.most_common():
+                  print(f'| `{name}` | {n} |')
+              print('\n### Most frequent failure messages\n\n| Count | Message |\n|---|---|')
+              for message, n in messages.most_common(10):
+                  print(f'| {n} | `{message}` |')
+              print('\nThe full report and the server logs are in the `native-server-tests` artifact.')
+          PY
+
+      # One annotation per failed test, on the PR's Checks tab.
+      - name: Publish Test Report
+        if: always()
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: 'harness/build/test-results/serverTest/TEST-*.xml'
+          # Distinct from the other workflows' reports, which would overwrite each other.
+          check_name: Native Server Test Report
+          # A fork PR's token is read-only and cannot create a check run.
+          annotate_only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+
+      - name: Upload the test report and the server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-server-tests
+          path: |
+            harness/build/reports/tests/serverTest
+            harness/build/test-results/serverTest
+            harness/build/*.log
+          if-no-files-found: ignore
