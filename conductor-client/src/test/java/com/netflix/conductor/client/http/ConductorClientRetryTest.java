@@ -35,8 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A request that is safe to repeat is sent again when the server gives no answer, as many times as
- * the client has waits; any other request, and any request the server answered, is sent once.
+ * A request that says so is sent again when the server did not apply it, as many times as the
+ * client has waits; any other request, and any request the server answered, is sent once.
  */
 class ConductorClientRetryTest {
 
@@ -86,7 +86,7 @@ class ConductorClientRetryTest {
 
     @Test
     void aRequestThatIsSafeToRepeatIsSentAgainUntilTheServerAnswers() {
-        answers.addAll(List.of(503, 502));
+        answers.addAll(List.of(503, 429));
         assertEquals("ok", send(request(Method.PUT).retried(true)));
         assertEquals(3, requests.get());
     }

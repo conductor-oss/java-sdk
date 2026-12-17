@@ -364,8 +364,8 @@ public final class WorkflowHandle<R> {
                 return now - scheduledSince[0] >= STARTED_WITHIN.toMillis();
             });
             if (pending) {
-                // repeatable: the server completes the pending task of this name, and once it is
-                // completed there is none
+                // sent again only when the server did not apply it: the server completes the task
+                // of this name that is pending then, which a late repeat can find to be another one
                 conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
                         .path("/tasks/{workflowId}/{taskRefName}/{status}")
                         .addPathParam("workflowId", workflowId)
@@ -398,8 +398,9 @@ public final class WorkflowHandle<R> {
 
     /**
      * Sends a message and returns its id. The id is chosen here and travels in the payload, so a
-     * send retried after an ambiguous failure carries the same id: the handler lane applies each
-     * id once, and replies are keyed by it.
+     * send that is repeated carries the same id: the handler lane applies each id once, and replies
+     * are keyed by it. It is sent again only when the server did not queue it (a busy server answers
+     * 503): the server queues a message each time one arrives.
      */
     private String send(String kind, String name, Object argument) {
         String id = UUID.randomUUID().toString();

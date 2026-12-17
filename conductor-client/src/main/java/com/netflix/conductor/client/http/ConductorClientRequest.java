@@ -44,11 +44,14 @@ public class ConductorClientRequest {
      * serialize the body a second time.
      */
     private final PayloadKind payloadKind;
-    /** Whether the request is sent again when the server gives no answer: it is safe to repeat. */
+    /** Whether the request is sent again when the server did not apply it. */
     private final boolean retried;
+    /** Whether the request is also sent again when it is not known whether the server applied it. */
+    private final boolean retriedWhenUnknown;
 
     private ConductorClientRequest(Builder builder) {
         this.retried = builder.retried;
+        this.retriedWhenUnknown = builder.retriedWhenUnknown;
         this.method = builder.method;
         this.path = builder.path;
         this.pathParams = builder.pathParams;
@@ -71,15 +74,31 @@ public class ConductorClientRequest {
         private Object body;
         private PayloadKind payloadKind;
         private boolean retried;
+        private boolean retriedWhenUnknown;
 
         /**
-         * Says the request is safe to repeat: it leaves the server the same however often it
-         * arrives, so the client sends it again when the server gives no answer, as {@link
-         * ConductorClient.Builder#retryWaits} says. Not for a request that starts, retries or
-         * restarts something.
+         * Says the request is sent again when the server did not apply it, as {@link
+         * ConductorClient.Builder#retryWaits} says: the connection was not made, or the server
+         * answered 408, 425, 429 or 503. It is sent once when the server can have applied it: the
+         * request went out and no answer came (a timeout, a connection that broke), or a proxy
+         * answered 502 or 504. For a request that changes state, such as one that pauses, resumes or
+         * terminates an execution.
          */
         public Builder retried(boolean retried) {
             this.retried = retried;
+            return this;
+        }
+
+        /**
+         * Says the request is also sent again when it is not known whether the server applied it.
+         * Only for a request that reads, or one that leaves the server the same however often it
+         * arrives. Implies {@link #retried}.
+         */
+        public Builder retriedWhenUnknown(boolean retriedWhenUnknown) {
+            this.retriedWhenUnknown = retriedWhenUnknown;
+            if (retriedWhenUnknown) {
+                this.retried = true;
+            }
             return this;
         }
 
