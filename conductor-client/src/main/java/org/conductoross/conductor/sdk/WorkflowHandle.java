@@ -364,14 +364,14 @@ public final class WorkflowHandle<R> {
                 return now - scheduledSince[0] >= STARTED_WITHIN.toMillis();
             });
             if (pending) {
-                // repeatable: the server completes the pending task of this name, and once it is
-                // completed there is none
+                // sent again only when the server did not apply it: the server completes the task
+                // of this name that is pending then, which a late repeat can find to be another one
                 conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
                         .path("/tasks/{workflowId}/{taskRefName}/{status}")
                         .addPathParam("workflowId", workflowId)
                         .addPathParam("taskRefName", taskReferenceName)
                         .addPathParam("status", TaskResult.Status.COMPLETED.name())
-                        .body(Json.encodeOutput(output)).retried(true).build());
+                        .body(Json.encodeOutput(output)).retry(ConductorClientRequest.Retry.IF_NOT_APPLIED).build());
                 return;
             }
             if (execution.getStatus().isTerminal()) {
@@ -398,8 +398,9 @@ public final class WorkflowHandle<R> {
 
     /**
      * Sends a message and returns its id. The id is chosen here and travels in the payload, so a
-     * send retried after an ambiguous failure carries the same id: the handler lane applies each
-     * id once, and replies are keyed by it.
+     * send that is repeated carries the same id: the handler lane applies each id once, and replies
+     * are keyed by it. So it is also sent again when it is not known whether the server queued it:
+     * the server queues a message each time one arrives, and the second one changes nothing.
      */
     private String send(String kind, String name, Object argument) {
         String id = UUID.randomUUID().toString();
@@ -412,7 +413,7 @@ public final class WorkflowHandle<R> {
         }
         conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
                 .path("/workflow/{workflowId}/messages").addPathParam("workflowId", workflowId)
-                .body(message).retried(true).build());
+                .body(message).retry(ConductorClientRequest.Retry.ALSO_IF_UNKNOWN).build());
         return id;
     }
 
