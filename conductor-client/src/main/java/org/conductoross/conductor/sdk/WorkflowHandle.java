@@ -371,7 +371,7 @@ public final class WorkflowHandle<R> {
                         .addPathParam("workflowId", workflowId)
                         .addPathParam("taskRefName", taskReferenceName)
                         .addPathParam("status", TaskResult.Status.COMPLETED.name())
-                        .body(Json.encodeOutput(output)).retried(true).build());
+                        .body(Json.encodeOutput(output)).retry(ConductorClientRequest.Retry.IF_NOT_APPLIED).build());
                 return;
             }
             if (execution.getStatus().isTerminal()) {
@@ -413,7 +413,7 @@ public final class WorkflowHandle<R> {
         }
         conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
                 .path("/workflow/{workflowId}/messages").addPathParam("workflowId", workflowId)
-                .body(message).retriedWhenUnknown(true).build());
+                .body(message).retry(ConductorClientRequest.Retry.ALSO_IF_UNKNOWN).build());
         return id;
     }
 

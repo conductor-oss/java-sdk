@@ -44,14 +44,34 @@ public class ConductorClientRequest {
      * serialize the body a second time.
      */
     private final PayloadKind payloadKind;
-    /** Whether the request is sent again when the server did not apply it. */
-    private final boolean retried;
-    /** Whether the request is also sent again when it is not known whether the server applied it. */
-    private final boolean retriedWhenUnknown;
+    /** When this client sends the request again. */
+    private final Retry retry;
+
+    /**
+     * When this client sends a request again, as {@link ConductorClient.Builder#retryWaits} says.
+     */
+    public enum Retry {
+        /** The request is sent once. */
+        NEVER,
+        /**
+         * Only when the server did not apply the request: the connection was not made, or the
+         * server answered 408, 425 or 429, or 503 with a {@code Retry-After} header. This client
+         * sends the request once when the server might have applied it: the request went out and no
+         * answer came (a timeout, a connection that broke), or a proxy answered 502, 504, or 503
+         * with no {@code Retry-After}. For a request that a repeat can change the result of, such
+         * as one that resumes or terminates an execution.
+         */
+        IF_NOT_APPLIED,
+        /**
+         * Also when it is not known whether the server applied the request. Only for a request
+         * that reads, or one that leaves the server the same however often it arrives, such as one
+         * that pauses an execution or one that carries an id the receiver applies once.
+         */
+        ALSO_IF_UNKNOWN
+    }
 
     private ConductorClientRequest(Builder builder) {
-        this.retried = builder.retried;
-        this.retriedWhenUnknown = builder.retriedWhenUnknown;
+        this.retry = builder.retry;
         this.method = builder.method;
         this.path = builder.path;
         this.pathParams = builder.pathParams;
@@ -73,34 +93,14 @@ public class ConductorClientRequest {
         private final Map<String, String> headerParams = new HashMap<>();
         private Object body;
         private PayloadKind payloadKind;
-        private boolean retried;
-        private boolean retriedWhenUnknown;
+        private Retry retry = Retry.NEVER;
 
-        /**
-         * Says the request is sent again when the server did not apply it, as {@link
-         * ConductorClient.Builder#retryWaits} says: the connection was not made, or the server
-         * answered 408, 425 or 429, or 503 with a {@code Retry-After} header. This client sends it
-         * once when the server might have applied it: the request went out and no answer came (a
-         * timeout, a connection that broke), or a proxy answered 502, 504, or 503 with no {@code
-         * Retry-After}. For a request that a repeat can change the result of, such as one that
-         * resumes or terminates an execution.
-         */
-        public Builder retried(boolean retried) {
-            this.retried = retried;
-            return this;
-        }
-
-        /**
-         * Says the request is also sent again when it is not known whether the server applied it.
-         * Only for a request that reads, or one that leaves the server the same however often it
-         * arrives, such as one that pauses an execution or one that carries an id the receiver
-         * applies once. Implies {@link #retried}.
-         */
-        public Builder retriedWhenUnknown(boolean retriedWhenUnknown) {
-            this.retriedWhenUnknown = retriedWhenUnknown;
-            if (retriedWhenUnknown) {
-                this.retried = true;
+        /** Says when this client sends the request again. By default it is sent once. */
+        public Builder retry(Retry retry) {
+            if (retry == null) {
+                throw new IllegalArgumentException("Retry cannot be null");
             }
+            this.retry = retry;
             return this;
         }
 

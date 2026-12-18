@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.client.exception.ConductorClientException;
 import com.netflix.conductor.client.http.ConductorClientRequest.Method;
+import com.netflix.conductor.client.http.ConductorClientRequest.Retry;
 
 import com.sun.net.httpserver.HttpServer;
 import tools.jackson.core.type.TypeReference;
@@ -91,14 +92,14 @@ class ConductorClientRetryTest {
     @Test
     void aRequestThatIsSafeToRepeatIsSentAgainUntilTheServerAnswers() {
         answers.addAll(List.of(503, 429));
-        assertEquals("ok", send(request(Method.PUT).retried(true)));
+        assertEquals("ok", send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED)));
         assertEquals(3, requests.get());
     }
 
     @Test
     void itIsSentThreeMoreTimesAtMost() {
         answers.addAll(List.of(503, 503, 503, 503, 503));
-        ConductorClientException e = assertThrows(ConductorClientException.class, () -> send(request(Method.GET).retried(true)));
+        ConductorClientException e = assertThrows(ConductorClientException.class, () -> send(request(Method.GET).retry(Retry.IF_NOT_APPLIED)));
         assertEquals(503, e.getStatus());
         assertEquals(4, requests.get());
     }
@@ -143,7 +144,7 @@ class ConductorClientRetryTest {
             requests.set(0);
             answers.clear();
             answers.add(status);
-            ConductorClientException e = assertThrows(ConductorClientException.class, () -> send(request(Method.GET).retried(true)));
+            ConductorClientException e = assertThrows(ConductorClientException.class, () -> send(request(Method.GET).retry(Retry.IF_NOT_APPLIED)));
             assertEquals(status, e.getStatus());
             assertEquals(1, requests.get(), "status " + status);
             assertEquals(status < 500, ConductorClient.isRefusal(e), "status " + status);
@@ -155,7 +156,7 @@ class ConductorClientRetryTest {
         client.shutdown();
         client = client();
         answers.add(503);
-        assertThrows(ConductorClientException.class, () -> send(request(Method.GET).retried(true)));
+        assertThrows(ConductorClientException.class, () -> send(request(Method.GET).retry(Retry.IF_NOT_APPLIED)));
         assertEquals(1, requests.get());
     }
 
@@ -163,7 +164,7 @@ class ConductorClientRetryTest {
     void aServerThatCannotBeReachedIsTriedAgainAndIsNotARefusal() {
         server.stop(0);
         long before = System.nanoTime();
-        ConductorClientException e = assertThrows(ConductorClientException.class, () -> send(request(Method.GET).retried(true)));
+        ConductorClientException e = assertThrows(ConductorClientException.class, () -> send(request(Method.GET).retry(Retry.IF_NOT_APPLIED)));
         assertTrue(System.nanoTime() - before >= 6_000_000L, "it waited 1 + 2 + 3 ms between its attempts");
         assertFalse(ConductorClient.isRefusal(e));
     }

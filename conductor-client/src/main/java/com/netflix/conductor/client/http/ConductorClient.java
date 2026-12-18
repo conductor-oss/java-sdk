@@ -304,7 +304,7 @@ public class ConductorClient {
                     attempts.remove(call);
                 }
             } catch (ConductorClientException e) {
-                if (attempt >= waits.length || !isWorthAnotherTry(e, written.get(), req.isRetriedWhenUnknown())) {
+                if (attempt >= waits.length || !isWorthAnotherTry(e, written.get(), req.getRetry() == ConductorClientRequest.Retry.ALSO_IF_UNKNOWN)) {
                     throw e;
                 }
                 LOGGER.debug("{} {} got no answer ({}), attempt {} of {}", req.getMethod(), req.getPath(),
@@ -339,11 +339,12 @@ public class ConductorClient {
 
     /**
      * Whether a request is sent again at all: only one that says so ({@link
-     * ConductorClientRequest.Builder#retried}). A body that can be sent only once is not sent
+     * ConductorClientRequest.Retry#IF_NOT_APPLIED}). A body that can be sent only once is not sent
      * again.
      */
     private boolean isRetried(ConductorClientRequest req) {
-        return req.isRetried() && (req.getBody() == null || retransmitRequestBodies);
+        return req.getRetry() != ConductorClientRequest.Retry.NEVER
+                && (req.getBody() == null || retransmitRequestBodies);
     }
 
     /** What a failed attempt says about the request: whether the server applied it. */
@@ -383,7 +384,7 @@ public class ConductorClient {
     /**
      * A request is sent again when the server did not apply it. When that is not known, only a
      * request that says it can be repeated then ({@link
-     * ConductorClientRequest.Builder#retriedWhenUnknown}) is sent again.
+     * ConductorClientRequest.Retry#ALSO_IF_UNKNOWN}) is sent again.
      */
     private static boolean isWorthAnotherTry(ConductorClientException e, boolean written, boolean alsoWhenUnknown) {
         return switch (outcome(e, written)) {
@@ -808,12 +809,12 @@ public class ConductorClient {
          *
          * <ul>
          *   <li>A request that a repeat can change the result of ({@link
-         *       ConductorClientRequest.Builder#retried}) is sent again only when the server did not
+         *       ConductorClientRequest.Retry#IF_NOT_APPLIED}) is sent again only when the server did not
          *       apply it: the connection was not made, or the server answered 408, 425 or 429, or
          *       503 with a {@code Retry-After} header. Of the workflow client, resuming and
          *       terminating an execution; of a native workflow's handle, completing a task.
          *   <li>A request that is safe to repeat ({@link
-         *       ConductorClientRequest.Builder#retriedWhenUnknown}) is also sent again when it is
+         *       ConductorClientRequest.Retry#ALSO_IF_UNKNOWN}) is also sent again when it is
          *       not known whether the server applied it: the request went out and no answer came (a
          *       timeout, a connection that broke), or a proxy answered 502, 504, or 503 with no
          *       {@code Retry-After}. Of the workflow client, reading an execution, searching, and

@@ -50,6 +50,7 @@ import com.netflix.conductor.client.events.workflow.WorkflowPayloadUsedEvent;
 import com.netflix.conductor.client.events.workflow.WorkflowStartedEvent;
 import com.netflix.conductor.client.exception.ConductorClientException;
 import com.netflix.conductor.client.http.ConductorClientRequest.Method;
+import com.netflix.conductor.client.http.ConductorClientRequest.Retry;
 import com.netflix.conductor.client.metrics.MetricsCollector;
 import com.netflix.conductor.client.metrics.PayloadKind;
 import com.netflix.conductor.common.config.ObjectMapperProvider;
@@ -285,7 +286,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)
                 .path("/workflow/{workflowId}")
-                .retriedWhenUnknown(true)
+                .retry(Retry.ALSO_IF_UNKNOWN)
                 .addPathParam("workflowId", workflowId)
                 .addQueryParam("includeTasks", includeTasks)
                 .build();
@@ -425,7 +426,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.PUT)
                 .path("/workflow/{workflowId}/pause")
-                .retriedWhenUnknown(true)
+                .retry(Retry.ALSO_IF_UNKNOWN)
                 .addPathParam("workflowId", workflowId)
                 .build();
 
@@ -442,7 +443,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.PUT)
                 .path("/workflow/{workflowId}/resume")
-                .retried(true)
+                .retry(Retry.IF_NOT_APPLIED)
                 .addPathParam("workflowId", workflowId)
                 .build();
 
@@ -570,7 +571,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.DELETE)
                 .path("/workflow/{workflowId}")
-                .retried(true)
+                .retry(Retry.IF_NOT_APPLIED)
                 .addPathParam("workflowId", workflowId)
                 .addQueryParam("reason", reason)
                 .build();
@@ -591,7 +592,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.DELETE)
                 .path("/workflow/{workflowId}")
-                .retried(true)
+                .retry(Retry.IF_NOT_APPLIED)
                 .addPathParam("workflowId", workflowId)
                 .addQueryParam("reason", reason)
                 .addQueryParam("triggerFailureWorkflow", triggerFailureWorkflow)
@@ -622,7 +623,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)
                 .path("/workflow/search-v2")
-                .retriedWhenUnknown(true)
+                .retry(Retry.ALSO_IF_UNKNOWN)
                 .addQueryParam("query", query)
                 .build();
 
@@ -647,7 +648,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)
                 .path("/workflow/search")
-                .retriedWhenUnknown(true)
+                .retry(Retry.ALSO_IF_UNKNOWN)
                 .addQueryParam("start", start)
                 .addQueryParam("size", size)
                 .addQueryParam("sort", sort)
@@ -676,7 +677,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.GET)
                 .path("/workflow/search-v2")
-                .retriedWhenUnknown(true)
+                .retry(Retry.ALSO_IF_UNKNOWN)
                 .addQueryParam("start", start)
                 .addQueryParam("size", size)
                 .addQueryParam("sort", sort)

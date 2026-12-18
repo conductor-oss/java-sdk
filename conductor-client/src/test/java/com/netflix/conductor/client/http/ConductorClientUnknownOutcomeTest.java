@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.client.exception.ConductorClientException;
 import com.netflix.conductor.client.http.ConductorClientRequest.Method;
+import com.netflix.conductor.client.http.ConductorClientRequest.Retry;
 
 import com.sun.net.httpserver.HttpServer;
 import okhttp3.Request;
@@ -154,7 +155,7 @@ class ConductorClientUnknownOutcomeTest {
         theServerAnswersTooLate();
         for (Method method : List.of(Method.PUT, Method.POST, Method.DELETE)) {
             applied.set(0);
-            assertThrows(ConductorClientException.class, () -> send(request(method).retried(true)), method.name());
+            assertThrows(ConductorClientException.class, () -> send(request(method).retry(Retry.IF_NOT_APPLIED)), method.name());
             assertEquals(1, applied.get(), method.name());
         }
     }
@@ -179,7 +180,7 @@ class ConductorClientUnknownOutcomeTest {
             answers.clear();
             answers.add(status);
             ConductorClientException e =
-                    assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
+                    assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED)));
             assertEquals(status, e.getStatus());
             assertEquals(1, applied.get(), "status " + status);
         }
@@ -191,7 +192,7 @@ class ConductorClientUnknownOutcomeTest {
             applied.set(0);
             answers.clear();
             answers.add(status);
-            send(request(Method.GET).retriedWhenUnknown(true));
+            send(request(Method.GET).retry(Retry.ALSO_IF_UNKNOWN));
             assertEquals(2, applied.get(), "status " + status);
         }
     }
@@ -202,7 +203,7 @@ class ConductorClientUnknownOutcomeTest {
             applied.set(0);
             answers.clear();
             answers.add(status);
-            send(request(Method.PUT).retried(true));
+            send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED));
             assertEquals(2, applied.get(), "status " + status);
         }
     }
@@ -213,14 +214,14 @@ class ConductorClientUnknownOutcomeTest {
         a503SaysWhenToComeBack = false;
         answers.add(503);
         ConductorClientException e =
-                assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
+                assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED)));
         assertEquals(503, e.getStatus());
         assertEquals(1, applied.get());
 
         applied.set(0);
         answers.clear();
         answers.add(503);
-        send(request(Method.GET).retriedWhenUnknown(true));
+        send(request(Method.GET).retry(Retry.ALSO_IF_UNKNOWN));
         assertEquals(2, applied.get());
     }
 
@@ -239,7 +240,7 @@ class ConductorClientUnknownOutcomeTest {
                         .headers(chain.request().headers())
                         .build())))
                 .build();
-        assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
+        assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED)));
         assertEquals(1, applied.get());
     }
 
@@ -257,7 +258,7 @@ class ConductorClientUnknownOutcomeTest {
                 }))
                 .build();
         ConductorClientException e =
-                assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
+                assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED)));
         assertEquals(0, e.getStatus());
         assertEquals(4, lookups.get());
     }
@@ -272,7 +273,7 @@ class ConductorClientUnknownOutcomeTest {
                 .build();
         long before = System.nanoTime();
         ConductorClientException e =
-                assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
+                assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED)));
         assertEquals(0, e.getStatus());
         assertTrue(System.nanoTime() - before >= 120_000_000L, "it waited 3 times 40 ms between its 4 attempts");
     }
@@ -301,7 +302,7 @@ class ConductorClientUnknownOutcomeTest {
                 refuseTheNextConnection.set(true);
 
                 ConductorClientException e = assertThrows(ConductorClientException.class,
-                        () -> pooled.execute(request(Method.PUT).retried(true).path("/thing").build(),
+                        () -> pooled.execute(request(Method.PUT).retry(Retry.IF_NOT_APPLIED).path("/thing").build(),
                                 new TypeReference<Object>() {}));
 
                 assertInstanceOf(ConnectException.class, e.getCause(), "the failure of the last attempt: " + e);
