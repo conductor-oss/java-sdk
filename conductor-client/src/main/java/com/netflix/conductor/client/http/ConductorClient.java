@@ -825,7 +825,9 @@ public class ConductorClient {
          * </ul>
          *
          * <p>These are the attempts of this client. OkHttp can also send a request again on its own
-         * when a connection breaks; {@link #retransmitRequestBodies} is for that. At worst a call
+         * when a pooled connection breaks, and the caller then sees no failure. {@link
+         * #retransmitRequestBodies} stops that only for a request with a body, so not for a DELETE,
+         * such as the one that terminates an execution. At worst a call
          * takes every attempt's timeout and every wait: with the defaults, four attempts and 14
          * seconds of waits, so a read against a server that never answers within a 10 second read
          * timeout takes 54 seconds.
@@ -1039,7 +1041,7 @@ public class ConductorClient {
      * {@code conductor-client-metrics} module just for the builder integration.
      * Safe to use with {@link ApiClientMetrics#NOOP}.
      */
-    static final class ApiClientMetricsOkHttpInterceptor implements okhttp3.Interceptor {
+    static final class ApiClientMetricsOkHttpInterceptor implements Interceptor {
         private final ApiClientMetrics metrics;
 
         ApiClientMetricsOkHttpInterceptor(ApiClientMetrics metrics) {

@@ -293,8 +293,10 @@ cd order-service && ./mvnw -q compile exec:java
   the server might have applied them: it got the request and gave no answer in time, or a proxy
   answered 502 or 504. The call then fails, and the status of the execution says what happened.
   `completeTask` is tried again the same way. Pause, signals and updates are also tried again when
-  it is not known whether the server applied them: a second pause changes nothing, and the code
-  applies a signal or an update once for each id. Retry, restart and rerun are always sent once,
+  it is not known whether the server applied them: a second pause changes nothing unless another
+  caller resumed the execution in between, and the code applies a signal or an update once for each
+  id. These are the client's own attempts: OkHttp can still send a request again by itself when a
+  pooled connection breaks. Retry, restart and rerun are always sent once,
   since a repeat would run tasks twice. A restart runs the code
   registered now for the execution's version from its start; a rerun keeps what was recorded before
   the task. The server refuses signals and updates for a paused execution. The
