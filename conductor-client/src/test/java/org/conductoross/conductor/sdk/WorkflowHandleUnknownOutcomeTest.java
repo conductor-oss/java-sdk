@@ -27,6 +27,7 @@ import okhttp3.mockwebserver.MockWebServer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A server gets what a handle sends and gives no answer in time: it can have applied it, so a
@@ -74,25 +75,32 @@ class WorkflowHandleUnknownOutcomeTest {
                 .setHeadersDelay(READ_TIMEOUT_MILLIS * 4, TimeUnit.MILLISECONDS));
     }
 
+    /** Safe to repeat: the message carries an id, and the workflow applies each id once. */
     @Test
-    void aSignalIsSentOnce() {
+    void aSignalIsSentAgainAsTheSameMessage() throws Exception {
         for (int i = 0; i < 4; i++) {
             answeredTooLate();
         }
         ConductorClientException e = assertThrows(ConductorClientException.class, () -> handle.signal(Approval::approve, "ann"));
         assertEquals(0, e.getStatus());
-        assertEquals(1, server.getRequestCount());
+        assertEquals(4, server.getRequestCount());
+        String first = server.takeRequest().getBody().readUtf8();
+        assertTrue(first.contains("\"id\""), first);
+        for (int i = 1; i < 4; i++) {
+            assertEquals(first, server.takeRequest().getBody().readUtf8());
+        }
     }
 
     @Test
-    void anUpdateIsSentOnce() {
+    void anUpdateIsSentAgain() {
         for (int i = 0; i < 4; i++) {
             answeredTooLate();
         }
         assertThrows(ConductorClientException.class, () -> handle.update(Approval::rename, "x"));
-        assertEquals(1, server.getRequestCount());
+        assertEquals(4, server.getRequestCount());
     }
 
+    /** Not safe to repeat: the server completes the task of this name that is pending at that time. */
     @Test
     void theCompletionOfATaskIsSentOnce() throws Exception {
         server.enqueue(new MockResponse().setHeader("Content-Type", "application/json")

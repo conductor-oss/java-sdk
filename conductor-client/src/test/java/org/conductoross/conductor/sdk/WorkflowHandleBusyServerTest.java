@@ -67,7 +67,7 @@ class WorkflowHandleBusyServerTest {
 
     private void busy() {
         server.enqueue(new MockResponse().setResponseCode(503).setHeader("Content-Type", "text/plain")
-                .setBody("Workflow wf-1 is busy; retry the message"));
+                .setHeader("Retry-After", "1").setBody("Workflow wf-1 is busy; retry the message"));
     }
 
     private void accepted() {

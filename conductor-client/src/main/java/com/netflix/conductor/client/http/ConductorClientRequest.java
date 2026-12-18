@@ -79,10 +79,11 @@ public class ConductorClientRequest {
         /**
          * Says the request is sent again when the server did not apply it, as {@link
          * ConductorClient.Builder#retryWaits} says: the connection was not made, or the server
-         * answered 408, 425, 429 or 503. It is sent once when the server can have applied it: the
-         * request went out and no answer came (a timeout, a connection that broke), or a proxy
-         * answered 502 or 504. For a request that changes state, such as one that pauses, resumes or
-         * terminates an execution.
+         * answered 408, 425 or 429, or 503 with a {@code Retry-After} header. This client sends it
+         * once when the server might have applied it: the request went out and no answer came (a
+         * timeout, a connection that broke), or a proxy answered 502, 504, or 503 with no {@code
+         * Retry-After}. For a request that a repeat can change the result of, such as one that
+         * resumes or terminates an execution.
          */
         public Builder retried(boolean retried) {
             this.retried = retried;
@@ -92,7 +93,8 @@ public class ConductorClientRequest {
         /**
          * Says the request is also sent again when it is not known whether the server applied it.
          * Only for a request that reads, or one that leaves the server the same however often it
-         * arrives. Implies {@link #retried}.
+         * arrives, such as one that pauses an execution or one that carries an id the receiver
+         * applies once. Implies {@link #retried}.
          */
         public Builder retriedWhenUnknown(boolean retriedWhenUnknown) {
             this.retriedWhenUnknown = retriedWhenUnknown;

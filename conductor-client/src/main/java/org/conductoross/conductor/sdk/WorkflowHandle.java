@@ -399,8 +399,8 @@ public final class WorkflowHandle<R> {
     /**
      * Sends a message and returns its id. The id is chosen here and travels in the payload, so a
      * send that is repeated carries the same id: the handler lane applies each id once, and replies
-     * are keyed by it. It is sent again only when the server did not queue it (a busy server answers
-     * 503): the server queues a message each time one arrives.
+     * are keyed by it. So it is also sent again when it is not known whether the server queued it:
+     * the server queues a message each time one arrives, and the second one changes nothing.
      */
     private String send(String kind, String name, Object argument) {
         String id = UUID.randomUUID().toString();
@@ -413,7 +413,7 @@ public final class WorkflowHandle<R> {
         }
         conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
                 .path("/workflow/{workflowId}/messages").addPathParam("workflowId", workflowId)
-                .body(message).retried(true).build());
+                .body(message).retriedWhenUnknown(true).build());
         return id;
     }
 

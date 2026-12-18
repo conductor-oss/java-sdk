@@ -31,7 +31,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -134,7 +136,7 @@ public class ConductorClient {
         }
 
         okHttpBuilder.protocols(List.of(Protocol.HTTP_1_1, Protocol.HTTP_2));
-        okHttpBuilder.addNetworkInterceptor(ConductorClient::markWritten);
+        okHttpBuilder.addNetworkInterceptor(this::markWritten);
 
         ConnectionPoolConfig connectionPoolConfig = builder.connectionPoolConfig;
         if (connectionPoolConfig != null) {
@@ -288,16 +290,21 @@ public class ConductorClient {
 
         long[] waits = isRetried(req) ? retryWaitsMillis : NO_RETRIES;
         for (int attempt = 0; ; attempt++) {
-            WrittenMark written = new WrittenMark();
-            Call call = okHttpClient.newCall(request.newBuilder().tag(WrittenMark.class, written).build());
+            Call call = okHttpClient.newCall(request);
+            AtomicBoolean written = new AtomicBoolean();
+            attempts.put(call, written);
             try {
-                if (typeReference == null) {
-                    execute(call, null);
-                    return null;
+                try {
+                    if (typeReference == null) {
+                        execute(call, null);
+                        return null;
+                    }
+                    return execute(call, typeReference.getType());
+                } finally {
+                    attempts.remove(call);
                 }
-                return execute(call, typeReference.getType());
             } catch (ConductorClientException e) {
-                if (attempt >= waits.length || !isWorthAnotherTry(e, written.set, req.isRetriedWhenUnknown())) {
+                if (attempt >= waits.length || !isWorthAnotherTry(e, written.get(), req.isRetriedWhenUnknown())) {
                     throw e;
                 }
                 LOGGER.debug("{} {} got no answer ({}), attempt {} of {}", req.getMethod(), req.getPath(),
@@ -315,18 +322,17 @@ public class ConductorClient {
     private static final long[] NO_RETRIES = {};
 
     /**
-     * Travels with one attempt of a request, and is set when the connection is made and the request
-     * is about to be written to it. Not set, the server did not get the request.
+     * The attempts in flight, each with a mark that is set when the connection is made and the
+     * request is about to be written to it. Not set, the server did not get the request. The mark
+     * is kept by call and not in the request, because an interceptor can replace the request.
      */
-    private static final class WrittenMark {
-        private volatile boolean set;
-    }
+    private final Map<Call, AtomicBoolean> attempts = new ConcurrentHashMap<>();
 
     /** Runs when the connection is made, before the request is written to it. */
-    private static Response markWritten(okhttp3.Interceptor.Chain chain) throws IOException {
-        WrittenMark written = chain.request().tag(WrittenMark.class);
+    private Response markWritten(okhttp3.Interceptor.Chain chain) throws IOException {
+        AtomicBoolean written = attempts.get(chain.call());
         if (written != null) {
-            written.set = true;
+            written.set(true);
         }
         return chain.proceed(chain.request());
     }
@@ -351,19 +357,27 @@ public class ConductorClient {
     }
 
     /**
-     * Not applied: the connection was not made, or the server answered 408, 425, 429 or 503.
-     * Unknown: the request was written and no answer came (a timeout, a connection that broke), or
-     * a proxy answered 502 or 504, which it does when the server behind it gave no answer in time or
-     * a bad one. Any other answer is the server's answer.
+     * Not applied: the connection was not made, or the server answered 408, 425 or 429, or 503 with
+     * a {@code Retry-After} header, as the Conductor server does when it is busy. Unknown: the
+     * request was written and no answer came (a timeout, a connection that broke), or a proxy
+     * answered 502, 504, or 503 with no {@code Retry-After}, which it does when the server behind
+     * it gave no answer in time or a bad one. Any other answer is the server's answer.
      */
     private static Outcome outcome(ConductorClientException e, boolean written) {
         return switch (e.getStatus()) {
             case 0 -> !(e.getCause() instanceof IOException) ? Outcome.ANSWERED
                     : written ? Outcome.UNKNOWN : Outcome.NOT_APPLIED;
-            case 408, 425, 429, 503 -> Outcome.NOT_APPLIED;
+            case 408, 425, 429 -> Outcome.NOT_APPLIED;
+            case 503 -> saysWhenToComeBack(e) ? Outcome.NOT_APPLIED : Outcome.UNKNOWN;
             case 502, 504 -> Outcome.UNKNOWN;
             default -> Outcome.ANSWERED;
         };
+    }
+
+    /** Whether the answer has a {@code Retry-After} header. */
+    private static boolean saysWhenToComeBack(ConductorClientException e) {
+        Map<String, List<String>> headers = e.getResponseHeaders();
+        return headers != null && headers.keySet().stream().anyMatch("Retry-After"::equalsIgnoreCase);
     }
 
     /**
@@ -545,6 +559,8 @@ public class ConductorClient {
             try {
                 ConductorClientException exception = objectMapper.readValue(respBody, ConductorClientException.class);
                 exception.setStatus(response.code());
+                // the answer's headers too: a Retry-After says the server did not apply the request
+                exception.setResponseHeaders(response.headers().toMultimap());
                 throw exception;
             } catch (JacksonException jpe) {
                 // Ignore
@@ -791,21 +807,25 @@ public class ConductorClient {
          * every request once. Only a request that says so is sent again.
          *
          * <ul>
-         *   <li>A request that changes state ({@link ConductorClientRequest.Builder#retried}) is
-         *       sent again only when the server did not apply it: the connection was not made, or
-         *       the server answered 408, 425, 429 or 503. Of the workflow client, pausing, resuming
-         *       and terminating an execution; of a native workflow's handle, also sending a signal
-         *       or an update, and completing a task.
-         *   <li>A request that reads ({@link ConductorClientRequest.Builder#retriedWhenUnknown}) is
-         *       also sent again when it is not known whether the server applied it: the request
-         *       went out and no answer came (a timeout, a connection that broke), or a proxy
-         *       answered 502 or 504. Of the workflow client, reading an execution and searching.
+         *   <li>A request that a repeat can change the result of ({@link
+         *       ConductorClientRequest.Builder#retried}) is sent again only when the server did not
+         *       apply it: the connection was not made, or the server answered 408, 425 or 429, or
+         *       503 with a {@code Retry-After} header. Of the workflow client, resuming and
+         *       terminating an execution; of a native workflow's handle, completing a task.
+         *   <li>A request that is safe to repeat ({@link
+         *       ConductorClientRequest.Builder#retriedWhenUnknown}) is also sent again when it is
+         *       not known whether the server applied it: the request went out and no answer came (a
+         *       timeout, a connection that broke), or a proxy answered 502, 504, or 503 with no
+         *       {@code Retry-After}. Of the workflow client, reading an execution, searching, and
+         *       pausing an execution; of a native workflow's handle, sending a signal or an update,
+         *       which the workflow applies once for each id.
          * </ul>
          *
-         * <p>A request that changes state is sent once when the server can have applied it: the
-         * caller gets the failure, and decides. At worst a call takes every attempt's timeout and
-         * every wait: with the defaults, four attempts and 14 seconds of waits, so a read against a
-         * server that never answers within a 10 second read timeout takes 54 seconds.
+         * <p>These are the attempts of this client. OkHttp can also send a request again on its own
+         * when a connection breaks; {@link #retransmitRequestBodies} is for that. At worst a call
+         * takes every attempt's timeout and every wait: with the defaults, four attempts and 14
+         * seconds of waits, so a read against a server that never answers within a 10 second read
+         * timeout takes 54 seconds.
          */
         public T retryWaits(long... millis) {
             for (long wait : millis) {

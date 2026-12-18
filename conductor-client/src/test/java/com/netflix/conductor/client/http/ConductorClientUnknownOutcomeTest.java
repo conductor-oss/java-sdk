@@ -18,6 +18,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -36,6 +37,7 @@ import com.netflix.conductor.client.exception.ConductorClientException;
 import com.netflix.conductor.client.http.ConductorClientRequest.Method;
 
 import com.sun.net.httpserver.HttpServer;
+import okhttp3.Request;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.SocketPolicy;
@@ -62,6 +64,8 @@ class ConductorClientUnknownOutcomeTest {
     private final List<Integer> answers = new CopyOnWriteArrayList<>();
     /** How long the server works on a request after it applied it, before it answers. */
     private volatile long answerAfterMillis;
+    /** Whether a 503 has a Retry-After header, as that of a busy Conductor server has. */
+    private volatile boolean a503SaysWhenToComeBack = true;
     /** The requests the server got: each of them is one it applied. */
     private final AtomicInteger applied = new AtomicInteger();
     private ConductorClient client;
@@ -83,6 +87,9 @@ class ConductorClientUnknownOutcomeTest {
             byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
             try {
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
+                if (status == 503 && a503SaysWhenToComeBack) {
+                    exchange.getResponseHeaders().add("Retry-After", "1");
+                }
                 exchange.sendResponseHeaders(status, body.length);
                 exchange.getResponseBody().write(body);
             } catch (IOException e) {
@@ -120,10 +127,10 @@ class ConductorClientUnknownOutcomeTest {
     }
 
     @Test
-    void pauseResumeAndTerminateAreSentOnceWhenTheServerGivesNoAnswerInTime() {
+    void resumeAndTerminateAreSentOnceWhenTheServerGivesNoAnswerInTime() {
         theServerAnswersTooLate();
         WorkflowClient workflows = new WorkflowClient(client);
-        List<Runnable> changes = List.of(() -> workflows.pauseWorkflow("w"), () -> workflows.resumeWorkflow("w"),
+        List<Runnable> changes = List.of(() -> workflows.resumeWorkflow("w"),
                 () -> workflows.terminateWorkflow("w", "why"),
                 () -> workflows.terminateWorkflowWithFailure("w", "why", true));
         for (int i = 0; i < changes.size(); i++) {
@@ -132,6 +139,14 @@ class ConductorClientUnknownOutcomeTest {
             assertEquals(0, e.getStatus());
             assertEquals(1, applied.get(), "request " + i + " reached the server");
         }
+    }
+
+    /** A second pause changes nothing, so it is sent again as a read is. */
+    @Test
+    void pauseIsSentAgainWhenTheServerGivesNoAnswerInTime() {
+        theServerAnswersTooLate();
+        assertThrows(ConductorClientException.class, () -> new WorkflowClient(client).pauseWorkflow("w"));
+        assertEquals(4, applied.get());
     }
 
     @Test
@@ -190,6 +205,61 @@ class ConductorClientUnknownOutcomeTest {
             send(request(Method.PUT).retried(true));
             assertEquals(2, applied.get(), "status " + status);
         }
+    }
+
+    /** A proxy answers 503 when the server behind it broke the connection: the server might have applied the request. */
+    @Test
+    void a503ThatDoesNotSayWhenToComeBackIsNotProofThatTheServerDidNothing() {
+        a503SaysWhenToComeBack = false;
+        answers.add(503);
+        ConductorClientException e =
+                assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
+        assertEquals(503, e.getStatus());
+        assertEquals(1, applied.get());
+
+        applied.set(0);
+        answers.clear();
+        answers.add(503);
+        send(request(Method.GET).retriedWhenUnknown(true));
+        assertEquals(2, applied.get());
+    }
+
+    /** The mark that the request was written is kept by call: an interceptor that makes a new request does not lose it. */
+    @Test
+    void aRequestThatAnInterceptorReplacedIsStillSentOnce() {
+        theServerAnswersTooLate();
+        client.shutdown();
+        client = ConductorClient.builder()
+                .basePath("http://localhost:" + server.getAddress().getPort())
+                .readTimeout(READ_TIMEOUT_MILLIS)
+                .retryWaits(1, 2, 3)
+                .configureOkHttp(b -> b.addInterceptor(chain -> chain.proceed(new Request.Builder()
+                        .url(chain.request().url())
+                        .method(chain.request().method(), chain.request().body())
+                        .headers(chain.request().headers())
+                        .build())))
+                .build();
+        assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
+        assertEquals(1, applied.get());
+    }
+
+    /** The name of the server does not resolve: no connection is made, so the server did not get the request. */
+    @Test
+    void aRequestThatChangesStateIsSentAgainWhenTheServerIsNotFound() {
+        AtomicInteger lookups = new AtomicInteger();
+        client.shutdown();
+        client = ConductorClient.builder()
+                .basePath("http://no-such-server.invalid:8080")
+                .retryWaits(1, 2, 3)
+                .configureOkHttp(b -> b.dns(hostname -> {
+                    lookups.incrementAndGet();
+                    throw new UnknownHostException(hostname);
+                }))
+                .build();
+        ConductorClientException e =
+                assertThrows(ConductorClientException.class, () -> send(request(Method.PUT).retried(true)));
+        assertEquals(0, e.getStatus());
+        assertEquals(4, lookups.get());
     }
 
     @Test

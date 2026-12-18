@@ -55,6 +55,10 @@ class ConductorClientRetryTest {
             byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
             exchange.getRequestBody().readAllBytes();
             exchange.getResponseHeaders().add("Content-Type", "text/plain");
+            if (status == 503) {
+                // a busy Conductor server says when to come back
+                exchange.getResponseHeaders().add("Retry-After", "1");
+            }
             exchange.sendResponseHeaders(status, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();

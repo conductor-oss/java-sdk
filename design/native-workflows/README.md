@@ -286,14 +286,16 @@ cd order-service && ./mvnw -q compile exec:java
   variables of an execution found.
 - Managing one: a handle has `pause()`, `resume()` and `terminate(reason)` for a running execution,
   `retry()` for one that failed (on from the failed task, or from where the code threw), and
-  `restart()` and `rerunFrom(taskReferenceName)` for one that has ended. Pause, resume and terminate
-  are tried again when the server did not apply them (it cannot be reached, or it answers 408, 425,
-  429 or 503), three more times at most, after 2, 4 and 8 seconds (the `ConductorClient`'s
-  `retryWaits`, which every client of it shares). They are sent once when the server can have
-  applied them: it got the request and gave no answer in time, or a proxy answered 502 or 504. The
-  call then fails, and the status of the execution says what happened. Retry, restart and rerun are
-  always sent once, since a repeat would run tasks twice. Signals, updates and `completeTask` are
-  tried again the same way as pause. A restart runs the code
+  `restart()` and `rerunFrom(taskReferenceName)` for one that has ended. Resume and terminate
+  are tried again when the server did not apply them (it cannot be reached, or it answers 408, 425
+  or 429, or 503 with a `Retry-After` header), three more times at most, after 2, 4 and 8 seconds
+  (the `ConductorClient`'s `retryWaits`, which every client of it shares). They are sent once when
+  the server might have applied them: it got the request and gave no answer in time, or a proxy
+  answered 502 or 504. The call then fails, and the status of the execution says what happened.
+  `completeTask` is tried again the same way. Pause, signals and updates are also tried again when
+  it is not known whether the server applied them: a second pause changes nothing, and the code
+  applies a signal or an update once for each id. Retry, restart and rerun are always sent once,
+  since a repeat would run tasks twice. A restart runs the code
   registered now for the execution's version from its start; a rerun keeps what was recorded before
   the task. The server refuses signals and updates for a paused execution. The
   in-memory test server serves the search and all of these, and a `TestRun` has `pause()`,
