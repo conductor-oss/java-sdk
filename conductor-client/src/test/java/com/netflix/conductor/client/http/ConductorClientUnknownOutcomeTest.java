@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -72,6 +74,8 @@ class ConductorClientUnknownOutcomeTest {
     private volatile boolean a503SaysWhenToComeBack = true;
     /** The requests the server got: each of them is one it applied. */
     private final AtomicInteger applied = new AtomicInteger();
+    /** One permit for each request the server got. */
+    private final Semaphore arrived = new Semaphore(0);
     private ConductorClient client;
 
     @BeforeEach
@@ -81,6 +85,7 @@ class ConductorClientUnknownOutcomeTest {
         server.setExecutor(handlers);
         server.createContext("/", exchange -> {
             int n = applied.getAndIncrement();
+            arrived.release();
             int status = n < answers.size() ? answers.get(n) : 200;
             exchange.getRequestBody().readAllBytes();
             try {
@@ -106,7 +111,7 @@ class ConductorClientUnknownOutcomeTest {
         client = clientThatWaits(PATIENT_READ_TIMEOUT_MILLIS);
         // the first request to a new server is slow: it is not one of those a test counts
         send(request(Method.GET));
-        applied.set(0);
+        noRequestsYet();
     }
 
     private ConductorClient clientThatWaits(long readTimeoutMillis) {
@@ -133,11 +138,18 @@ class ConductorClientUnknownOutcomeTest {
 
     /** A request that the client gave up on can reach the server a moment later: waits for it. */
     private void assertApplied(int requests, String what) {
-        long deadline = System.nanoTime() + 5_000_000_000L;
-        while (applied.get() < requests && System.nanoTime() < deadline) {
-            Thread.onSpinWait();
+        try {
+            arrived.tryAcquire(requests, 5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         assertEquals(requests, applied.get(), what);
+    }
+
+    /** Starts the count of the requests the server got again. */
+    private void noRequestsYet() {
+        applied.set(0);
+        arrived.drainPermits();
     }
 
     private void send(ConductorClientRequest.Builder request) {
@@ -157,7 +169,7 @@ class ConductorClientUnknownOutcomeTest {
                 () -> workflows.terminateWorkflow("w", "why"),
                 () -> workflows.terminateWorkflowWithFailure("w", "why", true));
         for (int i = 0; i < changes.size(); i++) {
-            applied.set(0);
+            noRequestsYet();
             ConductorClientException e = assertThrows(ConductorClientException.class, changes.get(i)::run);
             assertEquals(0, e.getStatus());
             assertEquals(1, applied.get(), "request " + i + " reached the server");
@@ -168,7 +180,7 @@ class ConductorClientUnknownOutcomeTest {
     void aRequestThatChangesStateIsSentOnceWhenTheServerGivesNoAnswerInTime() {
         theServerAnswersTooLate();
         for (Method method : List.of(Method.PUT, Method.POST, Method.DELETE)) {
-            applied.set(0);
+            noRequestsYet();
             assertThrows(ConductorClientException.class, () -> send(request(method).retry(Retry.IF_NOT_APPLIED)), method.name());
             assertEquals(1, applied.get(), method.name());
         }
@@ -181,7 +193,7 @@ class ConductorClientUnknownOutcomeTest {
         List<Runnable> reads = List.of(() -> workflows.getWorkflow("w", false), () -> workflows.searchV2("q"),
                 () -> workflows.search(0, 10, "", "*", "q"), () -> workflows.searchV2(0, 10, "", "*", "q"));
         for (int i = 0; i < reads.size(); i++) {
-            applied.set(0);
+            noRequestsYet();
             assertThrows(ConductorClientException.class, reads.get(i)::run);
             assertApplied(4, "read " + i);
         }
@@ -190,7 +202,7 @@ class ConductorClientUnknownOutcomeTest {
     @Test
     void aRequestThatChangesStateIsSentOnceWhenAProxyGotNoAnswerFromTheServer() {
         for (int status : List.of(502, 504)) {
-            applied.set(0);
+            noRequestsYet();
             answers.clear();
             answers.add(status);
             ConductorClientException e =
@@ -203,7 +215,7 @@ class ConductorClientUnknownOutcomeTest {
     @Test
     void aReadIsSentAgainWhenAProxyGotNoAnswerFromTheServer() {
         for (int status : List.of(502, 504)) {
-            applied.set(0);
+            noRequestsYet();
             answers.clear();
             answers.add(status);
             send(request(Method.GET).retry(Retry.ALSO_IF_UNKNOWN));
@@ -214,7 +226,7 @@ class ConductorClientUnknownOutcomeTest {
     @Test
     void aRequestThatChangesStateIsSentAgainWhenTheServerSaysItDidNotApplyIt() {
         for (int status : List.of(408, 425, 429, 503)) {
-            applied.set(0);
+            noRequestsYet();
             answers.clear();
             answers.add(status);
             send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED));
@@ -232,7 +244,7 @@ class ConductorClientUnknownOutcomeTest {
         assertEquals(503, e.getStatus());
         assertEquals(1, applied.get());
 
-        applied.set(0);
+        noRequestsYet();
         answers.clear();
         answers.add(503);
         send(request(Method.GET).retry(Retry.ALSO_IF_UNKNOWN));
