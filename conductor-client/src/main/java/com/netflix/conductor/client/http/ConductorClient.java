@@ -31,7 +31,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -137,7 +136,7 @@ public class ConductorClient {
         }
 
         okHttpBuilder.protocols(List.of(Protocol.HTTP_1_1, Protocol.HTTP_2));
-        okHttpBuilder.addNetworkInterceptor(this::markConnected);
+        okHttpBuilder.addNetworkInterceptor(ConductorClient::markConnected);
 
         ConnectionPoolConfig connectionPoolConfig = builder.connectionPoolConfig;
         if (connectionPoolConfig != null) {
@@ -291,19 +290,14 @@ public class ConductorClient {
 
         long[] waits = isRetried(req) ? retryWaitsMillis : NO_RETRIES;
         for (int attempt = 0; ; attempt++) {
-            Call call = okHttpClient.newCall(request);
             AtomicBoolean connected = new AtomicBoolean();
-            attempts.put(call, connected);
+            Call call = okHttpClient.newCall(request.newBuilder().tag(Connected.class, new Connected(connected)).build());
             try {
-                try {
-                    if (typeReference == null) {
-                        execute(call, null);
-                        return null;
-                    }
-                    return execute(call, typeReference.getType());
-                } finally {
-                    attempts.remove(call);
+                if (typeReference == null) {
+                    execute(call, null);
+                    return null;
                 }
+                return execute(call, typeReference.getType());
             } catch (ConductorClientException e) {
                 if (attempt >= waits.length || !isWorthAnotherTry(e, connected.get(), req.getRetry() == ConductorClientRequest.Retry.ALSO_IF_UNKNOWN)) {
                     throw e;
@@ -323,18 +317,19 @@ public class ConductorClient {
     private static final long[] NO_RETRIES = {};
 
     /**
-     * The attempts in flight, each with a mark that is set when the connection is made. Not set,
-     * the server did not get the request. Set, the server might have got it: the mark is set before
-     * the request is written, because a write that fails can still reach the server. The mark
-     * is kept by call and not in the request, because an interceptor can replace the request.
+     * Travels with one attempt, as a tag of the request the call was made with, and holds a mark
+     * that is set when the connection is made. Not set, the server did not get the request. Set,
+     * the server might have got it: the mark is set before the request is written, because a write
+     * that fails can still reach the server. The network interceptor reads the tag from the call's
+     * own request, which stays the same when an interceptor replaces the request.
      */
-    private final Map<Call, AtomicBoolean> attempts = new ConcurrentHashMap<>();
+    private record Connected(AtomicBoolean mark) {}
 
     /** Runs when the connection is made, before the request is written to it. */
-    private Response markConnected(Interceptor.Chain chain) throws IOException {
-        AtomicBoolean connected = attempts.get(chain.call());
+    private static Response markConnected(Interceptor.Chain chain) throws IOException {
+        Connected connected = chain.call().request().tag(Connected.class);
         if (connected != null) {
-            connected.set(true);
+            connected.mark().set(true);
         }
         return chain.proceed(chain.request());
     }

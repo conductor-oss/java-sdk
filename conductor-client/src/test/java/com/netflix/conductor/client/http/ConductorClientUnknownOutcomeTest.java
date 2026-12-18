@@ -246,7 +246,7 @@ class ConductorClientUnknownOutcomeTest {
         assertEquals(2, applied.get());
     }
 
-    /** The mark that the connection was made is kept by call: an interceptor that makes a new request does not lose it. */
+    /** The mark that the connection was made is read from the call's own request: an interceptor that makes a new request does not lose it. */
     @Test
     void aRequestThatAnInterceptorReplacedIsStillSentOnce() {
         theServerAnswersTooLate();
