@@ -809,15 +809,15 @@ public class ConductorClient {
          *   <li>A request that a repeat can change the result of ({@link
          *       ConductorClientRequest.Retry#IF_NOT_APPLIED}) is sent again only when the server did not
          *       apply it: the connection was not made, or the server answered 408, 425 or 429, or
-         *       503 with a {@code Retry-After} header. Of the workflow client, resuming and
-         *       terminating an execution; of a native workflow's handle, completing a task.
+         *       503 with a {@code Retry-After} header. Of the workflow client, pausing, resuming
+         *       and terminating an execution; of a native workflow's handle, completing a task.
          *   <li>A request that is safe to repeat ({@link
          *       ConductorClientRequest.Retry#ALSO_IF_UNKNOWN}) is also sent again when it is
          *       not known whether the server applied it: the request went out and no answer came (a
          *       timeout, a connection that broke), or a proxy answered 502, 504, or 503 with no
-         *       {@code Retry-After}. Of the workflow client, reading an execution, searching, and
-         *       pausing an execution; of a native workflow's handle, sending a signal or an update,
-         *       which the workflow applies once for each id.
+         *       {@code Retry-After}. Of the workflow client, reading an execution and searching;
+         *       of a native workflow's handle, sending a signal or an update, which the workflow
+         *       applies once for each id.
          * </ul>
          *
          * <p>These are the attempts of this client. OkHttp can also send a request again on its own

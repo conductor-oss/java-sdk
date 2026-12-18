@@ -426,7 +426,7 @@ public class WorkflowClient implements AutoCloseable {
         ConductorClientRequest request = ConductorClientRequest.builder()
                 .method(Method.PUT)
                 .path("/workflow/{workflowId}/pause")
-                .retry(Retry.ALSO_IF_UNKNOWN)
+                .retry(Retry.IF_NOT_APPLIED)
                 .addPathParam("workflowId", workflowId)
                 .build();
 

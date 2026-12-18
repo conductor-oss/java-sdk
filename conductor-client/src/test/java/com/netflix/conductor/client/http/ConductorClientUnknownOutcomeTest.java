@@ -148,11 +148,12 @@ class ConductorClientUnknownOutcomeTest {
         return ConductorClientRequest.builder().method(method);
     }
 
+    /** Also a pause: one that arrives late pauses again an execution that another caller resumed in between. */
     @Test
-    void resumeAndTerminateAreSentOnceWhenTheServerGivesNoAnswerInTime() {
+    void pauseResumeAndTerminateAreSentOnceWhenTheServerGivesNoAnswerInTime() {
         theServerAnswersTooLate();
         WorkflowClient workflows = new WorkflowClient(client);
-        List<Runnable> changes = List.of(() -> workflows.resumeWorkflow("w"),
+        List<Runnable> changes = List.of(() -> workflows.pauseWorkflow("w"), () -> workflows.resumeWorkflow("w"),
                 () -> workflows.terminateWorkflow("w", "why"),
                 () -> workflows.terminateWorkflowWithFailure("w", "why", true));
         for (int i = 0; i < changes.size(); i++) {
@@ -161,14 +162,6 @@ class ConductorClientUnknownOutcomeTest {
             assertEquals(0, e.getStatus());
             assertEquals(1, applied.get(), "request " + i + " reached the server");
         }
-    }
-
-    /** A second pause changes nothing, so it is sent again as a read is. */
-    @Test
-    void pauseIsSentAgainWhenTheServerGivesNoAnswerInTime() {
-        theServerAnswersTooLate();
-        assertThrows(ConductorClientException.class, () -> new WorkflowClient(client).pauseWorkflow("w"));
-        assertApplied(4, "pause");
     }
 
     @Test

@@ -59,14 +59,14 @@ public class ConductorClientRequest {
          * sends the request once when the server might have applied it: the request went out and no
          * answer came (a timeout, a connection that broke), or a proxy answered 502, 504, or 503
          * with no {@code Retry-After}. For a request that a repeat can change the result of, such
-         * as one that resumes or terminates an execution.
+         * as one that pauses, resumes or terminates an execution: a pause that arrives late pauses
+         * again an execution that another caller resumed in between.
          */
         IF_NOT_APPLIED,
         /**
          * Also when it is not known whether the server applied the request. Only for a request
-         * that reads, or one that a repeat does not change the result of, such as one that pauses
-         * an execution that no other caller resumes in between, or one that carries an id the
-         * receiver applies once.
+         * that reads, or one that a repeat does not change the result of, such as one that carries
+         * an id the receiver applies once.
          */
         ALSO_IF_UNKNOWN
     }
