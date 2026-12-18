@@ -361,7 +361,8 @@ public class ConductorClient {
 
     /**
      * Not applied: the connection was not made, or the server answered 408, 425 or 429, or 503 with
-     * a {@code Retry-After} header, as the Conductor server does when it is busy. Unknown: the
+     * a {@code Retry-After} header, as a Conductor server sends when it cannot take a request
+     * now. Unknown: the
      * connection was made and no answer came (a timeout, a connection that broke), or a proxy
      * answered 502, 504, or 503 with no {@code Retry-After}, which it does when the server behind
      * it gave no answer in time or a bad one. Any other answer is the server's answer.

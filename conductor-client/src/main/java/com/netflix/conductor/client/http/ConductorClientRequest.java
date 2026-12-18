@@ -51,7 +51,7 @@ public class ConductorClientRequest {
      * When this client sends a request again, as {@link ConductorClient.Builder#retryWaits} says.
      */
     public enum Retry {
-        /** The request is sent once. */
+        /** This client sends the request once. */
         NEVER,
         /**
          * Only when the server did not apply the request: the connection was not made, or the
@@ -64,8 +64,9 @@ public class ConductorClientRequest {
         IF_NOT_APPLIED,
         /**
          * Also when it is not known whether the server applied the request. Only for a request
-         * that reads, or one that leaves the server the same however often it arrives, such as one
-         * that pauses an execution or one that carries an id the receiver applies once.
+         * that reads, or one that a repeat does not change the result of, such as one that pauses
+         * an execution that no other caller resumes in between, or one that carries an id the
+         * receiver applies once.
          */
         ALSO_IF_UNKNOWN
     }

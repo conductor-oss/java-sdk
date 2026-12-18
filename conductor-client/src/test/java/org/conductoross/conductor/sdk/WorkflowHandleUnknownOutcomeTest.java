@@ -35,7 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class WorkflowHandleUnknownOutcomeTest {
 
-    private static final long READ_TIMEOUT_MILLIS = 150;
+    /** Long enough for an answer the server gives at once, also on a slow machine. */
+    private static final long READ_TIMEOUT_MILLIS = 500;
 
     public static class Approval {
         @Signal("approve")

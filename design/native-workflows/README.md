@@ -291,7 +291,8 @@ cd order-service && ./mvnw -q compile exec:java
   or 429, or 503 with a `Retry-After` header), three more times at most, after 2, 4 and 8 seconds
   (the `ConductorClient`'s `retryWaits`, which every client of it shares). They are sent once when
   the server might have applied them: it got the request and gave no answer in time, or a proxy
-  answered 502 or 504. The call then fails, and the status of the execution says what happened.
+  answered 502, 504, or 503 with no `Retry-After`. The call then fails, and the status of the
+  execution says what happened.
   `completeTask` is tried again the same way. Pause, signals and updates are also tried again when
   it is not known whether the server applied them: a second pause changes nothing unless another
   caller resumed the execution in between, and the code applies a signal or an update once for each

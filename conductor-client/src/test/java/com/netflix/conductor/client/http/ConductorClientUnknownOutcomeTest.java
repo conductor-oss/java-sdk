@@ -57,7 +57,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ConductorClientUnknownOutcomeTest {
 
-    private static final long READ_TIMEOUT_MILLIS = 150;
+    /** Long, so that an answer the server gives at once is in time also on a slow machine. */
+    private static final long PATIENT_READ_TIMEOUT_MILLIS = 5_000;
+    /** Short, for the answers that must come too late. */
+    private static final long READ_TIMEOUT_MILLIS = 300;
 
     private HttpServer server;
     private ExecutorService handlers;
@@ -100,9 +103,16 @@ class ConductorClientUnknownOutcomeTest {
             }
         });
         server.start();
-        client = ConductorClient.builder()
+        client = clientThatWaits(PATIENT_READ_TIMEOUT_MILLIS);
+        // the first request to a new server is slow: it is not one of those a test counts
+        send(request(Method.GET));
+        applied.set(0);
+    }
+
+    private ConductorClient clientThatWaits(long readTimeoutMillis) {
+        return ConductorClient.builder()
                 .basePath("http://localhost:" + server.getAddress().getPort())
-                .readTimeout(READ_TIMEOUT_MILLIS)
+                .readTimeout(readTimeoutMillis)
                 .retryWaits(1, 2, 3)
                 .build();
     }
@@ -117,6 +127,17 @@ class ConductorClientUnknownOutcomeTest {
     /** The server applies each request, and answers after the client stopped waiting. */
     private void theServerAnswersTooLate() {
         answerAfterMillis = READ_TIMEOUT_MILLIS * 4;
+        client.shutdown();
+        client = clientThatWaits(READ_TIMEOUT_MILLIS);
+    }
+
+    /** A request that the client gave up on can reach the server a moment later: waits for it. */
+    private void assertApplied(int requests, String what) {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (applied.get() < requests && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertEquals(requests, applied.get(), what);
     }
 
     private void send(ConductorClientRequest.Builder request) {
@@ -147,7 +168,7 @@ class ConductorClientUnknownOutcomeTest {
     void pauseIsSentAgainWhenTheServerGivesNoAnswerInTime() {
         theServerAnswersTooLate();
         assertThrows(ConductorClientException.class, () -> new WorkflowClient(client).pauseWorkflow("w"));
-        assertEquals(4, applied.get());
+        assertApplied(4, "pause");
     }
 
     @Test
@@ -169,7 +190,7 @@ class ConductorClientUnknownOutcomeTest {
         for (int i = 0; i < reads.size(); i++) {
             applied.set(0);
             assertThrows(ConductorClientException.class, reads.get(i)::run);
-            assertEquals(4, applied.get(), "read " + i);
+            assertApplied(4, "read " + i);
         }
     }
 
@@ -225,7 +246,7 @@ class ConductorClientUnknownOutcomeTest {
         assertEquals(2, applied.get());
     }
 
-    /** The mark that the request was written is kept by call: an interceptor that makes a new request does not lose it. */
+    /** The mark that the connection was made is kept by call: an interceptor that makes a new request does not lose it. */
     @Test
     void aRequestThatAnInterceptorReplacedIsStillSentOnce() {
         theServerAnswersTooLate();
