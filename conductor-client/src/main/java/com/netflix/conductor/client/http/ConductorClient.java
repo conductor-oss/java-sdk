@@ -61,6 +61,7 @@ import lombok.SneakyThrows;
 import okhttp3.Call;
 import okhttp3.ConnectionPool;
 import okhttp3.HttpUrl;
+import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -136,7 +137,7 @@ public class ConductorClient {
         }
 
         okHttpBuilder.protocols(List.of(Protocol.HTTP_1_1, Protocol.HTTP_2));
-        okHttpBuilder.addNetworkInterceptor(this::markWritten);
+        okHttpBuilder.addNetworkInterceptor(this::markConnected);
 
         ConnectionPoolConfig connectionPoolConfig = builder.connectionPoolConfig;
         if (connectionPoolConfig != null) {
@@ -291,8 +292,8 @@ public class ConductorClient {
         long[] waits = isRetried(req) ? retryWaitsMillis : NO_RETRIES;
         for (int attempt = 0; ; attempt++) {
             Call call = okHttpClient.newCall(request);
-            AtomicBoolean written = new AtomicBoolean();
-            attempts.put(call, written);
+            AtomicBoolean connected = new AtomicBoolean();
+            attempts.put(call, connected);
             try {
                 try {
                     if (typeReference == null) {
@@ -304,7 +305,7 @@ public class ConductorClient {
                     attempts.remove(call);
                 }
             } catch (ConductorClientException e) {
-                if (attempt >= waits.length || !isWorthAnotherTry(e, written.get(), req.getRetry() == ConductorClientRequest.Retry.ALSO_IF_UNKNOWN)) {
+                if (attempt >= waits.length || !isWorthAnotherTry(e, connected.get(), req.getRetry() == ConductorClientRequest.Retry.ALSO_IF_UNKNOWN)) {
                     throw e;
                 }
                 LOGGER.debug("{} {} got no answer ({}), attempt {} of {}", req.getMethod(), req.getPath(),
@@ -322,17 +323,18 @@ public class ConductorClient {
     private static final long[] NO_RETRIES = {};
 
     /**
-     * The attempts in flight, each with a mark that is set when the connection is made and the
-     * request is about to be written to it. Not set, the server did not get the request. The mark
+     * The attempts in flight, each with a mark that is set when the connection is made. Not set,
+     * the server did not get the request. Set, the server might have got it: the mark is set before
+     * the request is written, because a write that fails can still reach the server. The mark
      * is kept by call and not in the request, because an interceptor can replace the request.
      */
     private final Map<Call, AtomicBoolean> attempts = new ConcurrentHashMap<>();
 
     /** Runs when the connection is made, before the request is written to it. */
-    private Response markWritten(okhttp3.Interceptor.Chain chain) throws IOException {
-        AtomicBoolean written = attempts.get(chain.call());
-        if (written != null) {
-            written.set(true);
+    private Response markConnected(Interceptor.Chain chain) throws IOException {
+        AtomicBoolean connected = attempts.get(chain.call());
+        if (connected != null) {
+            connected.set(true);
         }
         return chain.proceed(chain.request());
     }
@@ -360,14 +362,14 @@ public class ConductorClient {
     /**
      * Not applied: the connection was not made, or the server answered 408, 425 or 429, or 503 with
      * a {@code Retry-After} header, as the Conductor server does when it is busy. Unknown: the
-     * request was written and no answer came (a timeout, a connection that broke), or a proxy
+     * connection was made and no answer came (a timeout, a connection that broke), or a proxy
      * answered 502, 504, or 503 with no {@code Retry-After}, which it does when the server behind
      * it gave no answer in time or a bad one. Any other answer is the server's answer.
      */
-    private static Outcome outcome(ConductorClientException e, boolean written) {
+    private static Outcome outcome(ConductorClientException e, boolean connected) {
         return switch (e.getStatus()) {
             case 0 -> !(e.getCause() instanceof IOException) ? Outcome.ANSWERED
-                    : written ? Outcome.UNKNOWN : Outcome.NOT_APPLIED;
+                    : connected ? Outcome.UNKNOWN : Outcome.NOT_APPLIED;
             case 408, 425, 429 -> Outcome.NOT_APPLIED;
             case 503 -> saysWhenToComeBack(e) ? Outcome.NOT_APPLIED : Outcome.UNKNOWN;
             case 502, 504 -> Outcome.UNKNOWN;
@@ -386,8 +388,8 @@ public class ConductorClient {
      * request that says it can be repeated then ({@link
      * ConductorClientRequest.Retry#ALSO_IF_UNKNOWN}) is sent again.
      */
-    private static boolean isWorthAnotherTry(ConductorClientException e, boolean written, boolean alsoWhenUnknown) {
-        return switch (outcome(e, written)) {
+    private static boolean isWorthAnotherTry(ConductorClientException e, boolean connected, boolean alsoWhenUnknown) {
+        return switch (outcome(e, connected)) {
             case NOT_APPLIED -> true;
             case UNKNOWN -> alsoWhenUnknown;
             case ANSWERED -> false;
