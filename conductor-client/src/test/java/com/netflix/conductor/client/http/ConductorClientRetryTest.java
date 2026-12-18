@@ -90,7 +90,7 @@ class ConductorClientRetryTest {
     }
 
     @Test
-    void aRequestThatIsSafeToRepeatIsSentAgainUntilTheServerAnswers() {
+    void aRequestTheServerDidNotApplyIsSentAgainUntilItAnswers() {
         answers.addAll(List.of(503, 429));
         assertEquals("ok", send(request(Method.PUT).retry(Retry.IF_NOT_APPLIED)));
         assertEquals(3, requests.get());
