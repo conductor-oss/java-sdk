@@ -302,7 +302,7 @@ public class ConductorClient {
                 if (attempt >= waits.length || !isWorthAnotherTry(e, connected.get(), req.getRetry() == ConductorClientRequest.Retry.ALSO_IF_UNKNOWN)) {
                     throw e;
                 }
-                LOGGER.debug("{} {} got no answer ({}), attempt {} of {}", req.getMethod(), req.getPath(),
+                LOGGER.debug("{} {} is sent again ({}), attempt {} of {}", req.getMethod(), req.getPath(),
                         e.getMessage(), attempt + 1, waits.length + 1);
                 try {
                     Thread.sleep(waits[attempt]);
