@@ -596,16 +596,16 @@ public class Conformance {
                 Conformance::previewLanes,
                 "taken",
                 "done",
-                "sw[later:fork_if_later*{ta_if_later*};fork_if_later_join*;tb_if_later*;fork_wait_if_later*;tc_if_later*|never:fork_if_never*{te_if_never*};fork_if_never_join*;tf_if_never*|taken:td]");
+                "sw[later:fork_if_later*{ta_if_later*};fork_if_later_join*;tb_if_later*;join_if_later*;tc_if_later*|never:fork_if_never*{te_if_never*};fork_if_never_join*;tf_if_never*|taken:td]");
         c("unjoined", Conformance::unjoined, "x", "done", "fork{ta};fork_join");
         c("forget-slow", Conformance::forgetSlow, "x", "a(x)", "fork{tslow};fork_join;ta");
         c("forget-fails", Conformance::forgetFails, "x", "a(x)", "fork{tboom};fork_join;ta");
         c("forget-two-steps", Conformance::forgetTwoSteps, "x", "done", "fork{ta;tb};fork_join");
-        c("wait-later", Conformance::waitLater, "x", "c(b(x))", "fork{tslow};fork_join;tb;fork_wait;tc");
+        c("wait-later", Conformance::waitLater, "x", "c(b(x))", "fork{tslow};fork_join;tb;join;tc");
         c("wait-out-of-order", Conformance::outOfOrder, "x", "s2500s800", "");
         c("join-one-of-two", Conformance::joinOneOfTwo, "x", "a(x)b(x)", "fork{ta|tslow};fork_join;tb");
         c("nested", Conformance::nested, "x", "c(b(a(x)))", "fork_2{fork{ta};fork_join;tb};fork_2_join;tc");
-        c("nested-bubbles", Conformance::nestedBubbles, "x", "c(x)", "fork{tslow};fork_join;fork_wait;tc");
+        c("nested-bubbles", Conformance::nestedBubbles, "x", "c(x)", "fork{tslow};fork_join;join;tc");
         c("async-in-case", Conformance::asyncInCase, "1", "b(1)", "sw[1:fork{ta};fork_join;tb|2:te_if_2*];tc");
         c("once-before-join", Conformance::onceBeforeJoin, "x", "va(x)", "fork{ta};fork_join");
         c("fan-in-lane-two", Conformance::fanInLaneTwo, "x", "[a(p), a(q)]b(x)", "");

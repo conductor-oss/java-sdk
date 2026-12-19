@@ -50,7 +50,7 @@ public final class StartedDefinition {
      */
     private static final String DRAWING = "graphDrawing";
 
-    static final int DRAWING_VERSION = 1;
+    static final int DRAWING_VERSION = 2;
 
     private StartedDefinition() {}
 

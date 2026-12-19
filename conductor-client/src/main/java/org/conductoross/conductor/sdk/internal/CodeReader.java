@@ -109,8 +109,11 @@ public final class CodeReader {
     /** A {@code join} or {@code get} on lanes forked earlier, with other calls in between. */
     public record Wait(String site) implements Step {}
 
-    /** A {@code fanOut}: its items, and so its branches, exist only at run time. */
-    public record FanOut(String name, String site) implements Step {}
+    /**
+     * A {@code fanOut}: its items, and so how many branches it has, exist only at run time; each
+     * branch runs {@code body}.
+     */
+    public record FanOut(String name, List<Step> body, String site) implements Step {}
 
     /**
      * Steps inside plain Java loops ({@code for}, {@code while}, {@code do}), named as the
@@ -734,6 +737,10 @@ public final class CodeReader {
         private final List<List<Step>> branches = new ArrayList<>();
         /** Forks drawn without a join that a later join or get may still wait for. */
         private int unjoined;
+        /** Where the code started the first of {@link #branches}: the fork's site, as the running code has it. */
+        private String forkSite;
+        /** The line of {@link #forkSite}: the fork is in the loops around it. */
+        private int forkLine;
         /** javac copies a finally block to every exit; each copy is the same step on the same line. */
         private final boolean hasFinally;
         private final Set<String> seenInFinally = new HashSet<>();
@@ -890,6 +897,7 @@ public final class CodeReader {
                 if (frames[i] == null) {
                     continue; // unreachable
                 }
+                leaveForkLoops();
                 current = i;
                 Candidate candidate = candidates.get(i);
                 if (candidate != null && within(candidate.covers(), in) && branch(candidate)) {
@@ -966,14 +974,55 @@ public final class CodeReader {
             if (!more.isEmpty()) {
                 stepAt.add(current);
                 flushFork(false);
+                // forks a body or helper left running (async in a doWhile, say), which a join here may wait for
+                unjoined += unjoinedIn(more);
                 steps.addAll(inLoops(more));
             }
         }
 
+        /** The forks without a join among these steps, and in the loops among them. */
+        private static int unjoinedIn(List<Step> steps) {
+            int n = 0;
+            for (Step s : steps) {
+                if (s instanceof Fork f && !f.joined()) {
+                    n++;
+                } else if (s instanceof InLoops in) {
+                    n += unjoinedIn(in.steps());
+                } else if (s instanceof Wait) {
+                    n = Math.max(0, n - 1);
+                }
+            }
+            return n;
+        }
+
         /** The steps, inside the loops of this method around the current line, if any. */
         private List<Step> inLoops(List<Step> more) {
-            List<String> loops = CodeLoops.around(method, loopClass(), line);
-            return loops.isEmpty() ? more : List.of(new InLoops(loops, List.copyOf(more), site()));
+            return inLoops(more, line, site());
+        }
+
+        private List<Step> inLoops(List<Step> more, int at, String site) {
+            return inLoops(more, CodeLoops.around(method, loopClass(), at), site);
+        }
+
+        private static List<Step> inLoops(List<Step> more, List<String> loops, String site) {
+            return loops.isEmpty() ? more : List.of(new InLoops(loops, List.copyOf(more), site));
+        }
+
+        /** The loops a fork is in: those around the code that started its first lane, a fork for each pass. */
+        private List<String> forkLoops() {
+            return CodeLoops.around(method, loopClass(), forkSite != null ? forkLine : line);
+        }
+
+        /**
+         * Ends a fork whose lanes were started in a loop the code has left, or has gone round: the
+         * lanes of each pass are a fork in that pass, which does not wait; a join after the loop
+         * waits for them.
+         */
+        private void leaveForkLoops() {
+            if (forkSite != null && !branches.isEmpty()
+                    && !CodeLoops.around(method, loopClass(), line).equals(forkLoops())) {
+                flushFork(false);
+            }
         }
 
         /** What loops are named after, as the running code names them: the class's simple name. */
@@ -1006,12 +1055,14 @@ public final class CodeReader {
         private void flushFork(boolean joined) {
             branches.removeIf(List::isEmpty);
             if (!branches.isEmpty()) {
-                steps.addAll(inLoops(List.of(new Fork(List.copyOf(branches), joined, site()))));
+                String site = forkSite != null ? forkSite : site();
+                steps.addAll(inLoops(List.of(new Fork(List.copyOf(branches), joined, site)), forkLoops(), site));
                 if (!joined) {
                     unjoined++;
                 }
             }
             branches.clear();
+            forkSite = null;
         }
 
         private void call(Command command) {
@@ -1040,6 +1091,8 @@ public final class CodeReader {
                 List<Step> savedSteps = new ArrayList<>(steps);
                 List<List<Step>> savedForks = new ArrayList<>(branches);
                 int savedUnjoined = unjoined;
+                String savedForkSite = forkSite;
+                int savedForkLine = forkLine;
                 steps.clear();
                 branches.clear();
                 readIn(region);
@@ -1050,6 +1103,8 @@ public final class CodeReader {
                 branches.clear();
                 branches.addAll(savedForks);
                 unjoined = savedUnjoined;
+                forkSite = savedForkSite;
+                forkLine = savedForkLine;
                 armSteps.add(arm);
                 calls |= !arm.isEmpty();
             }
@@ -2049,6 +2104,10 @@ public final class CodeReader {
                     call(c);
                 }
                 case "async" -> {
+                    if (branches.isEmpty()) {
+                        forkSite = site();
+                        forkLine = line;
+                    }
                     List<Step> body = bodyOf(i, argc, 0);
                     if (!body.isEmpty()) {
                         stepAt.add(current);
@@ -2057,9 +2116,8 @@ public final class CodeReader {
                 }
                 case "join" -> joinPoint();
                 case "fanOut" -> {
-                    // the body runs again in every lane on every replay; its steps are drawn only at run time
-                    bodyOf(i, argc, argc - 1);
-                    add(new FanOut(m.desc.startsWith("(Ljava/lang/String;") ? text(i, argc, 0, "fanout") : "fanout", site()));
+                    List<Step> body = bodyOf(i, argc, argc - 1);
+                    add(new FanOut(m.desc.startsWith("(Ljava/lang/String;") ? text(i, argc, 0, "fanout") : "fanout", body, site()));
                 }
                 case "forEach" -> {
                     boolean named = m.desc.startsWith("(Ljava/lang/String;");

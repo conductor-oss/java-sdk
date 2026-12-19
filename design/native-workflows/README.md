@@ -134,7 +134,9 @@ discovery and switch previews read the compiled code and run nothing; `workers.d
 leaves the graph out of the registered definition.
 
 An execution keeps, in `metadata.native.graph` of its definition, the graph its code had when it
-started. A worker whose code has another graph holds the execution and names the difference, so
+started. The graph is written once, at registration and at start, and never changes after; it has
+the shape of a workflow definition's `tasks`, so the execution page draws it as it draws any
+definition (The diagram, below). A worker whose code has another graph holds the execution and names the difference, so
 changed code needs a new `@Workflow` version while executions run
 (`conductor.workflow.<name>.strictDefinition=false` relaxes this: determinism.md, rule 7).
 
@@ -162,9 +164,9 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 | `task(name).input(...).as(T)` | SIMPLE, name chosen at runtime | when the task completes |
 | `once(name, () -> ...)` | none; the value is recorded (`recorded`) on the continuation marker of the task the code pauses on next | never; runs in place |
 | an `if` or `switch` whose arms call the server | SWITCH named after what it decides on (`if_flagged`, `switch_paymentMethod`; `native-code` on `switchCaseValue`). An `if` has the case `true` and its else as the default case (`if (!approved)` has the case `false`: the key is the value of what it is named after); a `switch` has a case per arm, keyed by its labels (`CARD`, `odd`, `even,zero`), and `default`. The arm taken holds the calls it made; the others show what they would call, as previews. Read from the compiled code; see Plain ifs and switches | never by itself; the arm's calls wake the code as usual |
-| a Java `for`, `while` or `do`-`while` | ordinary code, so it may hold ifs, switches, forks, sub workflows and other loops. There is no `DO_WHILE` task: the compiled method says which lines a loop covers, each step is tagged with the loops around it in `metadata.loops`, and the execution diagram draws those steps as one loop | at each call inside it |
-| `doWhile(name, () -> { ... }, () -> condition)` | the same as a Java `do`-`while`, named by the code instead of read from the compiled method: its body runs, then again while the condition holds, as ordinary code; each pass's outcome is recorded, so a replay makes the same number of passes; every step made from the body or the condition is tagged with `name` in `metadata.loops` (inside the loops around the call), so the execution diagram draws them as one loop named `name`, also for code whose loops cannot be read. A Java loop or another `doWhile` inside the body nests | at each call inside it |
-| `async(() -> ...)` returning a `java.util.concurrent.Future`, `join(f1, f2)` then `resultNow()`, or `Future.get()` | FORK_JOIN + JOIN, one branch per async block that calls the server, each with its own continuation points; a block that returns without a server call is plain Java. `async` does not wait: lanes still running at the next durable call get a JOIN that completes at once, and a later `join` or `get` adds a JOIN naming those lanes. It works inside another `async` block, and a join waits for what the lane started | each branch when its own task completes |
+| a Java `for`, `while` or `do`-`while` | ordinary code, so it may hold ifs, switches, forks, sub workflows and other loops. There is no `DO_WHILE` task in the run: the compiled method says which lines a loop covers, and each step is tagged with the loops around it in `metadata.loops` and its pass of each in `metadata.passes`. The graph draws the loop as a DO_WHILE named `<Class>_loop_<first line>` holding its body, and the execution diagram shows each pass as an iteration of it | at each call inside it |
+| `doWhile(name, () -> { ... }, () -> condition)` | the same as a Java `do`-`while`, named by the code instead of read from the compiled method: its body runs, then again while the condition holds, as ordinary code; each pass's outcome is recorded, so a replay makes the same number of passes; every step made from the body or the condition is tagged with `name` in `metadata.loops` (inside the loops around the call) and its pass in `metadata.passes`, and the graph draws them as a DO_WHILE named `name`, also for code whose loops cannot be read. A Java loop or another `doWhile` inside the body nests | at each call inside it |
+| `async(() -> ...)` returning a `java.util.concurrent.Future`, `join(f1, f2)` then `resultNow()`, or `Future.get()` | FORK_JOIN + JOIN, one branch per async block that calls the server, each with its own continuation points; a block that returns without a server call is plain Java. `async` does not wait: lanes still running at the next durable call get a JOIN that completes at once, and a later `join` or `get` adds a JOIN naming those lanes. It works inside another `async` block, and a join waits for what the lane started. In a loop, the graph draws the fork inside the loop, where the code starts the lanes; a `join` inside the loop is a JOIN in it, and a `join` after the loop of lanes the passes started is one JOIN after the loop, with none inside it. In the run, lanes started on several passes and still running at the next durable call are branches of one fork around the loop (`fork_passes`), one branch per pass holding that pass's fork (`fork`, `fork_2`, ...) and its JOIN; the code's `join` is that fork's JOIN (`join`), so it completes only after every lane, and the passes run side by side | each branch when its own task completes |
 | `fanOut(items, item -> ...)`, returning the `List` of results once every item is done | FORK_JOIN with one branch per item + JOIN; drawn as FORK_JOIN_DYNAMIC + JOIN in an untaken case or the registered definition, where the items are not known | once |
 | `child(Other::method, input)` / `childAsync(...)` | SUB_WORKFLOW, typed by the referenced `@Workflow` method | when the child completes |
 | `startWorkflow(name, version, input)` / `startWorkflow(Other::method, input)` | START_WORKFLOW | never (fire and forget); a failure shows in the UI only |
@@ -377,15 +379,19 @@ cd order-service && ./mvnw -q compile exec:java
   allocate: switches with all their cases (`switchCaseValue: ""`), plain ifs and switches whose
   arms call the server the same way, `async` blocks as FORK_JOIN +
   JOIN when the code joins them and as a fork with a non-waiting JOIN when it does not, a later
-  `join` as a JOIN of its own, `fanOut` as FORK_JOIN_DYNAMIC + JOIN, `repeatUntil` and `forEach` as DO_WHILE, `sleep` and
+  `join` as a JOIN of its own (named `join`), `fanOut` as FORK_JOIN_DYNAMIC + JOIN, `repeatUntil` and `forEach` as DO_WHILE, `sleep` and
   `awaitCondition` as WAIT, child, HTTP, event, LLM, MCP and agent entries; no `metadata.preview`
   marks. Every SIMPLE entry gets an inline `taskDefinition` so registration validates without a
   registered task definition. The definition also carries `inputParameters` (the components of a
   single record parameter, or the parameter names) and, under `metadata.native`, the class and
   method it is generated from, the continuation timeout and whether it has handlers. When the code
   cannot be read the graph is empty and registration logs why. It shows every call the code can make, not one path: every arm of
-  an `if` or `switch`, a loop body once, and a catch block after its try. Entries inside plain Java
-  loops carry `metadata.loops` (`<Class>_loop_<first line>`, outermost first), as an execution's do.
+  an `if` or `switch`, a loop body once, and a catch block after its try. A Java loop or a
+  `doWhile` is a DO_WHILE entry (`<Class>_loop_<first line>`, or the `doWhile` name) holding its
+  body; entries inside it carry `metadata.loops` (outermost first), as an execution's do. An
+  `async` started in a loop and joined after it is a fork inside the loop and one JOIN after it.
+  Every entry has `inputParameters`, and an INLINE entry its `evaluatorType` and `expression`, as
+  a hand-written definition's would.
 - Schemas: registration reads, by reflection, the JSON Schema of each `@WorkerTask`'s input (one
   property per parameter, named as calls name it) and output (an object's properties, any other
   value as `result`), and of the `@Workflow` method's input and output, shaped as the SDK sends the
@@ -698,6 +704,21 @@ what a retry and a rerun do, and how to write a workflow that always takes the s
 The live execution shows the path taken, with status, inputs, outputs and source line per task.
 There is nothing to fold: the execution holds exactly the tasks the code called, and a task the
 code paused on shows its continuation (lane, number, state, applied time) in its panel.
+
+**Drawn from the graph, with the standard diagram.** The tasks the run appends to the execution's
+definition say what ran, in the shape the server needs to run it; the graph says what the code
+reads as. Each task the run schedules names the graph entry it runs in `metadata.graphRef`, and in
+a loop its pass in `metadata.passes`. When `metadata.native.graph` has a value, the execution page
+uses the graph as the definition's `tasks`, maps each task to the entry it runs (in a loop, as that
+iteration of the DO_WHILE) and adds a DO_WHILE task for each loop the code ran. From there nothing
+in the page asks whether the workflow is native: the diagram, statuses and iterations are those of
+any workflow. A task the run needs that the code does not have (the fork around a loop whose passes
+each fork, and the JOIN of each pass) has `graphRef: null`: it is listed among the execution's
+tasks, and the diagram does not draw it.
+
+For a `for` loop that starts an `async` on each pass (withdraw, deposit, sleep) and joins the
+futures after the loop, the diagram is a DO_WHILE holding `fork` → `withdraw` → `deposit` →
+`sleep`, then `join`, which stays in progress until the last lane's `sleep` ends.
 
 A `switchOn` shows as a SWITCH node with every declared case as a branch, the default included,
 and the taken case marked from the task's `selectedCase`; the calls its body made sit inside that
