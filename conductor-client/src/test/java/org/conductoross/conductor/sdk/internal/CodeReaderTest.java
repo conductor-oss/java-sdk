@@ -324,10 +324,12 @@ class CodeReaderTest {
     }
 
     @Test
-    void aFanOutIsADynamicForkAndJoin() {
+    @SuppressWarnings("unchecked")
+    void aFanOutIsDrawnAsAForkOfTheBranchEveryItemRuns() {
         List<Map<String, Object>> entries = discover("fans");
         assertEquals(List.of("spread", "spread_join"), refs(entries));
-        assertEquals("FORK_JOIN_DYNAMIC", entries.get(0).get("type"));
+        assertEquals("FORK_JOIN", entries.get(0).get("type"));
+        assertEquals(1, ((List<?>) entries.get(0).get("forkTasks")).size());
     }
 
     @SuppressWarnings("unchecked")
@@ -352,7 +354,7 @@ class CodeReaderTest {
     @Test
     void aJoinAfterOtherCallsIsItsOwnStepNamingTheFork() {
         List<Map<String, Object>> entries = discover("joined_later");
-        assertEquals(List.of("fork", "fork_join", "notify", "fork_wait"), refs(entries));
+        assertEquals(List.of("fork", "fork_join", "notify", "join"), refs(entries));
         assertEquals(true, metadata(entries.get(1)).get("detached"));
         assertEquals("fork", metadata(entries.get(3)).get("waitForFork"));
     }

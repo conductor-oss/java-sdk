@@ -176,7 +176,7 @@ public final class WorkflowSpec {
     /** The graph of this code, read once, as {@link StartedDefinition} compares it. */
     List<StartedDefinition.Step> graph() {
         if (graph == null) {
-            graph = StartedDefinition.steps(Replayer.discover(this));
+            graph = StartedDefinition.steps(GraphShape.withLoops(Replayer.discover(this)));
         }
         return graph;
     }

@@ -163,6 +163,8 @@ public final class Replayer {
     private final Object instance;
     /** The execution as last read; a parked replayer is given what arrived since. */
     private Execution exec;
+    /** The graph the execution started with, to mark each entry emitted with the one it runs. */
+    private GraphShape.Index graph;
     private final Set<String> used = new HashSet<>();
     private final Map<String, Lane> lanes = new LinkedHashMap<>();
     private final Participant driver = new Participant();
@@ -421,7 +423,8 @@ public final class Replayer {
                     }
                     entries.add(join);
                 } else if (step instanceof CodeReader.Wait w) {
-                    Map<String, Object> wait = structural("fork_wait", ref("fork_wait"), "JOIN", w.site());
+                    // the code's join (or get) of lanes it left running: a JOIN named as the code calls it
+                    Map<String, Object> wait = structural("join", ref("join"), "JOIN", w.site());
                     wait.put("joinOn", List.of());
                     if (!running.isEmpty()) {
                         ((Map<String, Object>) wait.get("metadata")).put("waitForFork", running.pop());
@@ -429,9 +432,16 @@ public final class Replayer {
                     entries.add(wait);
                 } else if (step instanceof CodeReader.FanOut f) {
                     String ref = ref(f.name());
-                    Map<String, Object> fork = structural(f.name(), ref, "FORK_JOIN_DYNAMIC", f.site());
-                    fork.put("dynamicForkTasksParam", "dynamicTasks");
-                    fork.put("dynamicForkTasksInputParamName", "dynamicTasksInput");
+                    Map<String, Object> fork;
+                    if (exec == null && !f.body().isEmpty()) {
+                        // the graph: a fork of a branch per item, drawn with the branch every item runs
+                        fork = structural(f.name(), ref, "FORK_JOIN", f.site());
+                        fork.put("forkTasks", List.of(draw(f.body())));
+                    } else {
+                        fork = structural(f.name(), ref, "FORK_JOIN_DYNAMIC", f.site());
+                        fork.put("dynamicForkTasksParam", "dynamicTasks");
+                        fork.put("dynamicForkTasksInputParamName", "dynamicTasksInput");
+                    }
                     entries.add(fork);
                     entries.add(join(f.name(), ref, f.site()));
                 } else if (step instanceof CodeReader.Loop l) {
@@ -469,7 +479,8 @@ public final class Replayer {
                     // repeatUntil, as the server runs it: wait out the backoff, then make the call
                     body.add(structural(ref + "_backoff", ref + "_backoff", "INLINE", l.site()));
                     body.add(structural(ref + "_wait", ref + "_wait", "WAIT", l.site()));
-                    body.add(finish(Entries.of(c.command(), ref + "_check", lane, c.site())));
+                    // at the repeatUntil, where the running code calls it from
+                    body.add(finish(Entries.of(c.command(), ref + "_check", lane, l.site())));
                 } else {
                     body.addAll(draw(List.of(step)));
                 }
@@ -724,11 +735,37 @@ public final class Replayer {
         List<String> loops = List.of();
         /** The pass of each of those loops the group was started in. */
         List<Integer> passes = List.of();
+        /**
+         * Where the code started the group's first lane: the site of its fork, and of the JOIN that
+         * does not wait, wherever the code is when the group ends.
+         */
+        String site;
+        /** The graph entry the group's fork runs, once it has been emitted. */
+        String graphRef;
+        /** The lanes the fork has as branches: those still running when it was emitted. */
+        final List<Lane> forked = new ArrayList<>();
+        /** Whether the fork's JOIN does not wait: a later join or get waits for its lanes. */
+        boolean detached;
+        /**
+         * Lanes started on several passes of a loop: the fork of each pass and its JOIN, as
+         * branches of the group's fork around the loop; empty when the lanes are of one pass.
+         */
+        final List<PassFork> passForks = new ArrayList<>();
 
         Group(int index, String forkName) {
             this.index = index;
             this.forkName = forkName;
         }
+    }
+
+    /** The fork of the lanes one pass of a loop started, with its JOIN: a branch of the fork around the loop. */
+    private record PassFork(String forkRef, String joinRef, List<String> loops, List<Integer> passes) {}
+
+    private GraphShape.Index graph() {
+        if (graph == null) {
+            graph = GraphShape.Index.of(exec == null ? null : exec.definition);
+        }
+        return graph;
     }
 
     private boolean allDone(Group g) {
@@ -1053,6 +1090,7 @@ public final class Replayer {
                         .put("after", anchorAfter);
                 anchorAfter = null;
             }
+            graph().mark(entry);
             out.add(entry);
             return entry;
         }
@@ -1358,11 +1396,27 @@ public final class Replayer {
         public <T> Future<T> async(Supplier<T> asyncBody) {
             follow();
             if (pendingGroup == null) {
-                pendingGroup = new Group(++groupCounter, null);
-                pendingGroup.loops = loopsHere();
-                pendingGroup.passes = passesFor(pendingGroup.loops);
+                pendingGroup = newGroup(null);
             }
             return (Future<T>) spawn(pendingGroup, asyncBody).future;
+        }
+
+        /** A group of lanes started here: in the loops and passes the code is in now. */
+        private Group newGroup(String forkName) {
+            Group g = new Group(++groupCounter, forkName);
+            g.loops = loopsHere();
+            g.passes = passesFor(g.loops);
+            g.site = Entries.site();
+            return g;
+        }
+
+        /**
+         * Whether the code is in the loop passes the group was started in: the lanes of a pass
+         * are a fork in that pass, as the code reads.
+         */
+        private boolean startedHere(Group g) {
+            List<String> loops = loopsHere();
+            return loops.equals(g.loops) && passesFor(loops).equals(g.passes);
         }
 
         private Lane spawn(Group g, Supplier<?> laneBody) {
@@ -1411,6 +1465,9 @@ public final class Replayer {
                 flushPendingGroup();
                 g = null;
             }
+            if (g == null && joinPassForks(branches)) {
+                return;
+            }
             List<Lane> wanted = new ArrayList<>();
             if (branches.isEmpty() && g != null) {
                 g.members.forEach(l -> unfinished(l, wanted));
@@ -1438,10 +1495,16 @@ public final class Replayer {
                 joinRef = forkGroup(g);
                 pendingGroup = null;
             } else {
-                joinRef = alloc((wanted.get(0).group.forkRef != null ? wanted.get(0).group.forkRef : "fork") + "_wait");
+                joinRef = alloc("join"); // the code's join of lanes forked earlier, as the code calls it
             }
             if (mode == Mode.ACTIVE) {
                 Map<String, Object> join = joinEntry(joinRef);
+                if (g != null && !g.passForks.isEmpty()) {
+                    // the code's join after the loop, where the graph draws it: found by its place
+                } else if (g != null && g.graphRef != null && graph().has(g.graphRef + "_join")) {
+                    // the JOIN of the fork the code waits for, where the graph draws it
+                    ((Map<String, Object>) join.get("metadata")).put(GraphShape.GRAPH_REF, g.graphRef + "_join");
+                }
                 if (!whole) {
                     ((Map<String, Object>) join.get("metadata")).put("waitFor", wanted.stream().map(l -> l.id).toList());
                 }
@@ -1455,6 +1518,61 @@ public final class Replayer {
                     throw heldHere("lane " + id + " resumed after " + joinRef + " but a joined lane has not finished.");
                 }
             }
+        }
+
+        /**
+         * Joins lanes forked in the passes of a loop, which the graph draws joined in the loop: a
+         * JOIN for each pass's fork, in the order of the passes, that waits for that fork's lanes
+         * and runs the JOIN the graph draws for it. False, joining nothing, when any lane is not
+         * one of those.
+         */
+        @SuppressWarnings("unchecked")
+        private boolean joinPassForks(List<? extends Future<?>> branches) {
+            List<Group> forks = new ArrayList<>();
+            for (Future<?> p : branches) {
+                if (!(p instanceof LaneFuture<?> lp)) {
+                    return false;
+                }
+                Group of = lp.lane.group;
+                if (of == null || !of.detached || of.loops.isEmpty() || of.graphRef == null
+                        || !graph().waits(of.graphRef + "_join")) {
+                    return false;
+                }
+                if (!of.forked.contains(lp.lane) && lp.lane.state != State.DONE) {
+                    return false;
+                }
+                if (!forks.contains(of)) {
+                    forks.add(of);
+                }
+            }
+            if (forks.isEmpty()) {
+                return false;
+            }
+            for (int k = 0; k < forks.size(); k++) {
+                Group of = forks.get(k);
+                of.detached = false; // joined now: a later get waits for nothing more
+                String joinRef = alloc("join");
+                if (mode == Mode.ACTIVE) {
+                    Map<String, Object> join = joinEntry(joinRef);
+                    Map<String, Object> metadata = (Map<String, Object>) join.get("metadata");
+                    // the pass's fork's lanes, finished or not: the JOIN in the pass the graph draws
+                    metadata.put("waitFor", of.forked.stream().map(l -> l.id).toList());
+                    metadata.put(GraphShape.GRAPH_REF, of.graphRef + "_join");
+                    tagLoops(join, of.loops, of.passes);
+                    emit(k == forks.size() - 1 ? Entries.continuation(join, counter + 1) : join);
+                } else if (!exec.entries.containsKey(joinRef)) {
+                    throw held("joins as " + joinRef, recordedNext());
+                }
+            }
+            pause(this);
+            for (Group of : forks) {
+                for (Lane l : of.members) {
+                    if (l.state != State.DONE && of.forked.contains(l)) {
+                        throw heldHere("lane " + id + " resumed after its join but a joined lane has not finished.");
+                    }
+                }
+            }
+            return true;
         }
 
         /**
@@ -1478,19 +1596,39 @@ public final class Replayer {
                 return;
             }
             String joinRef = forkGroup(g);
+            g.detached = true;
             if (mode == Mode.ACTIVE) {
-                Map<String, Object> join = joinEntry(joinRef);
+                Map<String, Object> join = joinEntry(joinRef, g.site);
                 ((Map<String, Object>) join.get("metadata")).put("detached", true);
                 tagLoops(join, g.loops, g.passes);
+                if (!g.passForks.isEmpty()) {
+                    ((Map<String, Object>) join.get("metadata")).put(GraphShape.GRAPH_REF, null); // around the loop
+                }
                 emit(join);
             }
         }
 
         /** Names the group's fork and its join, and forks it: in the fragment, or as the recording has it. */
         private String forkGroup(Group g) {
-            String forkRef = alloc(g.forkName != null ? g.forkName : "fork");
+            g.passForks.clear();
+            List<Lane> running = g.members.stream().filter(l -> l.state != State.DONE).toList();
+            Set<List<Integer>> passes = new java.util.LinkedHashSet<>();
+            running.forEach(l -> passes.add(l.startedInPasses));
+            if (g.forkName == null && passes.size() > 1) {
+                // lanes of several passes: a fork and JOIN for each, in a fork around the loop
+                for (List<Integer> pass : passes) {
+                    Lane first = running.stream().filter(l -> l.startedInPasses.equals(pass)).findFirst().orElseThrow();
+                    String passFork = alloc("fork");
+                    g.passForks.add(new PassFork(passFork, alloc(passFork + "_join"), first.startedInLoops, pass));
+                }
+                g.loops = commonLoops(running);
+                g.passes = commonPasses(running, g.loops.size());
+            }
+            // the passes' forks are named as the code reads; the fork around them is not shown
+            String forkRef = alloc(g.forkName != null ? g.forkName : g.passForks.isEmpty() ? "fork" : "fork_passes");
             g.forkRef = forkRef;
-            String joinRef = alloc(forkRef + "_join");
+            // around a loop's passes, the JOIN is the code's join of their lanes
+            String joinRef = alloc(g.passForks.isEmpty() ? forkRef + "_join" : "join");
             if (mode == Mode.ACTIVE) {
                 emitFork(g, forkRef);
             } else if (!exec.entries.containsKey(forkRef)) {
@@ -1507,23 +1645,72 @@ public final class Replayer {
             }
         }
 
+        /** The loops all these lanes were started in, outermost first, in the same pass. */
+        private List<String> commonLoops(List<Lane> lanes) {
+            List<String> loops = lanes.get(0).startedInLoops;
+            int same = loops.size();
+            for (Lane l : lanes) {
+                int k = 0;
+                while (k < same && k < l.startedInLoops.size() && loops.get(k).equals(l.startedInLoops.get(k))
+                        && k < l.startedInPasses.size() && k < lanes.get(0).startedInPasses.size()
+                        && lanes.get(0).startedInPasses.get(k).equals(l.startedInPasses.get(k))) {
+                    k++;
+                }
+                same = k;
+            }
+            return List.copyOf(loops.subList(0, same));
+        }
+
+        private List<Integer> commonPasses(List<Lane> lanes, int n) {
+            List<Integer> passes = lanes.get(0).startedInPasses;
+            return List.copyOf(passes.subList(0, Math.min(n, passes.size())));
+        }
+
+        @SuppressWarnings("unchecked")
         private void emitFork(Group g, String forkRef) {
             List<List<Map<String, Object>>> branches = new ArrayList<>();
+            Map<List<Integer>, List<Map<String, Object>>> byPass = new LinkedHashMap<>();
             for (Lane l : g.members) {
                 if (l.state == State.DONE) {
                     inline(l, g);
+                } else if (!g.passForks.isEmpty()) {
+                    byPass.computeIfAbsent(l.startedInPasses, k -> new ArrayList<>()).add(Map.of("lane", l.root));
+                    g.forked.add(l);
                 } else {
                     branches.add(l.root);
+                    g.forked.add(l);
                 }
+            }
+            for (PassFork p : g.passForks) {
+                // the pass's fork and a JOIN that waits for its lanes, as the code joins them
+                List<List<Map<String, Object>>> lanes = new ArrayList<>();
+                byPass.getOrDefault(p.passes(), List.of()).forEach(b -> lanes.add((List<Map<String, Object>>) b.get("lane")));
+                Map<String, Object> passFork = new LinkedHashMap<>();
+                passFork.put("name", p.forkRef());
+                passFork.put("taskReferenceName", p.forkRef());
+                passFork.put("type", "FORK_JOIN");
+                passFork.put("forkTasks", lanes);
+                passFork.put("metadata", Entries.metadata(id, g.site));
+                tagLoops(passFork, p.loops(), p.passes());
+                Map<String, Object> passJoin = joinEntry(p.joinRef(), g.site);
+                tagLoops(passJoin, p.loops(), p.passes());
+                // the server's JOIN after a fork; the code joins the lanes once, after the loop
+                ((Map<String, Object>) passJoin.get("metadata")).put(GraphShape.GRAPH_REF, null);
+                branches.add(new ArrayList<>(List.of(passFork, passJoin)));
             }
             Map<String, Object> fork = new LinkedHashMap<>();
             fork.put("name", forkRef);
             fork.put("taskReferenceName", forkRef);
             fork.put("type", "FORK_JOIN");
             fork.put("forkTasks", branches);
-            fork.put("metadata", Entries.metadata(id));
+            fork.put("metadata", Entries.metadata(id, g.site));
             tagLoops(fork, g.loops, g.passes);
+            if (!g.passForks.isEmpty()) {
+                // around the loop: the graph draws the loop, and the fork and JOIN of each pass in it
+                ((Map<String, Object>) fork.get("metadata")).put(GraphShape.GRAPH_REF, null);
+            }
             emit(fork);
+            g.graphRef = (String) ((Map<String, Object>) fork.get("metadata")).get(GraphShape.GRAPH_REF);
         }
 
         /**
@@ -1546,13 +1733,18 @@ public final class Replayer {
             return diverged(here != null ? heldMessage(here, what) : heldMessage(startedAt, startedAt != null, what));
         }
 
+        /** A JOIN where the code waits now. */
         private Map<String, Object> joinEntry(String joinRef) {
+            return joinEntry(joinRef, Entries.site());
+        }
+
+        private Map<String, Object> joinEntry(String joinRef, String site) {
             Map<String, Object> join = new LinkedHashMap<>();
             join.put("name", joinRef);
             join.put("taskReferenceName", joinRef);
             join.put("type", "JOIN");
             join.put("joinOn", List.of());
-            join.put("metadata", Entries.metadata(id));
+            join.put("metadata", Entries.metadata(id, site));
             return join;
         }
 
@@ -1561,9 +1753,7 @@ public final class Replayer {
         public <I, R> List<R> fanOut(String name, List<I> items, Function<I, R> fn) {
             flushPendingGroup();
             follow();
-            Group g = new Group(++groupCounter, name);
-            g.loops = loopsHere();
-            g.passes = passesFor(g.loops);
+            Group g = newGroup(name);
             pendingGroup = g;
             for (I item : items) {
                 spawn(g, () -> fn.apply(item));

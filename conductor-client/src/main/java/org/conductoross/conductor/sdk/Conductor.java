@@ -192,6 +192,14 @@ public final class Conductor implements AutoCloseable {
     }
 
     /**
+     * Waits for the given branches and everything they started, then throws the first failure
+     * among them, in the order given, as the branch threw it (a {@link TaskFailure}, say).
+     */
+    public static <T> void join(List<Future<T>> branches) {
+        Engine.current().join(branches);
+    }
+
+    /**
      * Runs the body once per item, in parallel, each item a branch of a FORK_JOIN, and waits for
      * them all: returns the results in item order, as {@link #forEach} does for items one after
      * another. A failed item throws here, as the item threw it. On a replay the recorded results

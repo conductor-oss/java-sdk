@@ -158,7 +158,7 @@ class FutureGetFollowTest {
         assertEquals(List.of("if_express"), refs(fragment), String.valueOf(fragment));
         Map<String, List<Map<String, Object>>> cases =
                 (Map<String, List<Map<String, Object>>>) fragment.get(0).get("decisionCases");
-        assertEquals(List.of("fork_wait"), refs(cases.get("true")));
+        assertEquals(List.of("join"), refs(cases.get("true")));
     }
 
     @Test
@@ -167,7 +167,7 @@ class FutureGetFollowTest {
         assertEquals(List.of("if_express"), refs(fragment), String.valueOf(fragment));
         Map<String, List<Map<String, Object>>> cases =
                 (Map<String, List<Map<String, Object>>>) fragment.get(0).get("decisionCases");
-        assertEquals(List.of("fork_wait"), refs(cases.get("true")));
+        assertEquals(List.of("join"), refs(cases.get("true")));
         assertEquals("JOIN", cases.get("true").get(0).get("type"));
     }
 }

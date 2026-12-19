@@ -138,6 +138,13 @@ preview entries the SDK puts in untaken cases (`metadata.preview: true`, `<base>
 ordinary definition entries to the server, validated like any other and never scheduled; neither
 the server nor `ui-next` reads `metadata.preview`.
 
+The execution diagram is drawn from the graph the code had at start
+(`workflowDefinition.metadata.native.graph`, in the shape of a definition's `tasks`), with the
+standard diagram code: `ui-next` uses the graph as the definition's tasks, puts each task on the
+entry its `metadata.graphRef` names (in a loop, the iteration `metadata.passes` gives) and adds a
+`DO_WHILE` task for each loop the code ran. A task with `graphRef: null` is listed and not drawn.
+There is no native-specific drawing code.
+
 ### B6. Per-execution time scale for WAIT (removed)
 
 Dropped: timers run in real time in development too. `Workers.timeScale` is gone, and
