@@ -32,6 +32,11 @@ examples and the kitchensink.
   GET  /orders/<id>                  an order, as JSON (the HTTP example)
   POST /shipments                    creates a shipment for the order in the body; echoes the
                                      X-Request-Id header
+  POST /flights, /hotels             books one for the trip in the body; answers its id (the
+                                     travel booking saga)
+  POST /cars                         always fails (HTTP 500), so the saga cancels the rest
+  DELETE /flights/<id>, /hotels/<id>, /cars/<id>
+                                     cancels a booking
 
 A message is answered at once with an agent message, unless its text holds a marker:
 
@@ -159,6 +164,7 @@ def plan(prompt):
 
 
 SHIPMENTS = []
+BOOKINGS = []
 
 
 def tool_calls(req, messages):
@@ -457,6 +463,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(201, {"shipmentId": f"S-{number}", "orderId": req.get("orderId"), "carrier": "dhl",
                              "requestId": self.headers.get("X-Request-Id")})
             return
+        if self.path.startswith("/cars"):
+            self._send(500, {"error": "car rental API is down"})
+            return
+        for kind, prefix in (("flights", "F"), ("hotels", "H")):
+            if self.path.startswith("/" + kind):
+                with LOCK:
+                    BOOKINGS.append(req)
+                    number = len(BOOKINGS)
+                self._send(201, {"id": f"{prefix}-{number}", "tripId": req.get("tripId")})
+                return
         agent = None
         if self.path.startswith("/a2a/"):
             agent = self.path[len("/a2a/"):].strip("/") or None
@@ -465,6 +481,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32601, "message": "method not found"}})
         else:
             self._send(200, {"jsonrpc": "2.0", "id": req.get("id"), "result": result})
+
+    def do_DELETE(self):
+        for kind in ("flights", "hotels", "cars"):
+            if self.path.startswith(f"/{kind}/"):
+                booking = self.path[len(f"/{kind}/"):].strip("/")
+                self._send(200, {"cancelled": booking})
+                return
+        self._send(404, {"error": "not found"})
 
     def log_message(self, fmt, *args):
         sys.stderr.write("ai_stub: " + fmt % args + "\n")
