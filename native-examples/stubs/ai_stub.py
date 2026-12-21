@@ -36,7 +36,8 @@ examples and the kitchensink.
                                      travel booking saga)
   POST /cars                         always fails (HTTP 500), so the saga cancels the rest
   DELETE /flights/<id>, /hotels/<id>, /cars/<id>
-                                     cancels a booking
+                                     cancels a booking; cancelling a hotel of a trip whose id holds
+                                     "fail-cancel" always fails (HTTP 503)
 
 A message is answered at once with an agent message, unless its text holds a marker:
 
@@ -164,7 +165,7 @@ def plan(prompt):
 
 
 SHIPMENTS = []
-BOOKINGS = []
+BOOKINGS = {}  # booking id -> trip id
 
 
 def tool_calls(req, messages):
@@ -469,9 +470,9 @@ class Handler(BaseHTTPRequestHandler):
         for kind, prefix in (("flights", "F"), ("hotels", "H")):
             if self.path.startswith("/" + kind):
                 with LOCK:
-                    BOOKINGS.append(req)
-                    number = len(BOOKINGS)
-                self._send(201, {"id": f"{prefix}-{number}", "tripId": req.get("tripId")})
+                    booking = f"{prefix}-{len(BOOKINGS) + 1}"
+                    BOOKINGS[booking] = req.get("tripId") or ""
+                self._send(201, {"id": booking, "tripId": req.get("tripId")})
                 return
         agent = None
         if self.path.startswith("/a2a/"):
@@ -486,7 +487,10 @@ class Handler(BaseHTTPRequestHandler):
         for kind in ("flights", "hotels", "cars"):
             if self.path.startswith(f"/{kind}/"):
                 booking = self.path[len(f"/{kind}/"):].strip("/")
-                self._send(200, {"cancelled": booking})
+                if kind == "hotels" and "fail-cancel" in BOOKINGS.get(booking, ""):
+                    self._send(503, {"error": "hotel system unavailable"})
+                else:
+                    self._send(200, {"cancelled": booking})
                 return
         self._send(404, {"error": "not found"})
 

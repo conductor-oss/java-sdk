@@ -13,10 +13,14 @@
 package examples;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.sdk.Conductor;
+import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.Workflow;
+import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.WorkflowHandle;
 
 import com.netflix.conductor.client.http.ConductorClient;
@@ -31,6 +35,11 @@ import static org.conductoross.conductor.sdk.Conductor.http;
  * {@code commit()} marks the saga done once all three are booked; when the block ends without it,
  * {@code close()} cancels every booking that has an id, the last one first. Here the car API always
  * returns 500, so the hotel and the flight are cancelled.
+ *
+ * <p>Each cancel is retried. A cancel that still fails cannot be recovered here: the other bookings
+ * are cancelled anyway, and the workflow fails, naming every booking it could not cancel, so a
+ * person can cancel it by hand. {@code main} books two trips: one whose cancels work, and one
+ * ("fail-cancel") whose hotel cannot be cancelled.
  *
  * <p>Runs against the stub API in {@code native-examples/stubs/ai_stub.py}:
  *
@@ -52,6 +61,7 @@ public class TravelBookingSagaHttp implements SagaContext {
     private String hotel;
     private String car;
     private boolean committed;
+    private final List<String> notCancelled = new ArrayList<>();
 
     @Workflow(name = "saga_trip_http")
     public String bookTrip(TripRequest request) {
@@ -64,6 +74,11 @@ public class TravelBookingSagaHttp implements SagaContext {
             saga.commit();
             return "trip booked: " + toString();
         } catch (Exception ex) {
+            if (!notCancelled.isEmpty()) {
+                // close() could not undo everything: fail, and say what is still booked
+                throw new WorkflowFailedException("trip " + tripId + " not booked (" + ex.getMessage()
+                        + "); could not cancel " + String.join(", ", notCancelled));
+            }
             System.getLogger(TravelBookingSagaHttp.class.getName()).log(System.Logger.Level.ERROR, (String) null, ex);
             return "trip canceled due to error: " + ex.getMessage();
         }
@@ -79,7 +94,7 @@ public class TravelBookingSagaHttp implements SagaContext {
     }
 
     void cancelFlight() {
-        http("cancel_flight").delete(apiUrl + "/flights/" + flight).asJson();
+        http("cancel_flight").delete(apiUrl + "/flights/" + flight).retries(3, Duration.ofSeconds(1)).asJson();
         flight = null;
     }
 
@@ -88,7 +103,7 @@ public class TravelBookingSagaHttp implements SagaContext {
     }
 
     void cancelHotel() {
-        http("cancel_hotel").delete(apiUrl + "/hotels/" + hotel).asJson();
+        http("cancel_hotel").delete(apiUrl + "/hotels/" + hotel).retries(3, Duration.ofSeconds(1)).asJson();
         hotel = null;
     }
 
@@ -99,7 +114,7 @@ public class TravelBookingSagaHttp implements SagaContext {
     }
 
     void cancelCar() {
-        http("cancel_car").delete(apiUrl + "/cars/" + car).asJson();
+        http("cancel_car").delete(apiUrl + "/cars/" + car).retries(3, Duration.ofSeconds(1)).asJson();
         car = null;
     }
 
@@ -113,9 +128,18 @@ public class TravelBookingSagaHttp implements SagaContext {
         if (committed) {
             return;
         }
-        if (car != null) cancelCar();
-        if (hotel != null) cancelHotel();
-        if (flight != null) cancelFlight();
+        if (car != null) undo("car " + car, this::cancelCar);
+        if (hotel != null) undo("hotel " + hotel, this::cancelHotel);
+        if (flight != null) undo("flight " + flight, this::cancelFlight);
+    }
+
+    /** Runs one cancel; if it still fails after its retries, notes it and goes on with the others. */
+    private void undo(String booking, Runnable cancel) {
+        try {
+            cancel.run();
+        } catch (TaskFailure e) {
+            notCancelled.add(booking + " (" + e.getReason() + ")");
+        }
     }
 
     @Override
@@ -132,10 +156,16 @@ public class TravelBookingSagaHttp implements SagaContext {
             // a stub: a call of its method runs the workflow on Conductor, not here
             TravelBookingSagaHttp travelBookingSagaHttp = conductor.workflowStub(TravelBookingSagaHttp.class);
 
-            WorkflowHandle<String> run =
-                    conductor.start(() -> travelBookingSagaHttp.bookTrip(new TripRequest(apiUrl, "Trip-1234")));
-            System.out.println("execution: " + run.workflowId());
-            System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
+            for (String tripId : List.of("Trip-1234", "Trip-fail-cancel-5678")) {
+                WorkflowHandle<String> run =
+                        conductor.start(() -> travelBookingSagaHttp.bookTrip(new TripRequest(apiUrl, tripId)));
+                System.out.println("execution: " + run.workflowId());
+                try {
+                    System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
+                } catch (WorkflowFailedException e) {
+                    System.out.println("failed:    " + e.getMessage());
+                }
+            }
         } finally {
             client.shutdown();
         }
