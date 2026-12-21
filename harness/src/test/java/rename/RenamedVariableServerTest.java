@@ -25,7 +25,6 @@ import servertest.ServerExecution;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A refactor that changes no behaviour must not break the executions in flight: an execution
