@@ -365,8 +365,8 @@ public final class Conductor implements AutoCloseable {
      * last attempt's check failed, this throws its {@link TaskFailure}.
      *
      * <p>The call's input is evaluated once, here. {@code @Signal} and {@code @Update} handlers
-     * still run during the passes, and a {@code @Query} sees the {@code @Variable} values they
-     * change, but the passes keep that input. A loop that must react to messages is a plain Java
+     * still run while the loop does, and a {@code @Query} sees the {@code @Variable} values they
+     * change, but the loop keeps the input it was given. A loop that must react to messages is a plain Java
      * loop or a {@link #doWhile}, under the server's cap.
      */
     @SuppressWarnings("unchecked")
