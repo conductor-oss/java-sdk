@@ -19,10 +19,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.conductoross.conductor.sdk.internal.CodeReader;
 import org.conductoross.conductor.sdk.internal.Entries;
@@ -31,6 +33,10 @@ import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refusal;
 import org.conductoross.conductor.sdk.internal.compiled.CompileRefusal.Refused;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.MethodNode;
 
 /**
  * Compiles a {@code @Workflow} method into a regular workflow definition, which the server runs
@@ -146,6 +152,7 @@ public final class Compiler {
             return out;
         }
         String method = spec.method.getName();
+        Set<Integer> looping = loopLines(spec.method);
         for (CodeReader.Step step : flatten(steps)) {
             String site = step.site();
             switch (step) {
@@ -160,6 +167,9 @@ public final class Compiler {
                     if (site != null && !where.equals(method) && !where.startsWith("lambda$")) {
                         out.add(new Refusal(site, "a helper method that calls a task or the server is not compiled yet",
                                 "call the task from the workflow method"));
+                    } else if (site != null && looping.contains(Integer.parseInt(site.substring(site.lastIndexOf(':') + 1)))) {
+                        out.add(new Refusal(site, "a loop that calls a task or the server is not compiled yet",
+                                "keep this workflow native"));
                     }
                 }
                 default -> {}
@@ -168,6 +178,33 @@ public final class Compiler {
         for (CodeReader.RawSource raw : CodeReader.rawSources(spec.method)) {
             out.add(new Refusal(raw.site(), "reads " + raw.call() + ", which differs every time the code runs",
                     "use " + raw.replacement() + " in a native workflow, or pass the value as input"));
+        }
+        return out;
+    }
+
+    /**
+     * The lines of the workflow method that run in a loop of its own (a for, a while), read with
+     * the compiler's own flow: a call on one of them would run once per pass, which has no graph
+     * form yet.
+     */
+    private static Set<Integer> loopLines(Method m) {
+        Set<Integer> out = new HashSet<>();
+        ClassNode node = new ClassNode();
+        byte[] code = bytes(m.getDeclaringClass());
+        if (code.length == 0) {
+            return out;
+        }
+        new ClassReader(code).accept(node, ClassReader.SKIP_FRAMES);
+        String desc = Type.getMethodDescriptor(m);
+        for (MethodNode mn : node.methods) {
+            if (mn.name.equals(m.getName()) && mn.desc.equals(desc)) {
+                Flow flow = new Flow(mn);
+                for (int i = 0; i < mn.instructions.size(); i++) {
+                    if (flow.inLoop(i) && flow.line(i) > 0) {
+                        out.add(flow.line(i));
+                    }
+                }
+            }
         }
         return out;
     }

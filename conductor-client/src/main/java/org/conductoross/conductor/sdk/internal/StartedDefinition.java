@@ -33,7 +33,8 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Compared are the calls and their structure: each entry's reference name, type and task, the
  * branches, cases and loops it is in, and the name and version of a child workflow. Not compared
- * are line numbers, inputs, options such as timeouts and retries, the name of a plain if or switch,
+ * are line numbers, inputs, options such as timeouts and retries, plain Java (an if, switch or loop:
+ * code, which the graph does not draw),
  * and code that calls nothing.
  */
 public final class StartedDefinition {
@@ -50,7 +51,7 @@ public final class StartedDefinition {
      */
     private static final String DRAWING = "graphDrawing";
 
-    static final int DRAWING_VERSION = 2;
+    static final int DRAWING_VERSION = 3;
 
     private StartedDefinition() {}
 
@@ -112,17 +113,15 @@ public final class StartedDefinition {
     private static void add(List<Map<String, Object>> entries, String in, List<Step> steps) {
         for (Map<String, Object> e : entries) {
             Map<?, ?> metadata = e.get("metadata") instanceof Map<?, ?> m ? m : Map.of();
-            // a plain if or switch is named after what it tests, which a renamed variable changes
-            boolean plain = Boolean.TRUE.equals(metadata.get("plain"));
-            String ref = plain ? "an if or switch" : String.valueOf(e.get("taskReferenceName"));
+            String ref = String.valueOf(e.get("taskReferenceName"));
             StringBuilder text = new StringBuilder(ref).append(" [").append(e.get("type"));
-            if (!plain && e.get("name") != null && !ref.equals(e.get("name"))) {
+            if (e.get("name") != null && !ref.equals(e.get("name"))) {
                 text.append(' ').append(e.get("name"));
             }
             if (e.get("subWorkflowParam") instanceof Map<?, ?> child) {
                 text.append(' ').append(child.get("name")).append(" v").append(child.get("version"));
             }
-            // plain Java loops are named by their line, which moves: how many there are does not
+            // the loops of the code it is in (doWhile, a code-bodied forEach): how many
             if (metadata.get("loops") instanceof List<?> loops && !loops.isEmpty()) {
                 text.append(", in ").append(loops.size()).append(loops.size() == 1 ? " loop" : " loops");
             }

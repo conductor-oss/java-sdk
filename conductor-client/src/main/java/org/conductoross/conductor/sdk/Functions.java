@@ -48,9 +48,14 @@ public final class Functions {
         R apply(T target, A a, B b, C c, D d);
     }
 
-    /** A task method of a stub, by bound reference, such as {@code tasks::labelItem}. */
-    public interface TaskOf<A, R> extends Serializable {
-        R apply(A a);
+    /**
+     * The task {@code forEach} runs for each item: a task method by reference, such as
+     * {@code this::process} or {@code tasks::labelItem}, or a lambda whose body is one task call,
+     * such as {@code item -> deposit(item, toAccount, txnId)}. The task may return a value or
+     * nothing.
+     */
+    public interface ItemTask<I> extends Serializable {
+        void apply(I item);
     }
 
     /** One call of a workflow stub, for {@link Conductor#start(WorkflowCall)}. */
@@ -69,6 +74,23 @@ public final class Functions {
 
     public interface Proc1<T, A> extends Serializable {
         void apply(T target, A a);
+    }
+
+    public interface Proc2<T, A, B> extends Serializable {
+        void apply(T target, A a, B b);
+    }
+
+    public interface Proc3<T, A, B, C> extends Serializable {
+        void apply(T target, A a, B b, C c);
+    }
+
+    public interface Proc4<T, A, B, C, D> extends Serializable {
+        void apply(T target, A a, B b, C c, D d);
+    }
+
+    /** The body {@code fanOutEach} runs for each item, returning nothing. */
+    public interface ItemAction<I> extends Serializable {
+        void accept(I item);
     }
 
     /** A condition given as a method reference to a boolean property, e.g. {@code JobStatus::done}. */

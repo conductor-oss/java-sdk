@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -223,21 +224,14 @@ public class Main {
                 "after-case", "deep-done", "deep-2",
                 "o1-first", "o1-second", "o2-first", "o2-second"));
         check("composed constructs returned their results, in order: " + result.composed(), composed.equals(result.composed()));
-        // every plain if and switch whose arms call the server is a SWITCH, named after what it decides on
-        for (String sw : List.of("if_odd", "1".equals(input.oddEven()) ? "if_big" : "switch_lane", "if_pass", "if_pass_2",
-                "if_first", "if_first_2", "switch_side", "if_lane", "if_startInner", "if_depth", "if_depth_2",
-                "if_inner", "if_inner_2", "if_inner_3", "if_inner_4")) {
-            check("composition: " + sw + " ran", caseTaken(conductor, run.workflowId(), sw) != null);
-        }
-        check("composition: the else of an if is its default case",
-                "false".equals(caseTaken(conductor, run.workflowId(), "if_pass_2")));
-        check("composition: an if in a Java loop is tagged with its loop",
-                loopsOf(conductor, run.workflowId(), "if_pass").size() == 1);
-        check("composition: an if in a fork in a Java loop is tagged with its loop",
-                loopsOf(conductor, run.workflowId(), "if_first").size() == 1);
-        check("composition: nested Java loops are both named",
-                loopsOf(conductor, run.workflowId(), "if_inner").size() == 2);
-        check("composition: an if outside every loop is not tagged", loopsOf(conductor, run.workflowId(), "if_odd").isEmpty());
+        // a plain if, switch or loop is code (02-protocol.md §9): only switchOn makes a SWITCH, and only
+        // doWhile (or a forEach whose body is code) tags its calls with a loop
+        check("switchOn: switch_oddEven took the case of task_2's oddEven",
+                input.oddEven().equals(caseTaken(conductor, run.workflowId(), "switch_oddEven")));
+        check("composition: the only SWITCHes are the switchOns, switch_oddEven and tier: " + switches(conductor, run.workflowId()),
+                List.of("switch_oddEven", "tier").equals(switches(conductor, run.workflowId())));
+        check("composition: the only loop tags are the doWhile's, label_rounds: " + loopTags(conductor, run.workflowId()),
+                Set.of("label_rounds").equals(loopTags(conductor, run.workflowId())));
         check("composition: a join waits for a lane started inside a switch case",
                 startOf(conductor, run.workflowId(), "after_outer_join") >= endOf(conductor, run.workflowId(), "slow_step"));
         List<String> constructs = List.of(input.mod() > 3 ? "tier-high" : "tier-low",
@@ -298,11 +292,34 @@ public class Main {
                 .filter(t -> ref.equals(t.get("referenceTaskName"))).findFirst().orElse(Map.of());
     }
 
+    /** The SWITCH tasks that ran, by reference name, in the order they ran. */
     @SuppressWarnings("unchecked")
-    private static List<String> loopsOf(Conductor conductor, String workflowId, String ref) {
-        Map<String, Object> entry = (Map<String, Object>) taskNamed(conductor, workflowId, ref).get("workflowTask");
-        Object loops = ((Map<String, Object>) entry.get("metadata")).get("loops");
-        return loops == null ? List.of() : (List<String>) loops;
+    private static List<String> switches(Conductor conductor, String workflowId) {
+        Map<String, Object> wf = conductor.client().execute(
+                ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET).path("/workflow/" + workflowId)
+                        .addQueryParam("includeTasks", true).build(),
+                new TypeReference<Map<String, Object>>() {}).getData();
+        return ((List<Map<String, Object>>) wf.get("tasks")).stream()
+                .filter(t -> "SWITCH".equals(t.get("taskType")))
+                .map(t -> String.valueOf(t.get("referenceTaskName")))
+                .toList();
+    }
+
+    /** Every loop any task that ran is tagged with. */
+    @SuppressWarnings("unchecked")
+    private static Set<String> loopTags(Conductor conductor, String workflowId) {
+        Map<String, Object> wf = conductor.client().execute(
+                ConductorClientRequest.builder().method(ConductorClientRequest.Method.GET).path("/workflow/" + workflowId)
+                        .addQueryParam("includeTasks", true).build(),
+                new TypeReference<Map<String, Object>>() {}).getData();
+        Set<String> out = new java.util.TreeSet<>();
+        for (Map<String, Object> t : (List<Map<String, Object>>) wf.get("tasks")) {
+            if (t.get("workflowTask") instanceof Map<?, ?> e && e.get("metadata") instanceof Map<?, ?> m
+                    && m.get("loops") instanceof List<?> loops) {
+                loops.forEach(l -> out.add(String.valueOf(l)));
+            }
+        }
+        return out;
     }
 
     /** How many tasks are tagged with the given loop. */

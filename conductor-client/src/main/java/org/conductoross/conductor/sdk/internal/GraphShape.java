@@ -14,83 +14,35 @@ package org.conductoross.conductor.sdk.internal;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
- * The graph read from the code, in the shape of any workflow definition, and where in it each
- * entry the running code emits belongs.
- *
- * <p>The graph is what the execution diagram draws: {@code metadata.native.graph} of the definition
- * an execution started with, and the {@code tasks} of the registered definition. A Java loop or
- * {@code doWhile} is a DO_WHILE whose {@code loopOver} holds the steps of one pass, so the graph
- * draws as any definition does.
- *
- * <p>Each entry the code emits as it runs says which entry of that graph it runs, in {@code
- * metadata.graphRef}; with {@code metadata.passes}, the pass of each loop it ran in, that places
- * every task the execution ran on the graph.
+ * The graph read from the code, in the shape of any workflow definition: {@code metadata.native.graph}
+ * of the definition an execution started with, and the {@code tasks} of the registered definition.
+ * A {@code doWhile}, or a {@code forEach} whose body is code, is a DO_WHILE whose {@code loopOver}
+ * holds the steps of one pass, so the graph draws as any definition does.
  */
 public final class GraphShape {
-
-    /** The metadata key of the graph entry a run entry runs. */
-    public static final String GRAPH_REF = "graphRef";
-
-    /** Entries named after their reference, which a repeat numbers: their place is their site. */
-    private static final Set<String> NAMED_BY_REFERENCE =
-            Set.of("SWITCH", "FORK_JOIN", "FORK_JOIN_DYNAMIC", "JOIN", "DO_WHILE", "TERMINATE");
 
     private GraphShape() {}
 
     // ------------------------------------------------------------------ loops as DO_WHILE
 
     /**
-     * The graph with its Java loops as DO_WHILE entries: consecutive entries in a loop become one
-     * DO_WHILE named after it, holding them; an inner loop is a DO_WHILE inside its outer one. A
-     * loop drawn again later (a helper with a loop, called twice) gets a reference of its own.
+     * The graph with its loops of the code as DO_WHILE entries: consecutive entries in a loop
+     * become one DO_WHILE named after it, holding them; an inner loop is a DO_WHILE inside its
+     * outer one. A loop drawn again later (a helper with a loop, called twice) gets a reference of
+     * its own.
      */
     public static List<Map<String, Object>> withLoops(List<Map<String, Object>> entries) {
         List<Map<String, Object>> graph = group(entries, 0, new HashMap<>());
-        Set<String> waitedLater = new HashSet<>();
-        waitedFor(graph, waitedLater);
-        dropJoinsInLoops(graph, waitedLater, false);
         Map<String, Map<String, Object>> byRef = new HashMap<>();
         index(graph, byRef);
         joinOnBranchEnds(graph, byRef);
         complete(graph);
         return graph;
-    }
-
-    /** The forks a JOIN after them waits for: the code joins their lanes there. */
-    @SuppressWarnings("unchecked")
-    private static void waitedFor(List<Map<String, Object>> entries, Set<String> out) {
-        for (Map<String, Object> e : entries) {
-            if (e.get("metadata") instanceof Map<?, ?> m && m.get("waitForFork") instanceof String fork) {
-                out.add(fork);
-            }
-            children(e).forEach(c -> waitedFor(c, out));
-        }
-    }
-
-    /**
-     * A fork in a loop whose lanes the code joins after the loop has no JOIN in the loop: the
-     * code's join after it is its JOIN, as the code reads.
-     */
-    private static void dropJoinsInLoops(List<Map<String, Object>> entries, Set<String> waitedLater, boolean inLoop) {
-        for (int i = entries.size() - 1; i >= 0; i--) {
-            Map<String, Object> e = entries.get(i);
-            if (inLoop && i > 0 && "JOIN".equals(e.get("type"))
-                    && e.get("metadata") instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get("detached"))
-                    && "FORK_JOIN".equals(entries.get(i - 1).get("type"))
-                    && waitedLater.contains(String.valueOf(entries.get(i - 1).get("taskReferenceName")))) {
-                entries.remove(i);
-                continue;
-            }
-            boolean loop = "DO_WHILE".equals(e.get("type"));
-            children(e).forEach(c -> dropJoinsInLoops(c, waitedLater, inLoop || loop));
-        }
     }
 
     /**
@@ -260,146 +212,4 @@ public final class GraphShape {
         return copy;
     }
 
-    // ------------------------------------------------------------------ run entries on the graph
-
-    /** A graph's entries by where they are in the code, to tell which one an entry the code emits runs. */
-    public static final class Index {
-        private final Map<String, List<Placed>> byPlace = new HashMap<>();
-        private final Map<String, Map<String, Object>> byRef = new HashMap<>();
-
-        /** A graph entry, and the loops around it, outermost first. */
-        private record Placed(Map<String, Object> entry, List<String> loops) {}
-
-        private Index() {}
-
-        /** The index of the graph in a definition's {@code metadata.native}; empty when it has none. */
-        @SuppressWarnings("unchecked")
-        public static Index of(Map<String, Object> definition) {
-            Index index = new Index();
-            if (definition != null
-                    && definition.get("metadata") instanceof Map<?, ?> metadata
-                    && metadata.get("native") instanceof Map<?, ?> nativeMeta
-                    && nativeMeta.get("graph") instanceof List<?> graph) {
-                index.add((List<Map<String, Object>>) graph, List.of());
-            }
-            return index;
-        }
-
-        @SuppressWarnings("unchecked")
-        private void add(List<Map<String, Object>> entries, List<String> loops) {
-            for (Map<String, Object> e : entries) {
-                byRef.put(String.valueOf(e.get("taskReferenceName")), e);
-                byPlace.computeIfAbsent(place(e), k -> new ArrayList<>()).add(new Placed(e, loops));
-                if (e.get("forkTasks") instanceof List<?> branches) {
-                    branches.forEach(b -> add((List<Map<String, Object>>) b, loops));
-                }
-                if (e.get("decisionCases") instanceof Map<?, ?> cases) {
-                    cases.values().forEach(c -> add((List<Map<String, Object>>) c, loops));
-                }
-                if (e.get("defaultCase") instanceof List<?> otherwise) {
-                    add((List<Map<String, Object>>) otherwise, loops);
-                }
-                if (e.get("loopOver") instanceof List<?> body) {
-                    List<String> inside = loops;
-                    if (e.get("metadata") instanceof Map<?, ?> m && m.get("loop") != null) {
-                        inside = new ArrayList<>(loops);
-                        inside.add(String.valueOf(m.get("loop")));
-                    }
-                    add((List<Map<String, Object>>) body, inside);
-                }
-            }
-        }
-
-        /** Where an entry is in the code: its site, type and, for a task, its name. */
-        private static String place(Map<String, Object> e) {
-            Object site = e.get("metadata") instanceof Map<?, ?> m ? m.get("site") : null;
-            String type = String.valueOf(e.get("type"));
-            // a fanOut runs as a dynamic fork and is drawn as a fork of the branch every item runs
-            String kind = "FORK_JOIN_DYNAMIC".equals(type) ? "FORK_JOIN" : type;
-            return site + "|" + kind + "|" + (NAMED_BY_REFERENCE.contains(type) ? "" : e.get("name"));
-        }
-
-        /** Whether the graph has an entry of this reference. */
-        public boolean has(String ref) {
-            return byRef.containsKey(ref);
-        }
-
-        /** Whether the graph has a JOIN of this reference that waits: one the code's join runs. */
-        public boolean waits(String ref) {
-            Map<String, Object> e = byRef.get(ref);
-            return e != null && "JOIN".equals(e.get("type")) && !isDetached(e);
-        }
-
-        private static boolean isDetached(Map<String, Object> e) {
-            return e.get("metadata") instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get("detached"));
-        }
-
-        /**
-         * Marks an entry the code emits, and those it holds, with the graph entry each runs, when
-         * the graph has one at that place in the code. Of two at one place, the one in the same
-         * loops; a preview is never run, and is not marked.
-         */
-        public void mark(Map<String, Object> entry) {
-            mark(entry, null);
-        }
-
-        /**
-         * As {@link #mark(Map)}, within the graph entry {@code within} that the entry holding this
-         * one runs, when there is one: there an entry the code calls from elsewhere (a method
-         * reference, a body the server runs) is found by its type and task.
-         */
-        @SuppressWarnings("unchecked")
-        private void mark(Map<String, Object> entry, Map<String, Object> within) {
-            if (byPlace.isEmpty() || !(entry.get("metadata") instanceof Map<?, ?> m)) {
-                return;
-            }
-            Map<String, Object> metadata = (Map<String, Object>) m;
-            if (Boolean.TRUE.equals(metadata.get("preview"))) {
-                return;
-            }
-            if (!metadata.containsKey(GRAPH_REF)) {
-                List<Placed> candidates = byPlace.getOrDefault(place(entry), List.of());
-                Placed found = null;
-                for (Placed p : candidates) {
-                    if (p.loops().equals(loopsOf(entry))) {
-                        found = p;
-                        break;
-                    }
-                }
-                if (found == null && candidates.size() == 1) {
-                    found = candidates.get(0);
-                }
-                Map<String, Object> graphEntry = found != null ? found.entry() : within == null ? null : byKind(within, entry);
-                // a JOIN that does not wait runs no JOIN the graph draws waiting: the code's join runs that
-                if (graphEntry != null && !(isDetached(entry) && !isDetached(graphEntry))) {
-                    metadata.put(GRAPH_REF, graphEntry.get("taskReferenceName"));
-                }
-            }
-            Map<String, Object> runs = byRef.get(String.valueOf(metadata.get(GRAPH_REF)));
-            for (List<Map<String, Object>> child : children(entry)) {
-                child.forEach(c -> mark(c, runs != null ? runs : within));
-            }
-        }
-
-        /** The one entry under {@code within} of the type and task of {@code entry}, or null. */
-        private static Map<String, Object> byKind(Map<String, Object> within, Map<String, Object> entry) {
-            List<Map<String, Object>> same = new ArrayList<>();
-            for (List<Map<String, Object>> child : children(within)) {
-                collect(child, entry, same);
-            }
-            return same.size() == 1 ? same.get(0) : null;
-        }
-
-        private static void collect(List<Map<String, Object>> entries, Map<String, Object> like, List<Map<String, Object>> out) {
-            for (Map<String, Object> e : entries) {
-                if (String.valueOf(e.get("type")).equals(String.valueOf(like.get("type")))
-                        && String.valueOf(e.get("name")).equals(String.valueOf(like.get("name")))) {
-                    out.add(e);
-                }
-                for (List<Map<String, Object>> child : children(e)) {
-                    collect(child, like, out);
-                }
-            }
-        }
-    }
 }

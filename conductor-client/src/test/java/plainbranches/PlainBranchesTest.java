@@ -43,8 +43,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Plain Java ifs and switches whose arms call the server are drawn as SWITCH tasks, read from the
- * compiled code. Outside the SDK's packages, as application code is.
+ * Plain Java ifs, switches and loops are code (02-protocol.md §9): they have no task of their own,
+ * no loop tag and no preview, in the definition read from the code and in a run, which holds the
+ * calls the code made, in order. A replay matches those calls, so a call that differs is a
+ * divergence. Outside the SDK's packages, as application code is.
  */
 @SuppressWarnings("unchecked")
 class PlainBranchesTest {
@@ -241,57 +243,30 @@ class PlainBranchesTest {
         return entries.stream().map(e -> String.valueOf(e.get("taskReferenceName"))).toList();
     }
 
-    private static Map<String, List<Map<String, Object>>> cases(Map<String, Object> sw) {
-        return (Map<String, List<Map<String, Object>>>) sw.get("decisionCases");
-    }
-
-    private static List<Map<String, Object>> defaultCase(Map<String, Object> sw) {
-        return (List<Map<String, Object>>) sw.get("defaultCase");
-    }
-
-    @Test
-    void anIfElseIsASwitchWithATrueCaseAndTheElseAsDefault() {
-        List<Map<String, Object>> entries = Replayer.discover(spec(IfElse.class));
-        assertEquals(List.of("if_route", "pb_done"), refs(entries));
-        Map<String, Object> sw = entries.get(0);
-        assertEquals("SWITCH", sw.get("type"));
-        assertEquals(List.of("true"), new ArrayList<>(cases(sw).keySet()));
-        assertEquals(List.of("pb_a"), refs(cases(sw).get("true")));
-        assertEquals(List.of("pb_b"), refs(defaultCase(sw)));
+    /** No SWITCH, no DO_WHILE, no loop tag, no preview, at any depth. */
+    private static void assertPlain(List<Map<String, Object>> entries) {
+        for (Map<String, Object> e : entries) {
+            assertTrue(!"SWITCH".equals(e.get("type")) && !"DO_WHILE".equals(e.get("type")), String.valueOf(e));
+            Map<String, Object> md = metadata(e);
+            assertTrue(md == null || (md.get("loops") == null && md.get("preview") == null && md.get("previewAfter") == null),
+                    String.valueOf(e));
+        }
     }
 
     @Test
-    void aStringSwitchHasACasePerArmLabelledAsWritten() {
-        Map<String, Object> sw = Replayer.discover(spec(Kinds.class)).get(0);
-        assertEquals("switch_kind", sw.get("taskReferenceName"));
-        assertEquals(List.of("odd", "even,zero"), new ArrayList<>(cases(sw).keySet()));
-        assertEquals(List.of("pb_a"), refs(cases(sw).get("odd")));
-        assertEquals(List.of("pb_b"), refs(cases(sw).get("even,zero")));
-        assertTrue(defaultCase(sw).isEmpty());
-    }
-
-    @Test
-    void anEnumSwitchIsLabelledByTheConstants() {
-        Map<String, Object> sw = Replayer.discover(spec(Speeds.class)).get(0);
-        assertEquals("switch_speed", sw.get("taskReferenceName"));
-        assertEquals(List.of("FAST", "SLOW"), new ArrayList<>(cases(sw).keySet()));
-    }
-
-    @Test
-    void loopConditionsAreNotBranchesButAnIfInsideALoopIs() {
-        List<Map<String, Object>> entries = Replayer.discover(spec(Loops.class));
-        assertEquals(List.of("if_route", "pb_b", "pb_done"), refs(entries));
-    }
-
-    @Test
-    void aCompoundConditionIsOneBranchAndWhatFollowsAGuardIsItsFalseArm() {
-        List<Map<String, Object>> top = Replayer.discover(spec(Conditions.class));
-        assertEquals(List.of("if_route"), refs(top));
-        assertEquals(List.of(), refs(cases(top.get(0)).get("true")));
-        List<Map<String, Object>> entries = defaultCase(top.get(0));
-        assertEquals(List.of("if_startsWith", "if_startsWith_2", "pb_done"), refs(entries));
-        assertEquals(List.of("pb_a"), refs(cases(entries.get(0)).get("true")));
-        assertEquals(List.of("pb_b"), refs(cases(entries.get(1)).get("true")));
+    void plainIfsSwitchesAndLoopsAreCodeTheDefinitionHasTheirCallsInOrder() {
+        Map<Class<?>, List<String>> calls = new LinkedHashMap<>();
+        calls.put(IfElse.class, List.of("pb_a", "pb_b", "pb_done"));
+        calls.put(IfOnly.class, List.of("pb_a", "pb_done"));
+        calls.put(Kinds.class, List.of("pb_a", "pb_b", "pb_done"));
+        calls.put(Speeds.class, List.of("pb_a", "pb_b", "pb_done"));
+        calls.put(Loops.class, List.of("pb_a", "pb_b", "pb_done"));
+        calls.put(Conditions.class, List.of("pb_a", "pb_b", "pb_done"));
+        calls.forEach((type, want) -> {
+            List<Map<String, Object>> entries = Replayer.discover(spec(type));
+            assertEquals(want, refs(entries), type.getSimpleName());
+            assertPlain(entries);
+        });
     }
 
     // ------------------------------------------------------------------ executions
@@ -339,18 +314,6 @@ class PlainBranchesTest {
         return e;
     }
 
-    private static Map<String, Object> switchEntry(String ref, String taken, Map<String, List<Map<String, Object>>> cases,
-                                                   List<Map<String, Object>> otherwise) {
-        Map<String, Object> sw = new LinkedHashMap<>();
-        sw.put("name", ref);
-        sw.put("taskReferenceName", ref);
-        sw.put("type", "SWITCH");
-        sw.put("inputParameters", Map.of("switchCaseValue", taken));
-        sw.put("decisionCases", cases);
-        sw.put("defaultCase", otherwise);
-        return sw;
-    }
-
     private static Map<String, Object> done(String ref, String type, int seq, Map<String, Object> output, Map<String, Object> continuation) {
         Map<String, Object> t = new LinkedHashMap<>();
         t.put("taskId", "id-" + ref);
@@ -384,66 +347,15 @@ class PlainBranchesTest {
     }
 
     @Test
-    void theTakenArmsCallsGoInsideItsCaseAndTheOtherArmIsPreviewed() {
+    void aRunHasTheCallsOfTheArmTakenAndNothingOfTheOthers() {
         List<Map<String, Object>> fragment = fragment(first(IfElse.class, Map.of("route", "a")));
-        assertEquals(List.of("if_route"), refs(fragment), "the code paused inside the if");
-        Map<String, Object> sw = fragment.get(0);
-        assertEquals(Map.of("switchCaseValue", "true"), sw.get("inputParameters"));
-        Map<String, Object> a = cases(sw).get("true").get(0);
-        assertEquals("pb_a", a.get("taskReferenceName"));
-        assertEquals(2, metadata(a).get("continuation"));
-        assertEquals("main", metadata(a).get("lane"));
-        Map<String, Object> preview = defaultCase(sw).get(0);
-        assertEquals("pb_b_if_false", preview.get("taskReferenceName"));
-        assertEquals(true, metadata(preview).get("preview"));
-        assertTrue(String.valueOf(metadata(sw).get("site")).startsWith("PlainBranchesTest$IfElse.run:"));
-    }
-
-    @Test
-    void anIfPassedWithoutACallIsDrawnWithTheArmThatMustHaveBeenTaken() {
-        List<Map<String, Object>> fragment = fragment(first(IfOnly.class, Map.of("route", "b")));
-        assertEquals(List.of("if_route", "pb_done"), refs(fragment));
-        Map<String, Object> sw = fragment.get(0);
-        assertEquals(Map.of("switchCaseValue", "false"), sw.get("inputParameters"));
-        assertEquals("pb_a_if_true", cases(sw).get("true").get(0).get("taskReferenceName"));
-        assertTrue(defaultCase(sw).isEmpty());
-    }
-
-    @Test
-    void aSwitchDefaultPassedWithoutACallIsDrawnToo() {
-        List<Map<String, Object>> fragment = fragment(first(Kinds.class, Map.of("kind", "prime")));
-        assertEquals(List.of("switch_kind", "pb_done"), refs(fragment));
-        assertEquals(Map.of("switchCaseValue", "default"), fragment.get(0).get("inputParameters"));
-    }
-
-    @Test
-    void anEnumCaseIsTakenByItsConstant() {
-        List<Map<String, Object>> fragment = fragment(first(Speeds.class, Map.of("speed", "SLOW")));
-        Map<String, Object> sw = fragment.get(0);
-        assertEquals(Map.of("switchCaseValue", "SLOW"), sw.get("inputParameters"));
-        assertEquals(List.of("pb_b"), refs(cases(sw).get("SLOW")));
-        assertEquals(List.of("pb_a_if_FAST"), refs(cases(sw).get("FAST")));
-    }
-
-    /** The recording of IfElse with route a: the if took true and pb_a finished. */
-    private static Execution ifElseAfterA(String recordedCase) {
-        Map<String, Object> inCase = taskEntry("pb_a", "pb_a", Map.of("lane", "main", "n", 2));
-        Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
-        cases.put("true", "true".equals(recordedCase) ? List.of(inCase) : new ArrayList<>());
-        return execution(Map.of("route", "a"),
-                List.of(switchEntry("if_route", recordedCase, cases, "true".equals(recordedCase) ? List.of() : List.of(inCase))),
-                List.of(done("if_route", "SWITCH", 1, Map.of("selectedCase", recordedCase), null),
-                        done("pb_a", "pb_a", 2, Map.of("result", "x"), marker(2, "LEASED", 0))),
-                marker(1, "APPLIED", 1));
-    }
-
-    @Test
-    void theCallAfterAnArmEndedInAnEarlierContinuationGoesAfterTheSwitch() {
-        WorkflowSpec spec = spec(IfElse.class);
-        Replayer.Outcome out = new Replayer(spec, spec.newInstance(), ifElseAfterA("true")).process("main", 2);
-        List<Map<String, Object>> fragment = fragment(out);
-        assertEquals(List.of("pb_done"), refs(fragment));
-        assertEquals("if_route", metadata(fragment.get(0)).get("after"));
+        assertEquals(List.of("pb_a"), refs(fragment), "the code paused at the call in the arm it took");
+        assertEquals(2, metadata(fragment.get(0)).get("continuation"));
+        assertEquals("main", metadata(fragment.get(0)).get("lane"));
+        assertPlain(fragment);
+        assertEquals(List.of("pb_done"), refs(fragment(first(IfOnly.class, Map.of("route", "b")))));
+        assertEquals(List.of("pb_done"), refs(fragment(first(Kinds.class, Map.of("kind", "prime")))));
+        assertEquals(List.of("pb_b"), refs(fragment(first(Speeds.class, Map.of("speed", "SLOW")))));
     }
 
     /** The line of this file that contains the text: the source line a message should name. */
@@ -458,19 +370,21 @@ class PlainBranchesTest {
     }
 
     @Test
-    void anotherArmThanTheRecordedOneIsADivergence() throws Exception {
+    void anotherArmThanTheRecordedOneIsADivergenceAtTheCallThatDiffers() throws Exception {
+        // recorded when the if took its else arm: pb_b ran; the code now takes the true arm, pb_a
+        Execution exec = execution(Map.of("route", "a"),
+                List.of(taskEntry("pb_b", "pb_b", Map.of("lane", "main", "n", 2))),
+                List.of(done("pb_b", "pb_b", 1, Map.of("result", "y"), marker(2, "LEASED", 0))),
+                marker(1, "APPLIED", 1));
         WorkflowSpec spec = spec(IfElse.class);
         NonDeterminismException e = assertThrows(NonDeterminismException.class,
-                () -> new Replayer(spec, spec.newInstance(), ifElseAfterA("false")).process(null, 0));
-        // the line of the if itself, read from the bytecode: no call is on the stack when it is checked
-        assertTrue(e.getMessage().startsWith("The running code differs from what this execution recorded: at "
-                + "PlainBranchesTest$IfElse.run:" + lineOf("if (route.equals(\"a\"))") + " it takes the true arm of if_route, but the recording has the false arm"
-                + " there. Deploy a build that agrees with the recording;"), e.getMessage());
-        assertTrue(e.getMessage().endsWith(": look before this line for a value that is not recorded."), e.getMessage());
+                () -> new Replayer(spec, spec.newInstance(), exec).process(null, 0));
+        assertTrue(e.getMessage().contains("PlainBranchesTest$IfElse.run:" + lineOf("tasks.a(\"x\");")), e.getMessage());
+        assertTrue(e.getMessage().contains("it calls pb_a, but the recording has pb_b"), e.getMessage());
     }
 
     @Test
-    void anExecutionRecordedWithoutTheSwitchReplaysAndContinuesAsItWas() {
+    void aRecordedCallInAnArmReplaysAndTheCodeContinuesAfterIt() {
         Execution exec = execution(Map.of("route", "a"),
                 List.of(taskEntry("pb_a", "pb_a", Map.of("lane", "main", "n", 2))),
                 List.of(done("pb_a", "pb_a", 1, Map.of("result", "x"), marker(2, "LEASED", 0))),
@@ -482,7 +396,7 @@ class PlainBranchesTest {
         assertNull(metadata(fragment.get(0)).get("after"));
     }
 
-    // ------------------------------------------------------------------ an if is not a step of the recording
+    // ------------------------------------------------------------------ an if is not a step of the recording, a call is
 
     public static class Flagged {
         private final Tasks tasks;
@@ -591,17 +505,22 @@ class PlainBranchesTest {
                 marker(1, "APPLIED", 1));
     }
 
+    /** What {@link Flagged} recorded with score 80: pb_a, in the if's arm, finished. */
     private static Execution flaggedAfterA() {
-        return afterAIn(Flagged.class, Map.of("score", 80), "if_flagged", "true");
+        List<Map<String, Object>> recorded = fragment(first(Flagged.class, Map.of("score", 80)));
+        assertEquals(List.of("pb_a"), refs(recorded));
+        return execution(Map.of("score", 80), recorded,
+                List.of(done("pb_a", "pb_a", 1, Map.of("result", "x"), marker(2, "LEASED", 0))),
+                marker(1, "APPLIED", 1));
     }
 
     @Test
-    void aRenamedIfKeepsItsRecordedNameAndTheNextCallGoesAfterIt() {
+    void aRenamedConditionChangesNothing() {
         WorkflowSpec spec = spec(Renamed.class);
         Replayer.Outcome out = new Replayer(spec, spec.newInstance(), flaggedAfterA()).process("main", 2);
         List<Map<String, Object>> fragment = fragment(out);
-        assertEquals(List.of("pb_done"), refs(fragment)); // no second if for the same decision
-        assertEquals("if_flagged", metadata(fragment.get(0)).get("after"));
+        assertEquals(List.of("pb_done"), refs(fragment));
+        assertNull(metadata(fragment.get(0)).get("after"));
     }
 
     @Test
@@ -630,7 +549,7 @@ class PlainBranchesTest {
     }
 
     @Test
-    void anIfPassedAfterTheLastCallIsDrawnWhenTheCodeReturns() {
+    void anIfAfterTheLastCallLeavesNothingWhenTheCodeReturns() {
         Execution exec = execution(Map.of("route", "y"),
                 List.of(taskEntry("pb_a", "pb_a", Map.of("lane", "main", "n", 2))),
                 List.of(done("pb_a", "pb_a", 1, Map.of("result", "x"), marker(2, "LEASED", 0))),
@@ -638,35 +557,26 @@ class PlainBranchesTest {
         WorkflowSpec spec = spec(Tail.class);
         Replayer.Outcome out = new Replayer(spec, spec.newInstance(), exec).process("main", 2);
         assertEquals(true, out.output.get("done"));
-        List<Map<String, Object>> fragment = fragment(out);
-        assertEquals(List.of("if_route"), refs(fragment));
-        assertEquals(Map.of("switchCaseValue", "false"), fragment.get(0).get("inputParameters"));
+        assertEquals(List.of(), refs(fragment(out)));
     }
 
     @Test
-    void theSwitchIsInTheLoopsAroundTheIfNotThoseInsideItsArm() {
-        Map<String, Object> sw = fragment(first(LoopInArm.class, Map.of("route", "a"))).get(0);
-        assertEquals(List.of(), metadata(sw).get("loops"));
-        Map<String, Object> a = cases(sw).get("true").get(0);
-        assertEquals(1, ((List<?>) metadata(a).get("loops")).size(), "the call is inside the arm's loop");
+    void aCallInAJavaLoopInAnArmHasNoLoopTag() {
+        List<Map<String, Object>> fragment = fragment(first(LoopInArm.class, Map.of("route", "a")));
+        assertEquals(List.of("pb_a"), refs(fragment));
+        assertPlain(fragment);
     }
 
     @Test
-    void anIfInALoopIsDrawnOncePerPass() {
-        Map<String, Object> first = taskEntry("pb_a", "pb_a", Map.of("lane", "main", "n", 2));
-        Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
-        cases.put("true", List.of(first));
+    void aCallInAJavaLoopIsNumberedByItsPassAndHasNoLoopTag() {
         Execution exec = execution(Map.of("routes", List.of("a", "a")),
-                List.of(switchEntry("if_route", "true", cases, List.of())),
-                List.of(done("if_route", "SWITCH", 1, Map.of("selectedCase", "true"), null),
-                        done("pb_a", "pb_a", 2, Map.of("result", "a"), marker(2, "LEASED", 0))),
+                List.of(taskEntry("pb_a", "pb_a", Map.of("lane", "main", "n", 2))),
+                List.of(done("pb_a", "pb_a", 1, Map.of("result", "a"), marker(2, "LEASED", 0))),
                 marker(1, "APPLIED", 1));
         WorkflowSpec spec = spec(Loops.class);
         List<Map<String, Object>> fragment = fragment(new Replayer(spec, spec.newInstance(), exec).process("main", 2));
-        assertEquals(List.of("if_route_2"), refs(fragment));
-        assertEquals("if_route", metadata(fragment.get(0)).get("after"));
-        assertEquals(1, ((List<?>) metadata(fragment.get(0)).get("loops")).size(), "the if is inside the for loop");
-        assertEquals(List.of("pb_a_2"), refs(cases(fragment.get(0)).get("true")));
+        assertEquals(List.of("pb_a_2"), refs(fragment));
+        assertPlain(fragment);
     }
 
     // ------------------------------------------------------------------ in memory
@@ -843,58 +753,31 @@ class PlainBranchesTest {
     }
 
     @Test
-    void anExceptionBetweenTwoTasksMarksWhereItThrewAndPreviewsWhatWasSkipped() throws Exception {
+    void anExceptionBetweenTwoTasksLeavesTheMarkWhereItThrewAndNothingAfterIt() throws Exception {
         Replayer.Outcome out = second(Between.class, "seven");
         assertEquals(true, out.output.get("done"));
         Map<String, Object> error = (Map<String, Object>) out.output.get("error");
         assertEquals("throw", error.get("ref"));
         List<Map<String, Object>> fragment = fragment(out);
-        assertEquals(List.of("throw", "pb_b_if_no_error"), refs(fragment));
+        assertEquals(List.of("throw"), refs(fragment));
         Map<String, Object> thrown = fragment.get(0);
         assertEquals("TERMINATE", thrown.get("type"));
         assertEquals("NumberFormatException", thrown.get("name"));
-        int line = 1;
-        List<String> source = Files.readAllLines(Path.of("src/test/java/plainbranches/PlainBranchesTest.java"));
-        while (!source.get(line - 1).trim().endsWith("// THROWS_HERE")) {
-            line++;
+        assertEquals("PlainBranchesTest$Between.run:" + lineOf("// THROWS_HERE"), metadata(thrown).get("site"));
+    }
+
+    @Test
+    void anExceptionInAnArmOrAHelperOrAJavaLoopLeavesOnlyTheMark() {
+        for (Class<?> type : List.of(Guard.class, Nested.class, ThrowInLoop.class)) {
+            List<Map<String, Object>> fragment = fragment(second(type, "seven"));
+            assertEquals(List.of("throw"), refs(fragment), type.getSimpleName());
+            assertEquals("TERMINATE", fragment.get(0).get("type"));
+            assertPlain(fragment);
         }
-        assertEquals("PlainBranchesTest$Between.run:" + line, metadata(thrown).get("site"));
-        Map<String, Object> skipped = fragment.get(1);
-        assertEquals("pb_b", skipped.get("name"));
-        assertEquals(true, metadata(skipped).get("preview"));
-        assertEquals("throw", metadata(skipped).get("previewAfter"));
     }
 
     @Test
-    void anExceptionInAnArmPreviewsTheRestOfTheArmThenWhatFollowsTheIfNotTheOtherArm() {
-        List<Map<String, Object>> fragment = fragment(second(Guard.class, "seven"));
-        // the if the code threw inside is drawn, the mark and the rest of that arm in its case
-        assertEquals(List.of("if_startsWith", "pb_done_if_no_error"), refs(fragment));
-        Map<String, Object> sw = fragment.get(0);
-        assertEquals(Map.of("switchCaseValue", "true"), sw.get("inputParameters"));
-        assertEquals(List.of("throw", "pb_b_if_no_error"), refs(cases(sw).get("true")));
-        assertEquals(List.of("pb_b_if_false"), refs(defaultCase(sw)), "the other arm is previewed as an untaken arm");
-    }
-
-    @Test
-    void anExceptionInAHelperPreviewsTheRestOfTheHelperThenOfTheWorkflow() {
-        List<Map<String, Object>> fragment = fragment(second(Nested.class, "x"));
-        assertEquals(List.of("throw", "pb_b_if_no_error", "pb_done_if_no_error"), refs(fragment));
-    }
-
-    @Test
-    void theMarkOfAnExceptionInALoopIsInThatLoopLikeTheIfItThrewInside() {
-        List<Map<String, Object>> fragment = fragment(second(ThrowInLoop.class, "seven"));
-        Map<String, Object> sw = fragment.get(0);
-        List<?> loops = (List<?>) metadata(sw).get("loops");
-        assertEquals(1, loops.size(), "the if is inside the for loop");
-        Map<String, Object> thrown = cases(sw).get("true").get(0);
-        assertEquals("TERMINATE", thrown.get("type"));
-        assertEquals(loops, metadata(thrown).get("loops"), "the mark is where the code threw: in the loop");
-    }
-
-    @Test
-    void aReplayOfTheFailedExecutionFindsTheMarkAndItsPreviews() {
+    void aReplayOfTheFailedExecutionFindsTheMark() {
         Replayer.Outcome out = second(Between.class, "seven");
         List<Map<String, Object>> defs = new ArrayList<>();
         defs.add(taskEntry("pb_a", "pb_a", Map.of("lane", "main", "n", 2)));

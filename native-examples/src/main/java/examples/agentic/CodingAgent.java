@@ -70,7 +70,7 @@ import static org.conductoross.conductor.sdk.Conductor.task;
  */
 public class CodingAgent {
 
-    static final String MODEL = "litellm/coder";
+    static final String MODEL = "anthropic/claude-sonnet-5-5";
     static final int MAX_TURNS = 12;
 
     /** What to build, the branch to push it to, and the model to write it ("provider/model"). */

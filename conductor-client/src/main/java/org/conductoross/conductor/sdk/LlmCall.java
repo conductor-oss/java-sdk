@@ -27,6 +27,10 @@ import org.conductoross.conductor.sdk.Functions.Fn0;
 import org.conductoross.conductor.sdk.Functions.Fn1;
 import org.conductoross.conductor.sdk.Functions.Fn2;
 import org.conductoross.conductor.sdk.Functions.Fn3;
+import org.conductoross.conductor.sdk.Functions.Proc0;
+import org.conductoross.conductor.sdk.Functions.Proc1;
+import org.conductoross.conductor.sdk.Functions.Proc2;
+import org.conductoross.conductor.sdk.Functions.Proc3;
 import org.conductoross.conductor.sdk.internal.Command;
 import org.conductoross.conductor.sdk.internal.Engine;
 import org.conductoross.conductor.sdk.internal.Entries;
@@ -216,6 +220,22 @@ public final class LlmCall {
         }
 
         public static <T, A, B, C, R> Tool of(Fn3<T, A, B, C, R> task, String description) {
+            return ofMethod(task, description);
+        }
+
+        public static <T> Tool of(Proc0<T> task, String description) {
+            return ofMethod(task, description);
+        }
+
+        public static <T, A> Tool of(Proc1<T, A> task, String description) {
+            return ofMethod(task, description);
+        }
+
+        public static <T, A, B> Tool of(Proc2<T, A, B> task, String description) {
+            return ofMethod(task, description);
+        }
+
+        public static <T, A, B, C> Tool of(Proc3<T, A, B, C> task, String description) {
             return ofMethod(task, description);
         }
 

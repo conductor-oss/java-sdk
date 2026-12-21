@@ -58,6 +58,12 @@ class TaskStubsTest {
             return id;
         }
 
+        @WorkerTask("stub_pack")
+        public String pack(
+                @InputParam("count") int count, @InputParam("warehouse") String warehouse, @InputParam("label") String label) {
+            return warehouse;
+        }
+
         public String helper() {
             return "not a task";
         }
@@ -88,6 +94,34 @@ class TaskStubsTest {
         @Workflow(name = "stub_each")
         public List<String> run(Order order) {
             return Conductor.forEach("ship_each", List.of("a", "b"), tasks::ship2);
+        }
+    }
+
+    public static class EachOfAVoidTask {
+        private final Tasks tasks;
+
+        public EachOfAVoidTask(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "stub_each_void")
+        public String run(Order order) {
+            Conductor.forEach("ship_void_each", List.of("a", "b"), tasks::ship);
+            return "done";
+        }
+    }
+
+    public static class EachByLambda {
+        private final Tasks tasks;
+
+        public EachByLambda(Tasks tasks) {
+            this.tasks = tasks;
+        }
+
+        @Workflow(name = "stub_each_lambda")
+        public List<String> run(Order order) {
+            String warehouse = order.item();
+            return Conductor.forEach("pack_each", List.of(1, 2), n -> tasks.pack(n, warehouse, "fragile"));
         }
     }
 
@@ -147,6 +181,31 @@ class TaskStubsTest {
         CodeReader.Loop loop = (CodeReader.Loop) CodeReader.read(EachByStub.class.getMethod("run", Order.class)).get(0);
         assertEquals("ship_each", loop.name());
         assertEquals("stub_ship2", ((CodeReader.Call) loop.body().get(0)).command().name);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void forEachRunsATaskThatReturnsNothing() throws Exception {
+        Map<String, Object> loop = firstFragment(EachOfAVoidTask.class).get(0);
+        Map<String, Object> each = ((List<Map<String, Object>>) loop.get("loopOver")).get(0);
+        assertEquals("stub_ship", each.get("name"));
+        assertEquals(Map.of("id", "${ship_void_each.output.loopItem}"), each.get("inputParameters"));
+        CodeReader.Loop drawn = (CodeReader.Loop) CodeReader.read(EachOfAVoidTask.class.getMethod("run", Order.class)).get(0);
+        assertEquals("stub_ship", ((CodeReader.Call) drawn.body().get(0)).command().name);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void forEachRunsTheTaskALambdaCallsWithTheItemAndWhatTheLambdaCaptured() throws Exception {
+        Map<String, Object> loop = firstFragment(EachByLambda.class).get(0);
+        Map<String, Object> each = ((List<Map<String, Object>>) loop.get("loopOver")).get(0);
+        assertEquals("stub_pack", each.get("name"));
+        assertEquals(
+                Map.of("count", "${pack_each.output.loopItem}", "warehouse", "book", "label", "fragile"),
+                each.get("inputParameters"));
+        CodeReader.Loop drawn = (CodeReader.Loop) CodeReader.read(EachByLambda.class.getMethod("run", Order.class)).get(0);
+        assertEquals("pack_each", drawn.name());
+        assertEquals("stub_pack", ((CodeReader.Call) drawn.body().get(0)).command().name);
     }
 
     @Test

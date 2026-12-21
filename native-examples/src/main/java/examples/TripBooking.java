@@ -111,6 +111,8 @@ public class TripBooking {
             TripBooking tripBooking = conductor.workflowStub(TripBooking.class);
             WorkflowHandle<Itinerary> run = conductor.start(() -> tripBooking.book(new Trip("ana", "lisbon", 3)));
             System.out.println("execution: " + run.workflowId());
+            // this process hosts the workflow and its tasks: it waits for the trip before it stops
+            System.out.println("itinerary: " + run.result(Duration.ofMinutes(2)));
         } finally {
             client.shutdown();
         }

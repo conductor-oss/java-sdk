@@ -31,6 +31,11 @@ import org.conductoross.conductor.sdk.Functions.Fn1;
 import org.conductoross.conductor.sdk.Functions.Fn2;
 import org.conductoross.conductor.sdk.Functions.Fn3;
 import org.conductoross.conductor.sdk.Functions.Fn4;
+import org.conductoross.conductor.sdk.Functions.Proc0;
+import org.conductoross.conductor.sdk.Functions.Proc1;
+import org.conductoross.conductor.sdk.Functions.Proc2;
+import org.conductoross.conductor.sdk.Functions.Proc3;
+import org.conductoross.conductor.sdk.Functions.Proc4;
 import org.conductoross.conductor.sdk.LlmCall;
 import org.conductoross.conductor.sdk.Workers;
 import org.conductoross.conductor.sdk.WorkflowHandle;
@@ -390,6 +395,11 @@ public final class DurableTestEnvironment implements AutoCloseable {
             case Fn2 f -> conductor.attach(f, workflowId);
             case Fn3 f -> conductor.attach(f, workflowId);
             case Fn4 f -> conductor.attach(f, workflowId);
+            case Proc0 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
+            case Proc1 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
+            case Proc2 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
+            case Proc3 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
+            case Proc4 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
             default -> throw new IllegalArgumentException("not a workflow method reference: " + workflow);
         };
     }
@@ -648,6 +658,31 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return startRun(workflow, new Object[] {a, b, c, d});
     }
 
+    /** Starts a workflow that returns nothing. */
+    public <T> TestRun<Void> start(Proc0<T> workflow) {
+        return startRun(workflow, new Object[0]);
+    }
+
+    /** Starts a workflow that returns nothing. */
+    public <T, A> TestRun<Void> start(Proc1<T, A> workflow, A input) {
+        return startRun(workflow, new Object[] {input});
+    }
+
+    /** Starts a workflow that returns nothing. */
+    public <T, A, B> TestRun<Void> start(Proc2<T, A, B> workflow, A a, B b) {
+        return startRun(workflow, new Object[] {a, b});
+    }
+
+    /** Starts a workflow that returns nothing. */
+    public <T, A, B, C> TestRun<Void> start(Proc3<T, A, B, C> workflow, A a, B b, C c) {
+        return startRun(workflow, new Object[] {a, b, c});
+    }
+
+    /** Starts a workflow that returns nothing. */
+    public <T, A, B, C, D> TestRun<Void> start(Proc4<T, A, B, C, D> workflow, A a, B b, C c, D d) {
+        return startRun(workflow, new Object[] {a, b, c, d});
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     private <R> TestRun<R> startRun(java.io.Serializable workflow, Object[] args) {
         Method method = MethodRefs.resolve(workflow);
@@ -668,6 +703,11 @@ public final class DurableTestEnvironment implements AutoCloseable {
                 case Fn2 f -> conductor.start(f, args[0], args[1]);
                 case Fn3 f -> conductor.start(f, args[0], args[1], args[2]);
                 case Fn4 f -> conductor.start(f, args[0], args[1], args[2], args[3]);
+                case Proc0 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f);
+                case Proc1 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f, args[0]);
+                case Proc2 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f, args[0], args[1]);
+                case Proc3 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f, args[0], args[1], args[2]);
+                case Proc4 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f, args[0], args[1], args[2], args[3]);
                 default -> throw new IllegalArgumentException("not a workflow method reference: " + workflow);
             };
             return new TestRun<>(this, type, method, args, handle, workflow);

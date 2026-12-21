@@ -129,7 +129,7 @@ type, continuations applied, bootstrap state while pending, handler run). A run 
 `reasonForIncompletion` starts with `diverged: `; the held step sits after the task whose marker
 is leased. There are
 no hidden tasks to fold. `metadata.site = "Class.method:line"` on every entry gives the source
-line. A SWITCH emitted by `switchOn` or drawn for a plain if or switch uses the evaluator
+line. A SWITCH emitted by `switchOn` (a plain if or switch is code and emits none) uses the evaluator
 `native-code`, which reads the case the code took from `switchCaseValue`; `SwitchTaskMapper`
 records `selectedCase` and `evaluationResult`;
 `ui-next`'s switch mapper (`src/components/features/flow/nodes/mapper/switch.ts`) draws every
@@ -138,12 +138,15 @@ preview entries the SDK puts in untaken cases (`metadata.preview: true`, `<base>
 ordinary definition entries to the server, validated like any other and never scheduled; neither
 the server nor `ui-next` reads `metadata.preview`.
 
-The execution diagram is drawn from the graph the code had at start
-(`workflowDefinition.metadata.native.graph`, in the shape of a definition's `tasks`), with the
-standard diagram code: `ui-next` uses the graph as the definition's tasks, puts each task on the
-entry its `metadata.graphRef` names (in a loop, the iteration `metadata.passes` gives) and adds a
-`DO_WHILE` task for each loop the code ran. A task with `graphRef: null` is listed and not drawn.
-There is no native-specific drawing code.
+The execution diagram is drawn from the run list, the execution's own `workflowDefinition.tasks`,
+with the standard diagram code. When the execution is fetched, `ui-next` puts the entries a loop
+of the code made (`metadata.loops`, from `doWhile` or a `forEach` whose body is code) in a
+`DO_WHILE` named after the loop, each task in the iteration its `metadata.passes` gives, and adds
+a `DO_WHILE` task for the loop, with an iteration per pass (per item, `metadata.loopItems`, for a
+`forEach`). The server sets such a task's `parentTaskReferenceName` to the loop, and a `DO_WHILE`
+whose tasks name it as their parent draws, in the iteration selected, only the tasks that ran in
+it. `metadata.native.graph` is not read by the UI. Past that one step at fetch
+(`nativeGraph.ts`), the execution is drawn by the same code as any other.
 
 ### B6. Per-execution time scale for WAIT (removed)
 

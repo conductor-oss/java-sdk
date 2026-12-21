@@ -292,7 +292,7 @@ class StartedDefinitionTest {
         try (Workers second = build(IfOtherTask.class)) {
             handle.completeTask("gate", "go", WAIT);
             String reason = heldReason(handle);
-            assertTrue(reason.contains("sd_b") && reason.contains("sd_c") && reason.contains("in case"), reason);
+            assertTrue(reason.contains("sd_b") && reason.contains("sd_c"), reason);
         }
     }
 

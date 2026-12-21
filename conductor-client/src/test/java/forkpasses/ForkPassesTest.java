@@ -34,11 +34,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Lanes are a fork where the code starts them: in a loop, a fork in each pass, drawn in the loop.
- * Lanes a pass leaves running for a join after the loop are drawn joined there, and run as
- * branches of a fork around the loop, so the passes run side by side and the join waits for every
- * lane; lanes started and joined in one pass are a fork and JOIN in that pass. Every entry the code emits names the
- * graph entry it runs.
+ * Lanes started in a loop, as {@code specs/native-workflows/02-protocol.md} lowers them. Running:
+ * lanes still running at the next durable call are one FORK_JOIN with a branch per lane, and a
+ * {@code join} there is its JOIN, which waits for them ("async x2 then join"); each lane's entries
+ * stay in its branch (paths rule P4). Drawn (§ Discovery): the code does not join the lanes next in
+ * the loop, so the fork in the loop has a JOIN that does not wait, and the later {@code join} is a
+ * JOIN of its own, with {@code waitForFork}. Lanes started and joined in one pass are a fork and
+ * JOIN in that pass. A Java loop is code: its lanes are the same fork, with no loop around it.
  */
 class ForkPassesTest {
 
@@ -138,9 +140,9 @@ class ForkPassesTest {
 
     private static String shape(WorkflowTask e) {
         Map<String, Object> m = e.getMetadata();
-        String out = e.getTaskReferenceName() + " " + e.getType() + " -> " + m.get("graphRef");
+        String out = e.getTaskReferenceName() + " " + e.getType();
         for (List<WorkflowTask> branch : e.getForkTasks()) {
-            out += " " + branch.stream().map(t -> t.getTaskReferenceName() + "->" + t.getMetadata().get("graphRef")).toList();
+            out += " " + branch.stream().map(WorkflowTask::getTaskReferenceName).toList();
         }
         return out;
     }
@@ -163,36 +165,32 @@ class ForkPassesTest {
     }
 
     /**
-     * The lanes of each pass are a fork, drawn in the loop, and the code's join after the loop is
-     * drawn there. When the code runs, the forks of the passes are branches of a fork around the
-     * loop, each with the JOIN the engine needs after a fork, so the passes run side by side; the
-     * code's join is that fork's JOIN and completes only after every lane. The fork around the
-     * loop and the passes' JOINs run no graph entry.
+     * The lanes of every pass are branches of one fork, since the code does nothing durable until
+     * its join after the loop, and that fork's JOIN is the code's join: it waits for every lane.
+     * In a doWhile, each lane's entries are tagged with the pass that started it; a Java loop is
+     * code and tags nothing.
      */
     private static void assertAForkInEachPass(DurableTestEnvironment server, String workflowId, String loop) {
         List<WorkflowTask> entries = entries(server, workflowId);
         assertEquals(List.of(
-                        "fork_passes FORK_JOIN -> null [fork->fork, fork_join->null]"
-                                + " [fork_2->fork, fork_2_join->null] [fork_3->fork, fork_3_join->null]",
-                        "join JOIN -> join"),
+                        "fork FORK_JOIN [fp_take, fp_give] [fp_take_2, fp_give_2] [fp_take_3, fp_give_3]",
+                        "fork_join JOIN"),
                 entries.stream().map(ForkPassesTest::shape).toList());
         for (int pass = 1; pass <= 3; pass++) {
-            WorkflowTask passFork = entries.get(0).getForkTasks().get(pass - 1).get(0);
-            assertEquals(List.of(pass), passFork.getMetadata().get("passes"));
-            assertEquals(List.of(pass == 1 ? "fp_take" : "fp_take_" + pass, pass == 1 ? "fp_give" : "fp_give_" + pass),
-                    passFork.getForkTasks().get(0).stream().map(WorkflowTask::getTaskReferenceName).toList());
+            WorkflowTask take = entries.get(0).getForkTasks().get(pass - 1).get(0);
+            assertEquals(loop == null ? null : List.of(pass), take.getMetadata().get("passes"), take.getTaskReferenceName());
+            assertEquals(loop == null ? null : List.of(loop), take.getMetadata().get("loops"), take.getTaskReferenceName());
         }
         // the code's join completes after every lane
         Map<String, Long> ended = new java.util.HashMap<>();
         new WorkflowClient(server.conductor().client()).getWorkflow(workflowId, true).getTasks()
                 .forEach(t -> ended.put(t.getReferenceTaskName(), t.getEndTime()));
         for (String give : List.of("fp_give", "fp_give_2", "fp_give_3")) {
-            assertTrue(ended.get("join") >= ended.get(give), give + " ended after the join");
+            assertTrue(ended.get("fork_join") >= ended.get(give), give + " ended after the join");
         }
-        // a for loop is named after its line, as the running code names it
-        String named = String.valueOf(((List<?>) entries.get(0).getForkTasks().get(0).get(0).getMetadata().get("loops")).get(0));
-        assertTrue(named.startsWith(loop), named);
-        assertEquals(List.of(named + " DO_WHILE [fork FORK_JOIN [fp_take, fp_give]]", "join JOIN on [fp_give]"),
+        assertEquals(loop == null
+                        ? List.of("fork FORK_JOIN [fp_take, fp_give]", "fork_join JOIN on [fp_give]")
+                        : List.of(loop + " DO_WHILE [fork FORK_JOIN [fp_take, fp_give], fork_join JOIN]", "join JOIN on [fp_give]"),
                 graph(server, workflowId).stream().map(ForkPassesTest::drawn).toList());
     }
 
@@ -207,12 +205,12 @@ class ForkPassesTest {
     }
 
     @Test
-    void lanesStartedOnEachPassOfAJavaLoopAreAForkInEachPass() {
+    void lanesStartedOnEachPassOfAJavaLoopAreOneForkWithNoLoop() {
         try (DurableTestEnvironment server = DurableTestEnvironment.inMemoryServer().workflows(InFor.class)
                 .tasks(new Tasks())) {
             var handle = server.conductor().start(InFor::run);
             assertEquals(60, handle.result(Duration.ofSeconds(30)));
-            assertAForkInEachPass(server, handle.workflowId(), "InFor_loop_");
+            assertAForkInEachPass(server, handle.workflowId(), null);
         }
     }
 
@@ -223,10 +221,10 @@ class ForkPassesTest {
             var handle = server.conductor().start(JoinedInPass::run);
             assertEquals(1 + 10 + 2 + 20, handle.result(Duration.ofSeconds(30)));
             assertEquals(List.of(
-                            "fork FORK_JOIN -> fork [fp_take->fp_take] [fp_give->fp_give]",
-                            "fork_join JOIN -> fork_join",
-                            "fork_2 FORK_JOIN -> fork [fp_take_2->fp_take] [fp_give_2->fp_give]",
-                            "fork_2_join JOIN -> fork_join"),
+                            "fork FORK_JOIN [fp_take] [fp_give]",
+                            "fork_join JOIN",
+                            "fork_2 FORK_JOIN [fp_take_2] [fp_give_2]",
+                            "fork_2_join JOIN"),
                     entries(server, handle.workflowId()).stream().map(ForkPassesTest::shape).toList());
             assertEquals(List.of("fp_pairs DO_WHILE [fork FORK_JOIN [fp_take] [fp_give], fork_join JOIN on [fp_take, fp_give]]"),
                     graph(server, handle.workflowId()).stream().map(ForkPassesTest::drawn).toList());

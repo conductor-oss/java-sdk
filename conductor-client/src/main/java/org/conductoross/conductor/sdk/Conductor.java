@@ -19,6 +19,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +49,11 @@ import org.conductoross.conductor.sdk.Functions.Fn2;
 import org.conductoross.conductor.sdk.Functions.Fn3;
 import org.conductoross.conductor.sdk.Functions.Fn4;
 import org.conductoross.conductor.sdk.Functions.Pred;
+import org.conductoross.conductor.sdk.Functions.Proc0;
+import org.conductoross.conductor.sdk.Functions.Proc1;
+import org.conductoross.conductor.sdk.Functions.Proc2;
+import org.conductoross.conductor.sdk.Functions.Proc3;
+import org.conductoross.conductor.sdk.Functions.Proc4;
 import org.conductoross.conductor.sdk.Functions.VoidWorkflowCall;
 import org.conductoross.conductor.sdk.Functions.WorkflowCall;
 import org.conductoross.conductor.sdk.internal.ActionCase;
@@ -56,6 +62,7 @@ import org.conductoross.conductor.sdk.internal.Command;
 import org.conductoross.conductor.sdk.internal.Engine;
 import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.internal.Json;
+import org.conductoross.conductor.sdk.internal.LambdaCalls;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
 import org.conductoross.conductor.sdk.internal.TaskStubs;
 import org.conductoross.conductor.sdk.internal.WorkflowSpec;
@@ -143,6 +150,14 @@ public final class Conductor implements AutoCloseable {
         return (T) Engine.current().once(name, supplier);
     }
 
+    /** Runs the action here, once: a re-run does not run it again. */
+    public static void once(String name, Runnable action) {
+        Engine.current().once(name, () -> {
+            action.run();
+            return true;
+        });
+    }
+
     /** The current time, recorded so that a re-run sees the same instant. */
     public static Instant now() {
         return Engine.current().now();
@@ -183,6 +198,14 @@ public final class Conductor implements AutoCloseable {
         return Engine.current().async(body);
     }
 
+    /** As {@link #async(Supplier)}, for a branch that returns nothing: its future's value is {@code null}. */
+    public static Future<Void> async(Runnable body) {
+        return Engine.current().async(() -> {
+            body.run();
+            return null;
+        });
+    }
+
     /**
      * Waits for the given branches and everything they started, then throws the first failure
      * among them, in the order given, as the branch threw it (a {@link TaskFailure}, say).
@@ -212,6 +235,21 @@ public final class Conductor implements AutoCloseable {
 
     public static <I, R> List<R> fanOut(List<I> items, Function<I, R> body) {
         return fanOut("fanout", items, body);
+    }
+
+    /**
+     * As {@link #fanOut}, for a body that returns nothing, such as {@code fanOutEach("process",
+     * items, item -> process(item))}: runs it once per item, in parallel, and waits for them all.
+     */
+    public static <I> void fanOutEach(String name, List<I> items, Functions.ItemAction<I> body) {
+        Engine.current().fanOut(name, new ArrayList<>(items), item -> {
+            body.accept(item);
+            return null;
+        });
+    }
+
+    public static <I> void fanOutEach(List<I> items, Functions.ItemAction<I> body) {
+        fanOutEach("fanout", items, body);
     }
 
     // ------------------------------------------------------------------ control flow helpers
@@ -341,24 +379,49 @@ public final class Conductor implements AutoCloseable {
 
     /**
      * Runs a task once per item, one after another, on the server (a DO_WHILE over the items),
-     * and returns the results in order. The code is woken once, when all items are done. The task
-     * is named through a stub, as the rest of the workflow calls it: {@code forEach("labels",
-     * items, tasks::labelItem)}; the stub is not called. The task method takes the item as its
-     * only parameter. For items in parallel, use {@link #fanOut}.
+     * and returns the results in order (a task that returns nothing gives {@code null} for each).
+     * The code is woken once, when all items are done. The task is a method reference, such as
+     * {@code forEach("process", items, this::process)} for a task that takes the item as its only
+     * parameter, or a lambda whose body is one task call, such as {@code forEach("deposits",
+     * amounts, amount -> deposit(amount, toAccount, txnId))}: each argument is the item, a value
+     * computed before {@code forEach}, or a constant; the task runs on the server for each item.
+     * Any other body, such as one with an {@code if}, several calls or a computed argument, runs as
+     * a loop of the code, as {@link #doWhile} does: the body runs here once per item, in order, and
+     * the execution draws a DO_WHILE named {@code name} with one iteration per item, each showing
+     * the tasks its item's pass called; it returns a list of nulls. For items in parallel, use
+     * {@link #fanOut}.
      *
      * <p>The items are read once, here: {@code @Signal} and {@code @Update} handlers and
      * {@code @Variable} changes made later do not reach the loop, and a {@code @Query} sees the
      * values from when the loop started.
      */
     @SuppressWarnings("unchecked")
-    public static <I, R> List<R> forEach(String name, List<I> items, Functions.TaskOf<I, R> task) {
-        Command command = TaskStubs.taskCommand(MethodRefs.resolve(task), new Object[] {null});
-        String itemParameter = command.input.keySet().iterator().next();
-        command.input.clear();
+    public static <I, R> List<R> forEach(String name, List<I> items, Functions.ItemTask<I> task) {
+        LambdaCalls.ItemCall call = LambdaCalls.item(task);
+        if (call == null) {
+            // a body that is code: a loop of the code, as doWhile is, one pass per item
+            CodeLoops.Named loop = CodeLoops.enter(name, task);
+            loop.items(items.size());
+            try {
+                for (int k = 0; k < items.size(); k++) {
+                    if (k > 0) {
+                        loop.nextPass();
+                    }
+                    task.apply(items.get(k));
+                }
+            } finally {
+                loop.leaveFrameless();
+            }
+            loop.leave();
+            return new ArrayList<>(Collections.nCopies(items.size(), null));
+        }
+        Command command = TaskStubs.taskCommand(call.task(), call.args());
+        String itemParameter = MethodRefs.taskParameterNames(call.task())[call.item()];
+        command.input.remove(itemParameter);
         return (List<R>) (List<?>) Engine.current().forEach(name, new ArrayList<>(items), command, itemParameter);
     }
 
-    public static <I, R> List<R> forEach(List<I> items, Functions.TaskOf<I, R> task) {
+    public static <I, R> List<R> forEach(List<I> items, Functions.ItemTask<I> task) {
         return forEach("for_each", items, task);
     }
 
@@ -386,9 +449,9 @@ public final class Conductor implements AutoCloseable {
      * A loop the execution shows as one, named: runs {@code body}, then runs it again while {@code
      * condition} holds, as a Java {@code do}-{@code while} does. The body is ordinary workflow code:
      * it may call tasks, branch, fork, start sub workflows and loop again, and each call wakes the
-     * code as usual. The execution diagram draws the calls as one loop named {@code name}, with a run
-     * for each pass, as it draws a plain Java loop, which is read from the compiled code; this one is
-     * named by the code instead.
+     * code as usual. The execution diagram draws the calls as one loop named {@code name}, with an
+     * iteration for each pass showing the tasks that ran in it. A plain Java loop is code and draws
+     * nothing of its own: only its calls.
      *
      * <pre>{@code
      * doWhile("poll_shipment", () -> {
@@ -463,6 +526,31 @@ public final class Conductor implements AutoCloseable {
         return child(MethodRefs.resolve(workflow), new Object[] {a, b, c, d});
     }
 
+    /** Runs a {@code @Workflow} method that takes no input that returns nothing as a child workflow and waits for it to finish. */
+    public static <T> void child(Proc0<T> workflow) {
+        child(MethodRefs.resolve(workflow), new Object[0]);
+    }
+
+    /** Runs a {@code @Workflow} method that returns nothing as a child workflow and waits for it to finish. */
+    public static <T, A> void child(Proc1<T, A> workflow, A input) {
+        child(MethodRefs.resolve(workflow), new Object[] {input});
+    }
+
+    /** Runs a {@code @Workflow} method of two parameters that returns nothing as a child workflow and waits for it to finish. */
+    public static <T, A, B> void child(Proc2<T, A, B> workflow, A a, B b) {
+        child(MethodRefs.resolve(workflow), new Object[] {a, b});
+    }
+
+    /** Runs a {@code @Workflow} method of three parameters that returns nothing as a child workflow and waits for it to finish. */
+    public static <T, A, B, C> void child(Proc3<T, A, B, C> workflow, A a, B b, C c) {
+        child(MethodRefs.resolve(workflow), new Object[] {a, b, c});
+    }
+
+    /** Runs a {@code @Workflow} method of four parameters that returns nothing as a child workflow and waits for it to finish. */
+    public static <T, A, B, C, D> void child(Proc4<T, A, B, C, D> workflow, A a, B b, C c, D d) {
+        child(MethodRefs.resolve(workflow), new Object[] {a, b, c, d});
+    }
+
     @SuppressWarnings("unchecked")
     private static <R> R child(Method method, Object[] args) {
         WorkflowSpec spec = WorkflowSpec.forMethod(method);
@@ -497,6 +585,31 @@ public final class Conductor implements AutoCloseable {
 
     /** Starts a {@code @Workflow} method of four parameters as an independent execution and does not wait. */
     public static <T, A, B, C, D, R> void startWorkflow(Fn4<T, A, B, C, D, R> workflow, A a, B b, C c, D d) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[] {a, b, c, d});
+    }
+
+    /** Starts a {@code @Workflow} method that takes no input that returns nothing as an independent execution and does not wait. */
+    public static <T> void startWorkflow(Proc0<T> workflow) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[0]);
+    }
+
+    /** Starts a {@code @Workflow} method that returns nothing as an independent execution and does not wait. */
+    public static <T, A> void startWorkflow(Proc1<T, A> workflow, A input) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[] {input});
+    }
+
+    /** Starts a {@code @Workflow} method of two parameters that returns nothing as an independent execution and does not wait. */
+    public static <T, A, B> void startWorkflow(Proc2<T, A, B> workflow, A a, B b) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[] {a, b});
+    }
+
+    /** Starts a {@code @Workflow} method of three parameters that returns nothing as an independent execution and does not wait. */
+    public static <T, A, B, C> void startWorkflow(Proc3<T, A, B, C> workflow, A a, B b, C c) {
+        startWorkflow(MethodRefs.resolve(workflow), new Object[] {a, b, c});
+    }
+
+    /** Starts a {@code @Workflow} method of four parameters that returns nothing as an independent execution and does not wait. */
+    public static <T, A, B, C, D> void startWorkflow(Proc4<T, A, B, C, D> workflow, A a, B b, C c, D d) {
         startWorkflow(MethodRefs.resolve(workflow), new Object[] {a, b, c, d});
     }
 
@@ -709,6 +822,31 @@ public final class Conductor implements AutoCloseable {
         return newExecution(workflow).start(a, b, c, d);
     }
 
+    /** Starts an execution of a {@code @Workflow} method that takes no input that returns nothing. */
+    public <T> WorkflowHandle<Void> start(Proc0<T> workflow) {
+        return newExecution(workflow).start();
+    }
+
+    /** Starts an execution of a {@code @Workflow} method that returns nothing. */
+    public <T, A> WorkflowHandle<Void> start(Proc1<T, A> workflow, A input) {
+        return newExecution(workflow).start(input);
+    }
+
+    /** Starts an execution of a {@code @Workflow} method of two parameters that returns nothing. */
+    public <T, A, B> WorkflowHandle<Void> start(Proc2<T, A, B> workflow, A a, B b) {
+        return newExecution(workflow).start(a, b);
+    }
+
+    /** Starts an execution of a {@code @Workflow} method of three parameters that returns nothing. */
+    public <T, A, B, C> WorkflowHandle<Void> start(Proc3<T, A, B, C> workflow, A a, B b, C c) {
+        return newExecution(workflow).start(a, b, c);
+    }
+
+    /** Starts an execution of a {@code @Workflow} method of four parameters that returns nothing. */
+    public <T, A, B, C, D> WorkflowHandle<Void> start(Proc4<T, A, B, C, D> workflow, A a, B b, C c, D d) {
+        return newExecution(workflow).start(a, b, c, d);
+    }
+
     /**
      * A stub of a workflow class, to start its workflows by calling their methods. A call starts an
      * execution on the server, waits for it to finish and returns its result:
@@ -876,6 +1014,31 @@ public final class Conductor implements AutoCloseable {
         return new StartBuilder4<>(this, MethodRefs.resolve(workflow));
     }
 
+    /** A new execution, of a workflow that takes no input that returns nothing, with start options. */
+    public <T> StartBuilder<Void, Void> newExecution(Proc0<T> workflow) {
+        return new StartBuilder<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** A new execution, of a workflow that returns nothing, with start options. */
+    public <T, A> StartBuilder<A, Void> newExecution(Proc1<T, A> workflow) {
+        return new StartBuilder<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** A new execution, of a workflow of two parameters that returns nothing, with start options. */
+    public <T, A, B> StartBuilder2<A, B, Void> newExecution(Proc2<T, A, B> workflow) {
+        return new StartBuilder2<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** A new execution, of a workflow of three parameters that returns nothing, with start options. */
+    public <T, A, B, C> StartBuilder3<A, B, C, Void> newExecution(Proc3<T, A, B, C> workflow) {
+        return new StartBuilder3<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** A new execution, of a workflow of four parameters that returns nothing, with start options. */
+    public <T, A, B, C, D> StartBuilder4<A, B, C, D, Void> newExecution(Proc4<T, A, B, C, D> workflow) {
+        return new StartBuilder4<>(this, MethodRefs.resolve(workflow));
+    }
+
     /** Starts an execution and waits for its result. */
     public <T, A, R> R execute(Fn1<T, A, R> workflow, A input, Duration timeout) {
         return start(workflow, input).result(timeout);
@@ -899,6 +1062,31 @@ public final class Conductor implements AutoCloseable {
     /** Starts an execution of a workflow of four parameters and waits for its result. */
     public <T, A, B, C, D, R> R execute(Fn4<T, A, B, C, D, R> workflow, A a, B b, C c, D d, Duration timeout) {
         return start(workflow, a, b, c, d).result(timeout);
+    }
+
+    /** Starts an execution of a workflow that takes no input that returns nothing and waits for it to finish. */
+    public <T> void execute(Proc0<T> workflow, Duration timeout) {
+        start(workflow).result(timeout);
+    }
+
+    /** Starts an execution of a workflow that returns nothing and waits for it to finish. */
+    public <T, A> void execute(Proc1<T, A> workflow, A input, Duration timeout) {
+        start(workflow, input).result(timeout);
+    }
+
+    /** Starts an execution of a workflow of two parameters that returns nothing and waits for it to finish. */
+    public <T, A, B> void execute(Proc2<T, A, B> workflow, A a, B b, Duration timeout) {
+        start(workflow, a, b).result(timeout);
+    }
+
+    /** Starts an execution of a workflow of three parameters that returns nothing and waits for it to finish. */
+    public <T, A, B, C> void execute(Proc3<T, A, B, C> workflow, A a, B b, C c, Duration timeout) {
+        start(workflow, a, b, c).result(timeout);
+    }
+
+    /** Starts an execution of a workflow of four parameters that returns nothing and waits for it to finish. */
+    public <T, A, B, C, D> void execute(Proc4<T, A, B, C, D> workflow, A a, B b, C c, D d, Duration timeout) {
+        start(workflow, a, b, c, d).result(timeout);
     }
 
     /**
@@ -929,6 +1117,31 @@ public final class Conductor implements AutoCloseable {
         return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
     }
 
+    /** Searches for the executions of a workflow that takes no input that returns nothing. */
+    public <T> WorkflowSearch<Void> search(Proc0<T> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** Searches for the executions of a workflow that returns nothing. */
+    public <T, A> WorkflowSearch<Void> search(Proc1<T, A> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** Searches for the executions of a workflow of two parameters that returns nothing. */
+    public <T, A, B> WorkflowSearch<Void> search(Proc2<T, A, B> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** Searches for the executions of a workflow of three parameters that returns nothing. */
+    public <T, A, B, C> WorkflowSearch<Void> search(Proc3<T, A, B, C> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
+    /** Searches for the executions of a workflow of four parameters that returns nothing. */
+    public <T, A, B, C, D> WorkflowSearch<Void> search(Proc4<T, A, B, C, D> workflow) {
+        return new WorkflowSearch<>(this, MethodRefs.resolve(workflow));
+    }
+
     /** Attaches to an existing execution of a {@code @Workflow} method. */
     public <T, A, R> WorkflowHandle<R> attach(Fn1<T, A, R> workflow, String workflowId) {
         return attach(MethodRefs.resolve(workflow), workflowId);
@@ -951,6 +1164,31 @@ public final class Conductor implements AutoCloseable {
 
     /** Attaches to an existing execution of a {@code @Workflow} method of four parameters. */
     public <T, A, B, C, D, R> WorkflowHandle<R> attach(Fn4<T, A, B, C, D, R> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method that takes no input that returns nothing. */
+    public <T> WorkflowHandle<Void> attach(Proc0<T> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method that returns nothing. */
+    public <T, A> WorkflowHandle<Void> attach(Proc1<T, A> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method of two parameters that returns nothing. */
+    public <T, A, B> WorkflowHandle<Void> attach(Proc2<T, A, B> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method of three parameters that returns nothing. */
+    public <T, A, B, C> WorkflowHandle<Void> attach(Proc3<T, A, B, C> workflow, String workflowId) {
+        return attach(MethodRefs.resolve(workflow), workflowId);
+    }
+
+    /** Attaches to an existing execution of a {@code @Workflow} method of four parameters that returns nothing. */
+    public <T, A, B, C, D> WorkflowHandle<Void> attach(Proc4<T, A, B, C, D> workflow, String workflowId) {
         return attach(MethodRefs.resolve(workflow), workflowId);
     }
 

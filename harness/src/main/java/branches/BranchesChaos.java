@@ -16,7 +16,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.Workers;
@@ -41,11 +40,10 @@ public class BranchesChaos implements ChaosSuite {
         if (Check.CASES.isEmpty()) {
             Check.defs();
         }
-        Map<Integer, String> marks = Check.markers();
         Path dir = Files.createTempDirectory("branches-chaos");
         List<Case> cases = new ArrayList<>();
         for (Check.Case k : Check.CASES) {
-            cases.add(new Case(k.id(), () -> Check.run(driver, k, marks, dir)));
+            cases.add(new Case(k.id(), () -> Check.run(driver, k, dir)));
         }
         return cases;
     }

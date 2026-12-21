@@ -62,7 +62,6 @@ class BranchesServerTest {
         if (Check.CASES.isEmpty()) {
             Check.defs();
         }
-        Map<Integer, String> marks = Check.markers();
         Path dir = Files.createTempDirectory("branches");
         Conductor conductor = hosted.conductor();
         ExecutorService pool = Executors.newFixedThreadPool(16);
@@ -70,7 +69,7 @@ class BranchesServerTest {
         for (Check.Case k : Check.CASES) {
             results.put(k.id(), pool.submit(() -> {
                 try {
-                    return Check.run(conductor, k, marks, dir);
+                    return Check.run(conductor, k, dir);
                 } catch (Throwable t) {
                     return "FAIL (no execution) " + t;
                 }

@@ -575,9 +575,8 @@ public class Conformance {
         c("empty", Conformance::emptyWf, "x", "vx", "");
         c("empty-fail", Conformance::emptyFail, "x", "FAILED:nope", "");
         c("empty-null", Conformance::emptyNull, "x", "null", "");
-        // each level's call is in the false arm of its base case (the code after a guard is its false arm)
-        c("recursion", Conformance::recur, "x", "4",
-                "if_n[true:|default:ta;if_n_2[true:|default:ta_2;if_n_3[true:|default:ta_3;if_n_4[true:|default:ta_4]]]]");
+        // the base case's if is code: each level's call, in order
+        c("recursion", Conformance::recur, "x", "4", "ta;ta_2;ta_3;ta_4");
         c("long", Conformance::longSeq, "x", "a(59)", "");
         c("finally", Conformance::tryFinally, "x", "cb(x)", "tboom;tb");
         c("break", Conformance::breakLoop, "x", "i=2", "ta;ta_2;ta_3");
