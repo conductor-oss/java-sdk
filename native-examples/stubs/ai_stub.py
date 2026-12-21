@@ -32,6 +32,11 @@ examples and the kitchensink.
   GET  /orders/<id>                  an order, as JSON (the HTTP example)
   POST /shipments                    creates a shipment for the order in the body; echoes the
                                      X-Request-Id header
+  POST /claims/assess                assesses the insurance claim in the body, {"id", "amount"}: covered,
+                                     a 500 deductible and the approved amount (the insurance claim example)
+  POST /claims/settle                pays the claim in the body; needs an Idempotency-Key header, and a
+                                     repeated key returns the first settlement instead of paying again.
+                                     Both claim endpoints answer 400 when id, amount or the header is missing
 
 A message is answered at once with an agent message, unless its text holds a marker:
 
@@ -159,6 +164,23 @@ def plan(prompt):
 
 
 SHIPMENTS = []
+SETTLEMENTS = {}  # Idempotency-Key -> the settlement made for it
+DEDUCTIBLE = 500
+
+
+def claim_problems(claim):
+    """What is wrong with a claim sent to /claims/assess or /claims/settle: empty when nothing is."""
+    if not isinstance(claim, dict):
+        return ["the body is not a JSON object"]
+    problems = []
+    if not claim.get("id"):
+        problems.append("id is missing")
+    amount = claim.get("amount")
+    if amount is None:
+        problems.append("amount is missing")
+    elif isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        problems.append("amount is not a number")
+    return problems
 
 
 def tool_calls(req, messages):
@@ -456,6 +478,29 @@ class Handler(BaseHTTPRequestHandler):
                 number = len(SHIPMENTS)
             self._send(201, {"shipmentId": f"S-{number}", "orderId": req.get("orderId"), "carrier": "dhl",
                              "requestId": self.headers.get("X-Request-Id")})
+            return
+        if self.path.startswith("/claims/assess"):
+            problems = claim_problems(req)
+            if problems:
+                self._send(400, {"error": "; ".join(problems)})
+                return
+            self._send(200, {"claimId": req["id"], "covered": True, "deductible": DEDUCTIBLE,
+                             "approvedAmount": max(req["amount"] - DEDUCTIBLE, 0)})
+            return
+        if self.path.startswith("/claims/settle"):
+            key = self.headers.get("Idempotency-Key")
+            problems = claim_problems(req) + ([] if key else ["the Idempotency-Key header is missing"])
+            if problems:
+                self._send(400, {"error": "; ".join(problems)})
+                return
+            with LOCK:
+                settlement = SETTLEMENTS.get(key)
+                repeated = settlement is not None
+                if not repeated:
+                    settlement = {"id": f"SET-{len(SETTLEMENTS) + 1}", "claimId": req["id"],
+                                  "amount": max(req["amount"] - DEDUCTIBLE, 0)}
+                    SETTLEMENTS[key] = settlement
+            self._send(200 if repeated else 201, settlement)
             return
         agent = None
         if self.path.startswith("/a2a/"):
