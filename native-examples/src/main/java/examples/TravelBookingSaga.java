@@ -25,27 +25,31 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
  * Travel booking saga: book a flight, a hotel and a car. If any booking fails, cancel the ones
  * already booked.
  *
- * <p>A {@code Trip} is used in try-with-resources. Each booking keeps its id. When the block ends
- * before all three are booked, {@code close()} cancels every booking that has an id. Here the car
- * booking always fails, so the hotel and the flight are cancelled.
+ * <p>The workflow is a {@link SagaContext}, used in try-with-resources. Each booking keeps its id.
+ * {@code commit()} marks the saga done once all three are booked; when the block ends without it,
+ * {@code close()} cancels every booking that has an id, the last one first. Here the car booking
+ * always fails, so the hotel and the flight are cancelled.
  *
  * <pre>
  *   CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:travelBookingSaga
  * </pre>
  */
-public class TravelBookingSaga implements AutoCloseable {
+public class TravelBookingSaga implements SagaContext {
+
     private String tripId;
     private String flight;
     private String hotel;
     private String car;
+    private boolean committed;
 
     @Workflow(name = "saga_trip")
     public String bookTrip(String tripId) {
-        try (this) {
+        try (SagaContext saga = this) {
             this.tripId = tripId;
             flight = bookFlight(tripId);
             hotel = bookHotel(tripId);
             car = bookCar(tripId);
+            saga.commit();
             return "trip booked: " + toString();
         } catch (Exception ex) {
             System.getLogger(TravelBookingSaga.class.getName()).log(System.Logger.Level.ERROR, (String) null, ex);
@@ -104,20 +108,26 @@ public class TravelBookingSaga implements AutoCloseable {
     }
 
     @Override
-    public void close() throws Exception {
-        if (flight==null || hotel==null || car==null) {
-            if (car != null) {
-                cancelCar(tripId);
-                car = null;
-            }
-            if (hotel != null) {
-                cancelHotel(tripId);
-                hotel = null;
-            }
-            if (flight != null) {
-                cancelFlight(tripId);
-                flight = null;
-            }
+    public void commit() {
+        committed = true;
+    }
+
+    @Override
+    public void close() {
+        if (committed) {
+            return;
+        }
+        if (car != null) {
+            cancelCar(tripId);
+            car = null;
+        }
+        if (hotel != null) {
+            cancelHotel(tripId);
+            hotel = null;
+        }
+        if (flight != null) {
+            cancelFlight(tripId);
+            flight = null;
         }
     }
 
@@ -142,4 +152,12 @@ public class TravelBookingSaga implements AutoCloseable {
             client.shutdown();
         }
     }
+}
+
+/** A saga: commit() when every step succeeded; close() undoes the done steps otherwise. */
+interface SagaContext extends AutoCloseable {
+    void commit();
+
+    @Override
+    void close();
 }
