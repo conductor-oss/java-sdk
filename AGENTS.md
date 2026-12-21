@@ -16,9 +16,10 @@ The specs:
   models) and its promises (`AsIfRunOnce`, `JoinWaitsForLanes`, `SequenceOrder`, ...), and the
   checkers: `check.py` (model checking), `check_runs.py` and `check_paths.py` (real executions
   against the promises and the paths rules, such as P4: each lane's entries stay in one fork
-  branch), `check_drawing.py` (how plain ifs, switches and loops are drawn), `kitchensink_spec.py`.
-- `java-sdk/design/native-workflows/`: the SDK design, its "Plain ifs and switches" drawing
-  rules, and `determinism.md`.
+  branch), `check_drawing.py` (plain ifs, switches and loops are code: the run is the calls, in
+  order), `kitchensink_spec.py`.
+- `java-sdk/design/native-workflows/`: the SDK design, its "Plain Java is code" rule, and
+  `determinism.md`.
 
 How to work:
 
