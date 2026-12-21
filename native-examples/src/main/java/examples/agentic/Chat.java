@@ -52,7 +52,7 @@ import static org.conductoross.conductor.sdk.Conductor.llm;
  */
 public class Chat {
 
-    static final String MODEL = "anthropic/claude-sonnet-5-5";
+    static final String MODEL = "litellm/chat";
 
     public record Summary(String customer, int answered, String ended) {}
 

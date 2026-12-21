@@ -24,6 +24,7 @@ import servertest.LiveServer;
 import servertest.ServerExecution;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -99,7 +100,7 @@ class RenamedVariableServerTest {
             recorded = ServerExecution.ended(hosted.client(), id, Duration.ofSeconds(60));
         }
         assertEquals("COMPLETED", recorded.status());
-        assertTrue(recorded.refs().contains("if_flagged"), "the if is recorded with the variable's name: " + recorded.refs());
+        assertFalse(recorded.refs().contains("if_flagged"), "a plain if is code, it is not recorded: " + recorded.refs());
 
         recorded.assertReplays(Flagged.class); // the code that recorded it
         recorded.assertReplays(Risky.class);
