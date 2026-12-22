@@ -31,50 +31,15 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.conductoross.conductor.sdk.Conductor.*;
 
 public class InsuranceRulesChanged {
-
-    // @workflow(name="claim", version=2)
-    // def claim_v2(ctx, c):
-    //     a = ctx.http.post(ASSESS, c)
-    //     if c.amount > 10_000:
-    //         ctx.llm.chat("Fraud review", data=[c, a])        # new in v2
-    //     ctx.wait_signal("inspection_done", timeout=days(21))
-    //     s = ctx.http.post(SETTLE, c, idempotency_key=f"{c.id}-settle")
-    //     return {"status": "SETTLED", "settlement": s.id}
-
-//     if self.path.startswith("/claims/assess"):
-    //     problems = claim_problems(req)
-    //     if problems:
-    //         self._send(400, {"error": "; ".join(problems)})
-    //         return
-    //     self._send(200, {"claimId": req["id"], "covered": True, "deductible": DEDUCTIBLE,
-    //                      "approvedAmount": max(req["amount"] - DEDUCTIBLE, 0)})
-    //     return
-//     if self.path.startswith("/claims/settle"):
-    //     key = self.headers.get("Idempotency-Key")
-    //     problems = claim_problems(req) + ([] if key else ["the Idempotency-Key header is missing"])
-    //     if problems:
-    //         self._send(400, {"error": "; ".join(problems)})
-    //         return
-    //     with LOCK:
-    //         settlement = SETTLEMENTS.get(key)
-    //         repeated = settlement is not None
-    //         if not repeated:
-    //             settlement = {"id": f"SET-{len(SETTLEMENTS) + 1}", "claimId": req["id"],
-    //                           "amount": max(req["amount"] - DEDUCTIBLE, 0)}
-    //             SETTLEMENTS[key] = settlement
-    //     self._send(200 if repeated else 201, settlement)    
-
     String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
 
     public record RequestAssess(Integer amount, String id) {}
     public record RequestSettle(Integer amount, String id, String idempotencyKey) {}
-    //static String baseurl = "http://localhost:8765";
     public record ClaimResult(String status, String settlementId) {}
     public record JobParams(int amount, String id, int version) {}
 
     @Variable private boolean inspectionDone;
 
-///////
    @WorkerTask("assess")
    public JsonNode assess(RequestAssess request) {
         return http("assess").post(apiUrl + "/assess")
@@ -101,8 +66,8 @@ public class InsuranceRulesChanged {
             JsonNode submission = JsonMapper.shared().valueToTree(List.of(request, assessResult));
             //chat with llm here in this case. result might be interesting to the human reviewer?
             llm("fraud_review").model("anthropic/claude-haiku-5-5")
-            .prompt("Fraud Review, data=" + submission)
-            .retries(2, Duration.ofSeconds(2));
+                .prompt("Fraud Review, data=" + submission)
+                .retries(2, Duration.ofSeconds(2));
         }
         awaitCondition(() -> inspectionDone, Duration.ofDays(21));
         JsonNode settleResult = settle( request, String.format("%s-settle", request.id()));
@@ -148,9 +113,9 @@ public class InsuranceRulesChanged {
             RequestAssess ra = new RequestAssess(jp.amount(), jp.id());
             WorkflowHandle<ClaimResult> run = null;
             if (jp.version == 1) {
-                run = conductor.start(() -> vinsu.processClaimV2(ra));
-            } else if (jp.version == 2) {
                 run = conductor.start(() -> vinsu.processClaimV1(ra));
+            } else if (jp.version == 2) {
+                run = conductor.start(() -> vinsu.processClaimV2(ra));
             } else {
                 throw new Exception("unsupported wf version: " + jp.version());
             }
