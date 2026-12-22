@@ -15,11 +15,8 @@ package examples;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Future;
 
-import org.conductoross.conductor.sdk.Backoff;
 import org.conductoross.conductor.sdk.Conductor;
-import org.conductoross.conductor.sdk.LlmCall;
 import org.conductoross.conductor.sdk.Signal;
 import org.conductoross.conductor.sdk.Variable;
 import org.conductoross.conductor.sdk.Workflow;
@@ -29,6 +26,7 @@ import com.netflix.conductor.client.http.ConductorClient;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.conductoross.conductor.sdk.Conductor.*;
 
@@ -98,30 +96,26 @@ public class InsuranceRulesChanged {
    
    @Workflow(name = "process_claim", version = 2)
    public ClaimResult processClaimV2(RequestAssess request) {
-
         JsonNode assessResult = assess(request);
         if (request.amount() > 10000) {
-            //chat with llm here in this case.
+            JsonNode submission = JsonMapper.shared().valueToTree(List.of(request, assessResult));
+            //chat with llm here in this case. result might be interesting to the human reviewer?
+            llm("fraud_review").model("anthropic/claude-haiku-5-5")
+            .prompt("Fraud Review, data=" + submission)
+            .retries(2, Duration.ofSeconds(2));
         }
         awaitCondition(() -> inspectionDone, Duration.ofDays(21));
         JsonNode settleResult = settle( request, String.format("%s-settle", request.id()));
         return new ClaimResult("SETTLED", settleResult.get("id").asString());
-
     }
 
     @Workflow(name = "process_claim", version = 1)
     public ClaimResult processClaimV1(RequestAssess request) {
- 
-         JsonNode assessResult = assess(request);
-         if (request.amount() > 10000) {
-             //chat with llm here in this case.
-         }
+         assess(request); //result assess call is discarded in v1.
          awaitCondition(() -> inspectionDone, Duration.ofDays(21));
          JsonNode settleResult = settle( request, String.format("%s-settle", request.id()));
          return new ClaimResult("SETTLED", settleResult.get("id").asString());
- 
      }
- 
 
     private static JobParams getJobParams(String[] args) {
         if (args.length < 2 || args.length > 3) {
@@ -142,7 +136,7 @@ public class InsuranceRulesChanged {
         }
     }    
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         ConductorClient client = ConductorClient.fromEnvironment();
 
         JobParams jp = getJobParams(args);
@@ -152,14 +146,14 @@ public class InsuranceRulesChanged {
 
             InsuranceRulesChanged vinsu = conductor.workflowStub(InsuranceRulesChanged.class);
             RequestAssess ra = new RequestAssess(jp.amount(), jp.id());
+            WorkflowHandle<ClaimResult> run = null;
             if (jp.version == 1) {
-                WorkflowHandle<ClaimResult> run = conductor.start(() -> vinsu.processClaimV2(ra));
+                run = conductor.start(() -> vinsu.processClaimV2(ra));
             } else if (jp.version == 2) {
-                WorkflowHandle<ClaimResult> run = conductor.start(() -> vinsu.processClaimV1(ra));
+                run = conductor.start(() -> vinsu.processClaimV1(ra));
             } else {
                 throw new Exception("unsupported wf version: " + jp.version());
             }
-            
 
             System.out.println("execution: " + run.workflowId());
             System.out.println("settlement id: " + run.result(Duration.ofSeconds(30)).settlementId);
