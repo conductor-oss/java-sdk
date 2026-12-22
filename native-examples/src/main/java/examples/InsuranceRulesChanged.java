@@ -20,6 +20,8 @@ import java.util.concurrent.Future;
 import org.conductoross.conductor.sdk.Backoff;
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.LlmCall;
+import org.conductoross.conductor.sdk.Signal;
+import org.conductoross.conductor.sdk.Variable;
 import org.conductoross.conductor.sdk.Workflow;
 import org.conductoross.conductor.sdk.WorkflowHandle;
 
@@ -64,61 +66,105 @@ public class InsuranceRulesChanged {
     //             SETTLEMENTS[key] = settlement
     //     self._send(200 if repeated else 201, settlement)    
 
+    String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
+
     public record RequestAssess(Integer amount, String id) {}
     public record RequestSettle(Integer amount, String id, String idempotencyKey) {}
     //static String baseurl = "http://localhost:8765";
-    String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
+    public record ClaimResult(String status, String settlementId) {}
+    public record JobParams(int amount, String id, int version) {}
 
-    @Workflow(name = "assess")
-    public JsonNode assess(RequestAssess request) {
-        // POST the claim and get JSON response
-        JsonNode asessedClaim = http("assess").post(apiUrl + "/assess")
-                .body(Map.of("amount", request.amount(), "id", request.id()))
-                .asJson();
+    @Variable private boolean inspectionDone;
 
-        return asessedClaim;
-    }
-
-    @Workflow(name = "settle")
-    public JsonNode settle(RequestSettle request) {
-        JsonNode settledClaim = http("settle").post(apiUrl + "/settle")
-            .body(Map.of("amount", request.amount(), "id", request.id(), "idempotencyKey", request.idempotencyKey()))
+///////
+   @WorkerTask("assess")
+   public JsonNode assess(RequestAssess request) {
+        return http("assess").post(apiUrl + "/assess")
+            .body(Map.of("amount", request.amount(), "id", request.id()))
             .asJson();
+   }
 
-        return settledClaim;
+   @WorkerTask("settle")
+   public JsonNode settle(RequestAssess request, String idempotencyKey) {
+        return http("settle").header("Idempotency-Key", idempotencyKey).post(apiUrl + "/settle")
+            .body(Map.of("amount", request.amount(), "id", request.id()))
+            .asJson();
+   }   
+
+   @Signal("inspection_done")
+   public void inspectionDone() {
+    inspectionDone = true;
+   }
+   
+   @Workflow(name = "process_claim", version = 2)
+   public ClaimResult processClaimV2(RequestAssess request) {
+
+        JsonNode assessResult = assess(request);
+        if (request.amount() > 10000) {
+            //chat with llm here in this case.
+        }
+        awaitCondition(() -> inspectionDone, Duration.ofDays(21));
+        JsonNode settleResult = settle( request, String.format("%s-settle", request.id()));
+        return new ClaimResult("SETTLED", settleResult.get("id").asString());
+
     }
 
+    @Workflow(name = "process_claim", version = 1)
+    public ClaimResult processClaimV1(RequestAssess request) {
+ 
+         JsonNode assessResult = assess(request);
+         if (request.amount() > 10000) {
+             //chat with llm here in this case.
+         }
+         awaitCondition(() -> inspectionDone, Duration.ofDays(21));
+         JsonNode settleResult = settle( request, String.format("%s-settle", request.id()));
+         return new ClaimResult("SETTLED", settleResult.get("id").asString());
+ 
+     }
+ 
+
+    private static JobParams getJobParams(String[] args) {
+        if (args.length < 2 || args.length > 3) {
+            throw new IllegalArgumentException(
+                    "usage: InsuranceRulesChanged <amount> <id> [version]   (version defaults to 1)");
+        }
+        int amount = parseIntArg("amount", args[0]);
+        String id = args[1];
+        int version = args.length == 3 ? parseIntArg("version", args[2]) : 1;
+        return new JobParams(amount, id, version);
+    }
     
-        // POST with a header and a JSON body, the response as JSON
-        JsonNode shipment = http("create_shipment").post(request.apiUrl() + "/shipments")
-                .header("X-Request-Id", workflowId())
-                .body(Map.of("orderId", order.id(), "items", order.items()))
-                .asJson();
+    private static int parseIntArg(String name, String value) {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be a whole number, got '" + value + "'", e);
+        }
+    }    
 
-
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
 
+        JobParams jp = getJobParams(args);
+
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(CallForms.class).init();
-            Duration t = Duration.ofMinutes(2);
-            WorkflowHandle<String> main = conductor.start(CallForms::run, "in");
-            System.out.println("PROOF cf_main " + main.workflowId() + " -> " + main.result(t));
-            WorkflowHandle<String> byLambda = conductor.start((CallForms w, String s) -> w.run(s), "in2");
-            System.out.println("PROOF start(lambda) " + byLambda.workflowId() + " -> " + byLambda.result(t));
-            WorkflowHandle<Void> v = conductor.start(CallForms::runVoid, "v1");
-            v.result(t);
-            System.out.println("PROOF start(void) " + v.workflowId());
-            conductor.execute(CallForms::runVoid, "v2", t);
-            System.out.println("PROOF execute(void) done");
-            WorkflowHandle<Void> nv = conductor.newExecution(CallForms::runVoid).correlationId("cf-void").start("v3");
-            nv.result(t);
-            System.out.println("PROOF newExecution(void) " + nv.workflowId());
-            System.out.println("PROOF search(void) " + conductor.search(CallForms::runVoid).correlationId("cf-void").limit(1).list().size());
-            WorkflowHandle<Void> attached = conductor.attach(CallForms::runVoid, nv.workflowId());
-            System.out.println("PROOF attach(void) " + attached.workflowId());
-            System.out.println("PROOF Tool.of(void) " + LlmCall.Tool.of(CallForms::process, "process an item").name());
-            System.out.println("PROOF Tool.of(lambda) " + LlmCall.Tool.of((CallForms w, String s) -> w.label(s), "label").name());
+            conductor.workflows(InsuranceRulesChanged.class).init();
+
+            InsuranceRulesChanged vinsu = conductor.workflowStub(InsuranceRulesChanged.class);
+            RequestAssess ra = new RequestAssess(jp.amount(), jp.id());
+            if (jp.version == 1) {
+                WorkflowHandle<ClaimResult> run = conductor.start(() -> vinsu.processClaimV2(ra));
+            } else if (jp.version == 2) {
+                WorkflowHandle<ClaimResult> run = conductor.start(() -> vinsu.processClaimV1(ra));
+            } else {
+                throw new Exception("unsupported wf version: " + jp.version());
+            }
+            
+
+            System.out.println("execution: " + run.workflowId());
+            System.out.println("settlement id: " + run.result(Duration.ofSeconds(30)).settlementId);
+        } finally {
+            client.shutdown();
         }
     }
 }
