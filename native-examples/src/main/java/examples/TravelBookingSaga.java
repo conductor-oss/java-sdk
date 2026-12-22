@@ -13,98 +13,109 @@
 package examples;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 import org.conductoross.conductor.sdk.Conductor;
+import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.Workflow;
+import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.WorkflowHandle;
 
 import com.netflix.conductor.client.http.ConductorClient;
-import com.netflix.conductor.sdk.workflow.task.WorkerTask;
+
+import static org.conductoross.conductor.sdk.Conductor.http;
 
 /**
- * Travel booking saga: book a flight, a hotel and a car. If any booking fails, cancel the ones
- * already booked.
+ * Travel booking saga: book a flight, a hotel and a car over HTTP. If any booking fails, cancel
+ * the ones already booked.
  *
  * <p>The workflow is a {@link SagaContext}, used in try-with-resources. Each booking keeps its id.
  * {@code commit()} marks the saga done once all three are booked; when the block ends without it,
- * {@code close()} cancels every booking that has an id, the last one first. Here the car booking
- * always fails, so the hotel and the flight are cancelled.
+ * {@code close()} cancels every booking that has an id, the last one first. Here the car API always
+ * returns 500, so the hotel and the flight are cancelled.
+ *
+ * <p>Each cancel is retried. A cancel that still fails cannot be recovered here: the other bookings
+ * are cancelled anyway, and the workflow fails, naming every booking it could not cancel, so a
+ * person can cancel it by hand. {@code main} books two trips: one whose cancels work, and one
+ * ("fail-cancel") whose hotel cannot be cancelled.
+ *
+ * <p>Runs against the stub API in {@code native-examples/stubs/ai_stub.py}:
  *
  * <pre>
+ *   python3 native-examples/stubs/ai_stub.py 8765 &amp;
  *   CONDUCTOR_SERVER_URL=http://localhost:8080/api ./gradlew :native-examples:travelBookingSaga
  * </pre>
  */
 public class TravelBookingSaga implements SagaContext {
 
+    public record TripRequest(String apiUrl, String tripId) {}
+
+    /** The part of a booking API's answer this workflow reads. */
+    public record Booking(String id) {}
+
+    private String apiUrl;
     private String tripId;
     private String flight;
     private String hotel;
     private String car;
     private boolean committed;
+    private final List<String> notCancelled = new ArrayList<>();
 
     @Workflow(name = "saga_trip")
-    public String bookTrip(String tripId) {
+    public String bookTrip(TripRequest request) {
         try (SagaContext saga = this) {
-            this.tripId = tripId;
-            flight = bookFlight(tripId);
-            hotel = bookHotel(tripId);
-            car = bookCar(tripId);
+            this.apiUrl = request.apiUrl();
+            this.tripId = request.tripId();
+            bookFlight();
+            bookHotel();
+            bookCar();
             saga.commit();
             return "trip booked: " + toString();
         } catch (Exception ex) {
+            if (!notCancelled.isEmpty()) {
+                // close() could not undo everything: fail, and say what is still booked
+                throw new WorkflowFailedException("trip " + tripId + " not booked (" + ex.getMessage()
+                        + "); could not cancel " + String.join(", ", notCancelled));
+            }
             System.getLogger(TravelBookingSaga.class.getName()).log(System.Logger.Level.ERROR, (String) null, ex);
             return "trip canceled due to error: " + ex.getMessage();
         }
     }
 
-    @WorkerTask(value = "book_flight", retryCount = 0)
-    public String bookFlight(String tripId) {
-        return tripId + ":" + "Flight-123";
+    // These methods are workflow code: they run in this process, on the workflow instance, so they
+    // set and clear the workflow's fields directly. Only the http(...) call inside each is a task,
+    // and the Conductor server makes it. The same cancelFlight() as a @WorkerTask would not work
+    // (see TravelBookingSagaWithWorkerTask).
+
+    void bookFlight() {
+        flight = http("book_flight").post(apiUrl + "/flights").body(Map.of("tripId", tripId)).as(Booking.class).id();
     }
 
-    @WorkerTask(value = "cancel_flight", retryCount = 0)
-    public String cancelFlight(String tripId) {
-        return "flight canceled for trip " + tripId;
+    void cancelFlight() {
+        http("cancel_flight").delete(apiUrl + "/flights/" + flight).retries(3, Duration.ofSeconds(1)).asJson();
+        flight = null;
     }
 
-    // DOES NOT WORK: a task method that sets or reads the workflow's state.
-    //
-    //     @WorkerTask(value = "book_flight", retryCount = 0)
-    //     public String bookFlight() {
-    //         flight = tripId + ":" + "Flight-123";   // tripId is null here
-    //         return flight;
-    //     }
-    //
-    //     @WorkerTask(value = "cancel_flight", retryCount = 0)
-    //     public void cancelFlight() {
-    //         flight = null;                          // the workflow still sees the old id
-    //     }
-    //
-    // A task runs on a worker, on a different instance of this class (and maybe on another
-    // machine), so it shares no fields with the workflow. The task reads tripId as null, and the
-    // workflow never sees what the task set: after cancelFlight(), flight still has its id. There
-    // is no compile error, no warning and no runtime error; the workflow completes. Pass the
-    // state in as arguments and take the result from the return value, as above.
-
-    @WorkerTask(value = "book_hotel", retryCount = 0)
-    public String bookHotel(String tripId) {
-        return tripId + ":" + "Hotel-456";
+    void bookHotel() {
+        hotel = http("book_hotel").post(apiUrl + "/hotels").body(Map.of("tripId", tripId)).as(Booking.class).id();
     }
 
-    @WorkerTask(value = "cancel_hotel", retryCount = 0)
-    public String cancelHotel(String tripId) {
-        return "hotel canceled for trip " + tripId;
+    void cancelHotel() {
+        http("cancel_hotel").delete(apiUrl + "/hotels/" + hotel).retries(3, Duration.ofSeconds(1)).asJson();
+        hotel = null;
     }
 
-    @WorkerTask(value = "book_car", retryCount = 0)
-    public String bookCar(String tripId) {
-        //return tripId + ":" + "Car-789";
-        throw new IllegalStateException("car rental API returned 500");
+    void bookCar() {
+        car = http("book_car").post(apiUrl + "/cars").body(Map.of("tripId", tripId))
+                .retries(3, Duration.ofSeconds(1))
+                .as(Booking.class).id();
     }
 
-    @WorkerTask(value = "cancel_car", retryCount = 0)
-    public String cancelCar(String tripId) {
-        return "car canceled for trip " + tripId;
+    void cancelCar() {
+        http("cancel_car").delete(apiUrl + "/cars/" + car).retries(3, Duration.ofSeconds(1)).asJson();
+        car = null;
     }
 
     @Override
@@ -117,17 +128,17 @@ public class TravelBookingSaga implements SagaContext {
         if (committed) {
             return;
         }
-        if (car != null) {
-            cancelCar(tripId);
-            car = null;
-        }
-        if (hotel != null) {
-            cancelHotel(tripId);
-            hotel = null;
-        }
-        if (flight != null) {
-            cancelFlight(tripId);
-            flight = null;
+        if (car != null) undo("car " + car, this::cancelCar);
+        if (hotel != null) undo("hotel " + hotel, this::cancelHotel);
+        if (flight != null) undo("flight " + flight, this::cancelFlight);
+    }
+
+    /** Runs one cancel; if it still fails after its retries, notes it and goes on with the others. */
+    private void undo(String booking, Runnable cancel) {
+        try {
+            cancel.run();
+        } catch (TaskFailure e) {
+            notCancelled.add(booking + " (" + e.getReason() + ")");
         }
     }
 
@@ -136,18 +147,25 @@ public class TravelBookingSaga implements SagaContext {
         return "trip " + tripId + ": flight=" + flight + ", hotel=" + hotel + ", car=" + car;
     }
 
-
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
+        String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
             conductor.workflows(TravelBookingSaga.class).init();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
             TravelBookingSaga travelBookingSaga = conductor.workflowStub(TravelBookingSaga.class);
 
-            WorkflowHandle<String> run = conductor.start(() -> travelBookingSaga.bookTrip("Trip-1234"));
-            System.out.println("execution: " + run.workflowId());
-            System.out.println("result:    " + run.result(Duration.ofSeconds(30)));
+            for (String tripId : List.of("Trip-1234", "Trip-fail-cancel-5678")) {
+                WorkflowHandle<String> run =
+                        conductor.start(() -> travelBookingSaga.bookTrip(new TripRequest(apiUrl, tripId)));
+                System.out.println("execution: " + run.workflowId());
+                try {
+                    System.out.println("result:    " + run.result(Duration.ofSeconds(60)));
+                } catch (WorkflowFailedException e) {
+                    System.out.println("failed:    " + e.getMessage());
+                }
+            }
         } finally {
             client.shutdown();
         }
