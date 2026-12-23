@@ -26,14 +26,15 @@ class AgentCallsTest {
 
     @Test
     void aConversationAndALongPieceOfWork() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(AgentCalls.class);
-        env.agent("research").respond(reply("three similar orders"));
-        env.agent("support").respond(reply("a duplicate payment"));
-        env.agent("support_2").respond(reply("refund the second charge"));
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(AgentCalls.class)) {
+            env.agent("research").respond(reply("three similar orders"));
+            env.agent("support").respond(reply("a duplicate payment"));
+            env.agent("support_2").respond(reply("refund the second charge"));
 
-        List<String> answers = env.start(AgentCalls::ask, new Request("http://agent", "Why?")).result();
+            List<String> answers = env.start(AgentCalls::ask, new Request("http://agent", "Why?")).result();
 
-        assertEquals(List.of("a duplicate payment", "refund the second charge", "three similar orders"), answers);
+            assertEquals(List.of("a duplicate payment", "refund the second charge", "three similar orders"), answers);
+        }
     }
 
     private static AgentResult reply(String text) {

@@ -26,12 +26,13 @@ class LlmCallsTest {
 
     @Test
     void readsTheModelsJsonIntoARecord() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(LlmCalls.class);
-        env.llm("classify").respond("{\"team\": \"shipping\", \"reason\": \"a late parcel\", \"urgent\": true}");
-        env.llm("draft_reply").respond("Sorry about the delay!");
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(LlmCalls.class)) {
+            env.llm("classify").respond("{\"team\": \"shipping\", \"reason\": \"a late parcel\", \"urgent\": true}");
+            env.llm("draft_reply").respond("Sorry about the delay!");
 
-        Handled handled = env.start(LlmCalls::handle, new Message("lee", "Where is my parcel?")).result();
+            Handled handled = env.start(LlmCalls::handle, new Message("lee", "Where is my parcel?")).result();
 
-        assertEquals(new Handled(new Triage("shipping", "a late parcel", true), "Sorry about the delay!"), handled);
+            assertEquals(new Handled(new Triage("shipping", "a late parcel", true), "Sorry about the delay!"), handled);
+        }
     }
 }

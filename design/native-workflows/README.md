@@ -310,6 +310,52 @@ cd order-service && ./mvnw -q compile exec:java
 - Names are optional everywhere except `once()`. Tasks are named by `@WorkerTask`, server steps by
   call site. The `.ref("task_2")` and `"fanout1"` in the kitchensink exist only to match the JSON.
 - `@Workflow` without arguments names the workflow after the method in snake case, version 1.
+  `@Workflow("incident")` is the same as `@Workflow(name = "incident")`; both with different names
+  is refused. The method must be public: a `@Workflow` method that is not is refused, naming it.
+- One instance of the workflow class serves one execution, and its `@Variable` fields are that
+  execution's state. Name the class after what one execution is (`IncidentWorkflow`, not
+  `Workflows`), and keep separate workflows in separate classes.
+- Configuration comes in one of two ways:
+  - **The workflow input**, for what changes from one execution to the next. It is recorded with
+    the execution, shows in the UI and is the same on every replay.
+  - **A constructor**, for what belongs to the deployment, such as an endpoint or a token. Register
+    the class with a factory: `conductor.workflows(IncidentWorkflow.class, () -> new
+    IncidentWorkflow(config.lokiUrl()))`. Nothing it gets is recorded. It runs on every host and
+    for every replay, so it must give each host the same values, or a replay differs from the run
+    it replays. A class made by a factory cannot have `@WorkerTask` methods of its own, which would
+    run in the workflow on every replay: move them to a task class its constructor takes. A
+    `workflowStub` never runs the constructor, so client code does not need the configuration.
+
+  ```java
+  public class IncidentWorkflow {
+      private final String lokiUrl;
+
+      public IncidentWorkflow(String lokiUrl) {
+          this.lokiUrl = lokiUrl;
+      }
+
+      @Workflow("incident")
+      public Report run(Alert alert) {
+          Logs logs = http("logs").get(lokiUrl + "/loki/api/v1/query?query={service=\"" + alert.service() + "\"}")
+                  .as(Logs.class);
+          return new Report(alert.service(), logs.lines());
+      }
+  }
+
+  conductor.workflows(IncidentWorkflow.class, () -> new IncidentWorkflow(System.getenv("LOKI_URL"))).init();
+  ```
+- A `@WorkerTask` method is ordinary Java that runs on the worker, not workflow code: `Conductor`'s
+  workflow calls (`http`, `sleep`, `child`, ...) fail there with a message that says so. In a task,
+  use plain Java, such as an HTTP client.
+- `.as(T)`, on a task, an HTTP call or any other result, decodes with the SDK's Jackson, which
+  ignores properties `T` does not have. So a snake_case response such as `{"channel_id": ...}`
+  leaves `channelId` null: name the property with `@JsonProperty("channel_id")`, or the record
+  with `@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)` (Jackson 3,
+  `tools.jackson.databind`).
+- An API that reports a failure with a 200 and a flag (Slack's `{"ok": false, "error": ...}`)
+  completes its HTTP task. Check the flag after the call and throw: `throw new
+  TaskFailure("slack", "FAILED", reply.error())` fails the workflow as a failed task does, and a
+  `catch (TaskFailure f)` around the call handles both.
 - Records in, records out. The SDK's Jackson is preconfigured for records, `Optional`, `java.time`
   and enums.
 - Execution metadata is static too: `workflowId()`, `correlationId()`, `attempt()`.
@@ -359,6 +405,9 @@ cd order-service && ./mvnw -q compile exec:java
 - **Under faults, on a real server:** `harness/workflow-chaos.sh` runs every branches and conformance case on several worker processes while workers are killed, paused and cut off. Each must end exactly as without faults: same result, same drawing, a replay that matches. Any workflow can be added as a `durability.ChaosSuite` named in `CHAOS_SUITES`, as example 18's `TripBookingChaos` is.
 - **Examples:** 16 (local workers), 17 (remote workers mocked with Mockito) and 18 (chaos) in `native-examples` show each kind of test.
 - **Task classes:** they're plain classes; test them with nothing.
+- **Closing:** an environment holds threads, and in tier 2 (or with `CONDUCTOR_TEST_ENGINE=server`)
+  a server and a client. Close it: `try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()...)`
+  in the test, or, for one kept in a field, `env.close()` in an `@AfterEach`.
 
 ### Deploying
 
@@ -410,11 +459,25 @@ cd order-service && ./mvnw -q compile exec:java
 
 ### Errors a developer will actually hit
 
+Two kinds of exception, on the two sides of a workflow:
+
+- **In workflow code**, a call that fails throws `TaskFailure`, which has the task's reference name,
+  status and reason. Catch it around the call to handle the failure, the way a `catch` handles any
+  Java exception; uncaught, it fails the workflow.
+- **In client code**, `result()` (and a `workflowStub` call) throws `WorkflowFailedException` when
+  the execution ended without completing, with its id, status and reason, and
+  `WorkflowTimeoutException` when it is still running at the limit given; the execution keeps
+  running.
+
 | Situation | What happens |
 |---|---|
 | Parameter names missing (no `-parameters`) | registration fails with the flag to add, or `@InputParam("name")` |
 | A `@Variable` field is not serializable | registration fails naming the field |
 | Method reference to an overloaded task method | compile error (ambiguous reference) |
+| A `@Workflow` method that is not public | registration fails: `Incident.on is annotated @Workflow but is not public: make it public` |
+| `@Workflow("a")` with `name = "b"` | registration fails: the method names its workflow twice |
+| A workflow call (`http`, `sleep`, `child`, ...) in a `@WorkerTask` method or other code no workflow runs | `IllegalStateException` naming the call and where it was made; in a `@WorkerTask` method, that a worker task runs as ordinary Java |
+| A class made by a factory has `@WorkerTask` methods of its own | registration fails: move them to a task class its constructor takes |
 | No worker in this process for a referenced task | warning at start: tasks will wait for another worker |
 | `once()` lambda throws | the exception is raised in the code at once, without retries; uncaught, the workflow fails with it |
 | A task fails and nothing catches `TaskFailure` | the workflow fails with that reason; the task shows FAILED, the failure is one continuation later than a JSON workflow's |

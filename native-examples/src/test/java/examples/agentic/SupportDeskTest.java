@@ -28,18 +28,19 @@ class SupportDeskTest {
 
     @Test
     void everyTicketOfTheInboxIsRoutedAndAnswered() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(SupportDesk.class);
-        env.llm("triage").respond("{\"team\": \"billing\", \"reason\": \"a charge\", \"urgent\": false}");
-        env.llm("triage_2").respond("{\"team\": \"shipping\", \"reason\": \"a package\", \"urgent\": false}");
-        env.agent("billing_agent").respond(new AgentResult("refunded", "completed", List.of(), null, "c-1"));
-        env.agent("shipping_agent").respond(new AgentResult("resent", "completed", List.of(), null, "c-2"));
-        env.llm("reply").respond("Dear customer, done.");
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(SupportDesk.class)) {
+            env.llm("triage").respond("{\"team\": \"billing\", \"reason\": \"a charge\", \"urgent\": false}");
+            env.llm("triage_2").respond("{\"team\": \"shipping\", \"reason\": \"a package\", \"urgent\": false}");
+            env.agent("billing_agent").respond(new AgentResult("refunded", "completed", List.of(), null, "c-1"));
+            env.agent("shipping_agent").respond(new AgentResult("resent", "completed", List.of(), null, "c-2"));
+            env.llm("reply").respond("Dear customer, done.");
 
-        List<Resolution> resolutions = env.start(SupportDesk::handle, List.of(
-                new Ticket("B-1", "ana", "charged twice", "http://agents"),
-                new Ticket("S-2", "lee", "package missing", "http://agents"))).result();
+            List<Resolution> resolutions = env.start(SupportDesk::handle, List.of(
+                    new Ticket("B-1", "ana", "charged twice", "http://agents"),
+                    new Ticket("S-2", "lee", "package missing", "http://agents"))).result();
 
-        assertEquals(List.of("billing", "shipping"), resolutions.stream().map(Resolution::team).toList());
-        assertEquals(List.of("refunded", "resent"), resolutions.stream().map(Resolution::work).toList());
+            assertEquals(List.of("billing", "shipping"), resolutions.stream().map(Resolution::team).toList());
+            assertEquals(List.of("refunded", "resent"), resolutions.stream().map(Resolution::work).toList());
+        }
     }
 }

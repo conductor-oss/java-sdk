@@ -20,6 +20,7 @@ import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.deterministic.LoanDecision.Application;
@@ -33,6 +34,11 @@ class LoanDecisionTest {
 
     private final DurableTestEnvironment env =
             DurableTestEnvironment.inMemory().workflows(LoanDecision.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void aGoodScoreThatCanPayIsApproved() {

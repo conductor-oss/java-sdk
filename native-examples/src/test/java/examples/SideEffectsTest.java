@@ -72,30 +72,32 @@ class SideEffectsTest {
     /** The refund id is the idempotency key: the payment and the receipt carry the one recorded. */
     @Test
     void aRefundOverTheLimitIsReviewedAndPaidWithItsRecordedId() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(SideEffects.class);
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()
+                .workflows(SideEffects.class)) {
 
-        TestRun<Refund> run = env.start(SideEffects::refund, new Request("order-7", "ada", 25_000));
-        Refund refund = run.result();
+            TestRun<Refund> run = env.start(SideEffects::refund, new Request("order-7", "ada", 25_000));
+            Refund refund = run.result();
 
-        assertTrue(refund.refundId().startsWith("RF-"), refund.refundId());
-        assertEquals("PAY-" + refund.refundId(), refund.payment());
-        assertEquals("receipt for " + refund.refundId() + " sent to ada", refund.receipt());
-        assertTrue(refund.reviewed());
-        assertNotNull(refund.issuedAt());
-        assertEquals(expectedSteps(refund, true), run.ranTasks());
+            assertTrue(refund.refundId().startsWith("RF-"), refund.refundId());
+            assertEquals("PAY-" + refund.refundId(), refund.payment());
+            assertEquals("receipt for " + refund.refundId() + " sent to ada", refund.receipt());
+            assertTrue(refund.reviewed());
+            assertNotNull(refund.issuedAt());
+            assertEquals(expectedSteps(refund, true), run.ranTasks());
+        }
     }
 
     @Test
     void aRefundUnderTheLimitIsNotReviewed() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(SideEffects.class);
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()
+                .workflows(SideEffects.class)) {
 
-        TestRun<Refund> run = env.start(SideEffects::refund, new Request("order-8", "bo", 2_500));
-        Refund refund = run.result();
+            TestRun<Refund> run = env.start(SideEffects::refund, new Request("order-8", "bo", 2_500));
+            Refund refund = run.result();
 
-        assertFalse(refund.reviewed());
-        assertEquals(expectedSteps(refund, false), run.ranTasks());
+            assertFalse(refund.reviewed());
+            assertEquals(expectedSteps(refund, false), run.ranTasks());
+        }
     }
 
     /** A reviewer who raises the limit while the refund waits: the refund keeps the one it started with. */

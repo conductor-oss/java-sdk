@@ -28,13 +28,14 @@ class ParallelTest {
 
     @Test
     void picksTheCheapestOfAllQuotes() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(Parallel.class);
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()
+                .workflows(Parallel.class)) {
 
-        Checked checked = env.start(Parallel::check, new Order("A-1", 3, List.of("fedex", "ups"))).result();
+            Checked checked = env.start(Parallel::check, new Order("A-1", 3, List.of("fedex", "ups"))).result();
 
-        assertTrue(checked.fraudFree());
-        assertEquals(new Quote("ups", 390), checked.cheapest());
-        assertEquals(2, checked.quotes().size());
+            assertTrue(checked.fraudFree());
+            assertEquals(new Quote("ups", 390), checked.cheapest());
+            assertEquals(2, checked.quotes().size());
+        }
     }
 }

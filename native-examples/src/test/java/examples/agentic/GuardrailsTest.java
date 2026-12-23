@@ -14,6 +14,7 @@ package examples.agentic;
 
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 import org.conductoross.conductor.sdk.testing.TestRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.agentic.Guardrails.Outcome;
@@ -26,6 +27,11 @@ class GuardrailsTest {
 
     private final DurableTestEnvironment env =
             DurableTestEnvironment.inMemory().workflows(Guardrails.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void aRefusedRequestNeverReachesTheMainModel() {
