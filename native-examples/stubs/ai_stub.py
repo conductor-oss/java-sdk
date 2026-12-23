@@ -33,6 +33,9 @@ examples and the kitchensink.
   POST /shipments                    creates a shipment for the order in the body; echoes the
                                      X-Request-Id header
 
+The on-call incident responder's systems (Loki, Prometheus, GitHub, PagerDuty, Slack and model
+sre-diagnoser) are in incident_stubs.py, next to this file, which lists their routes.
+
 A message is answered at once with an agent message, unless its text holds a marker:
 
   [slow N] a task that is "working" for N seconds (6 if no N), then completed. When the request
@@ -56,6 +59,18 @@ import urllib.request
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:  # the incident responder's systems, when incident_stubs.py is next to this file
+    from incident_stubs import diagnose, incident_get, incident_write
+except ImportError:  # copied on its own, as the harness's container does
+    def diagnose(evidence):
+        return f"In short: {evidence.strip()[:120]}"
+
+    def incident_get(path):
+        return None
+
+    def incident_write(method, path, req):
+        return None
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 
@@ -312,6 +327,8 @@ def chat(req):
         content = answer_from_context(user)
     elif model == "helpdesk":
         content = "Write to help@example.com or call +1 555 0100, any weekday."
+    elif model == "sre-diagnoser":
+        content = diagnose(user)
     elif "router" in model:
         lowered = user.lower()
         team = next((t for t, words in ROUTES if any(w in lowered for w in words)), "human")
@@ -412,7 +429,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path.startswith("/.well-known/agent"):
+        answer = incident_get(self.path)
+        if answer:
+            self._send(*answer)
+        elif self.path.startswith("/.well-known/agent"):
             self._send(200, {"name": "kitchensink-agent", "description": "Stub support agent",
                              # as the caller reached this stub: localhost, or its name on a Docker network
                              "url": f"http://{self.headers.get('Host') or f'localhost:{PORT}'}/a2a", "version": "1.0.0",
@@ -440,6 +460,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.body() or b"{}")
+        answer = incident_write("POST", self.path, req)
+        if answer:
+            self._send(*answer)
+            return
         if self.path.startswith("/v1/chat/completions"):
             answer = chat(req)
             if answer is None:
@@ -465,6 +489,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32601, "message": "method not found"}})
         else:
             self._send(200, {"jsonrpc": "2.0", "id": req.get("id"), "result": result})
+
+    def do_PUT(self):
+        answer = incident_write("PUT", self.path, json.loads(self.body() or b"{}"))
+        self._send(*(answer or (404, {"error": "not found"})))
 
     def log_message(self, fmt, *args):
         sys.stderr.write("ai_stub: " + fmt % args + "\n")
