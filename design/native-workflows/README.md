@@ -658,14 +658,17 @@ code paused on shows its continuation (lane, number, state, applied time) in its
 the run appended in the order the code called them, is what the page draws. A plain `if`, `switch`
 or loop has no task, so the diagram shows the calls it made in a line. A loop of the code
 (`doWhile`, a `forEach` whose body is code) has no task on the server either: each task it made
-says so in `metadata.loops` and its pass in `metadata.passes`, so the page puts those entries in a
-DO_WHILE named after the loop, gives each task the iteration of its pass and adds a DO_WHILE task
-whose iterations are the passes (one per item for a `forEach`, from `metadata.loopItems`). The
-server names that loop as each such task's `parentTaskReferenceName`, and a DO_WHILE whose tasks
-name it as their parent draws, in the iteration selected, only the tasks that ran in it: a pass
-that took the `if` shows its call, and the pass after it shows its own. From there nothing in the
-page asks whether the workflow is native: the diagram, statuses and iterations are those of any
-workflow.
+says so in `metadata.loops` and its pass in `metadata.passes`. So when the execution is fetched,
+the page puts each run of the loop in a DO_WHILE: one run per pass of the loop around it when
+loops nest, the first named after the loop and the next ones `name_2`, `name_3`, …. It gives each
+task the run as its `parentTaskReferenceName` and its pass as its iteration, and adds a DO_WHILE
+task per run whose iterations are the passes (one per item for a `forEach`, from
+`metadata.loopItems`). A DO_WHILE whose tasks name it as their parent draws, in the iteration
+selected, only the tasks that ran in it: a pass that took the `if` shows its call, the pass after
+it shows its own, and a nested loop shows the run of the outer pass selected. The server sets no
+parent on these tasks: an LLM task's parent decides which earlier tasks become its conversation
+history. From there nothing in the page asks whether the workflow is native: the diagram,
+statuses and iterations are those of any workflow.
 
 A `switchOn` shows as a SWITCH node with every declared case as a branch, the default included,
 and the taken case marked from the task's `selectedCase`; the calls its body made sit inside that
