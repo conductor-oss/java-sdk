@@ -42,7 +42,7 @@ class PullReviewCrewTest {
 
         assertEquals(new Outcome("c-1", List.of()), run.result());
         assertEquals(2, run.tasks("pull_reviewer").size(), "a child workflow per group: " + run.ranTasks());
-        assertEquals("- Cart.java: 21 Use a logger\n", run.inputOf("summary_writer").get("userInput"));
+        assertEquals("- Cart.java:21 Use a logger\n", run.inputOf("summary_writer").get("userInput"));
         assertEquals(Map.of("text", "One comment"), postedBody(run));
     }
 
@@ -54,7 +54,7 @@ class PullReviewCrewTest {
         TestRun<Outcome> run = env.start(PullReviewCrew::review, PR);
 
         assertEquals(new Outcome("c-1", List.of("style", "docs")), run.result());
-        assertEquals("- Cart.java: 21 Use a logger\n\nSkipped groups: style, docs\n",
+        assertEquals("- Cart.java:21 Use a logger\n\nSkipped groups: style, docs\n",
                 run.inputOf("summary_writer").get("userInput"));
         assertEquals(Map.of("text", "One comment"), postedBody(run));
     }
