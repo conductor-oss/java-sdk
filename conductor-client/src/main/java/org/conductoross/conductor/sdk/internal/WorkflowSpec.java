@@ -132,7 +132,15 @@ public final class WorkflowSpec {
         if (method.getAnnotation(Workflow.class) == null) {
             throw new IllegalArgumentException(method + " is not annotated with @Workflow");
         }
+        if (!Modifier.isPublic(method.getModifiers())) {
+            throw notPublic(method);
+        }
         return new WorkflowSpec(method.getDeclaringClass(), method);
+    }
+
+    private static IllegalArgumentException notPublic(Method method) {
+        return new IllegalArgumentException(method.getDeclaringClass().getSimpleName() + "." + method.getName()
+                + " is annotated @Workflow but is not public: make it public");
     }
 
     private static final Map<Method, WorkflowSpec> BY_METHOD = new ConcurrentHashMap<>();
@@ -166,8 +174,7 @@ public final class WorkflowSpec {
         for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
             for (Method m : c.getDeclaredMethods()) {
                 if (m.getAnnotation(Workflow.class) != null && !Modifier.isPublic(m.getModifiers())) {
-                    throw new IllegalArgumentException(c.getSimpleName() + "." + m.getName()
-                            + " is annotated @Workflow but is not public: make it public");
+                    throw notPublic(m);
                 }
             }
         }
