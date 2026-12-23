@@ -18,6 +18,7 @@ import java.util.Map;
 import org.conductoross.conductor.sdk.LlmCall.ToolCall;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 import org.conductoross.conductor.sdk.testing.TestRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.agentic.SupportAgent.Answer;
@@ -30,6 +31,11 @@ class SupportAgentTest {
 
     private final DurableTestEnvironment env =
             DurableTestEnvironment.inMemory().workflows(SupportAgent.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void theModelCallsBothToolsThenAnswersFromTheirResults() {

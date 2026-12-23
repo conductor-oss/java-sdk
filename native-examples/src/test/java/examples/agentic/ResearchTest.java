@@ -28,19 +28,20 @@ class ResearchTest {
 
     @Test
     void eachQuestionIsResearchedInALaneAndTheFindingsAreCombined() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(Research.class);
-        env.llm("plan").respond("{\"questions\": [\"What is it?\", \"Who uses it?\"]}");
-        env.llm("answer").respond("It records every step.");
-        env.llm("answer_2").respond("Payment and travel systems.");
-        env.llm("combine").respond("It records every step, so payment and travel systems use it.");
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(Research.class)) {
+            env.llm("plan").respond("{\"questions\": [\"What is it?\", \"Who uses it?\"]}");
+            env.llm("answer").respond("It records every step.");
+            env.llm("answer_2").respond("Payment and travel systems.");
+            env.llm("combine").respond("It records every step, so payment and travel systems use it.");
 
-        TestRun<Report> run = env.start(Research::research, "durable execution");
-        Report report = run.result();
+            TestRun<Report> run = env.start(Research::research, "durable execution");
+            Report report = run.result();
 
-        assertEquals(List.of("What is it?", "Who uses it?"), report.questions());
-        assertEquals(List.of("It records every step.", "Payment and travel systems."), report.findings());
-        assertEquals("It records every step, so payment and travel systems use it.", report.summary());
-        assertEquals("It records every step.\nPayment and travel systems.", run.inputOf("combine").get("userInput"));
-        assertTrue(run.ran("investigate"), "the lanes are a dynamic fork named investigate: " + run.ranTasks());
+            assertEquals(List.of("What is it?", "Who uses it?"), report.questions());
+            assertEquals(List.of("It records every step.", "Payment and travel systems."), report.findings());
+            assertEquals("It records every step, so payment and travel systems use it.", report.summary());
+            assertEquals("It records every step.\nPayment and travel systems.", run.inputOf("combine").get("userInput"));
+            assertTrue(run.ran("investigate"), "the lanes are a dynamic fork named investigate: " + run.ranTasks());
+        }
     }
 }

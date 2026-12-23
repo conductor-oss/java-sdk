@@ -13,6 +13,7 @@
 package examples;
 
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.Conditionals.Order;
@@ -25,6 +26,11 @@ class ConditionalsTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
             .workflows(Conditionals.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void aLightExpressOrderInTheEu() {

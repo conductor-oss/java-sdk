@@ -19,6 +19,7 @@ import java.util.Map;
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.deterministic.CustomerOnboarding.Applicant;
@@ -33,6 +34,11 @@ class CustomerOnboardingTest {
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
             .workflows(CustomerOnboarding.class, CustomerOnboarding.IdentityCheck.class, CustomerOnboarding.Provisioning.class,
                     CustomerOnboarding.Welcome.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void aVerifiedApplicantGetsAnAccountWithEveryService() {

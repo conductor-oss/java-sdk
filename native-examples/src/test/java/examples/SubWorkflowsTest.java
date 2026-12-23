@@ -26,12 +26,13 @@ class SubWorkflowsTest {
 
     @Test
     void paysThenShipsEveryParcel() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory()
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()
                 .workflows(SubWorkflows.class, SubWorkflows.Payment.class, SubWorkflows.Shipping.class,
-                        SubWorkflows.Receipt.class);
+                        SubWorkflows.Receipt.class)) {
 
-        Done done = env.start(SubWorkflows::fulfil, new Order("A-1", 4250, List.of("box 1", "box 2"))).result();
+            Done done = env.start(SubWorkflows::fulfil, new Order("A-1", 4250, List.of("box 1", "box 2"))).result();
 
-        assertEquals(new Done("captured auth-A-1", List.of("shipped box 1", "shipped box 2")), done);
+            assertEquals(new Done("captured auth-A-1", List.of("shipped box 1", "shipped box 2")), done);
+        }
     }
 }

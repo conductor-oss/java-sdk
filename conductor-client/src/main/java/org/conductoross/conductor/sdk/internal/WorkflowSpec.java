@@ -161,6 +161,16 @@ public final class WorkflowSpec {
 
     /** All @Workflow methods of a class. */
     public static List<WorkflowSpec> of(Class<?> type) {
+        // a @Workflow method that is not public is refused, not skipped: skipped, the class would
+        // read as having no workflow, with the annotation right there
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getAnnotation(Workflow.class) != null && !Modifier.isPublic(m.getModifiers())) {
+                    throw new IllegalArgumentException(c.getSimpleName() + "." + m.getName()
+                            + " is annotated @Workflow but is not public: make it public");
+                }
+            }
+        }
         List<WorkflowSpec> specs = new ArrayList<>();
         for (Method m : type.getMethods()) {
             if (m.getAnnotation(Workflow.class) != null) {
@@ -188,7 +198,14 @@ public final class WorkflowSpec {
             throw new IllegalArgumentException(method.getDeclaringClass().getSimpleName() + "." + method.getName()
                     + " is not a @Workflow method");
         }
-        return workflow.name().isBlank() ? snake(method.getName()) : workflow.name();
+        String value = workflow.value();
+        String name = workflow.name();
+        if (!value.isBlank() && !name.isBlank() && !value.equals(name)) {
+            throw new IllegalArgumentException(method.getDeclaringClass().getSimpleName() + "." + method.getName()
+                    + " names its workflow twice, as \"" + value + "\" and as name = \"" + name + "\": give one");
+        }
+        String given = !value.isBlank() ? value : name;
+        return given.isBlank() ? snake(method.getName()) : given;
     }
 
     public void factory(Supplier<Object> factory) {

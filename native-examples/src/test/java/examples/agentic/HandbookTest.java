@@ -18,6 +18,7 @@ import java.util.Map;
 import org.conductoross.conductor.sdk.SearchCall.Hit;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 import org.conductoross.conductor.sdk.testing.TestRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.agentic.Handbook.Answer;
@@ -28,6 +29,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class HandbookTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(Handbook.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void eachDocumentIsAddedWithItsTitle() {

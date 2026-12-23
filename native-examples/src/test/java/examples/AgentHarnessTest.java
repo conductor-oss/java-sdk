@@ -20,6 +20,7 @@ import org.conductoross.conductor.sdk.McpCall.McpResult;
 import org.conductoross.conductor.sdk.McpCall.McpTool;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 import org.conductoross.conductor.sdk.testing.TestRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.AgentHarness.Approval;
@@ -34,6 +35,11 @@ class AgentHarnessTest {
     private static final Goal GOAL = new Goal("Plan a day in Oslo", "http://mcp", "http://agent", 10);
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(AgentHarness.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void carriesOutEachStepTheModelChooses() {

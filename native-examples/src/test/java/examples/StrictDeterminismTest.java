@@ -79,14 +79,15 @@ class StrictDeterminismTest {
 
     @Test
     void theRecordedWorkflowIssuesACoupon() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(RecordedCoupon.class);
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()
+                .workflows(RecordedCoupon.class)) {
 
-        Coupon coupon = env.start(RecordedCoupon::issue, "ada").result();
+            Coupon coupon = env.start(RecordedCoupon::issue, "ada").result();
 
-        assertTrue(Set.of(10, 20).contains(coupon.percent()), coupon.toString());
-        assertEquals(coupon.code(), UUID.fromString(coupon.code()).toString());
-        assertNotNull(coupon.issued());
-        assertEquals("ada@example.com", coupon.sentTo());
+            assertTrue(Set.of(10, 20).contains(coupon.percent()), coupon.toString());
+            assertEquals(coupon.code(), UUID.fromString(coupon.code()).toString());
+            assertNotNull(coupon.issued());
+            assertEquals("ada@example.com", coupon.sentTo());
+        }
     }
 }

@@ -17,6 +17,7 @@ import java.util.Map;
 
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 import org.conductoross.conductor.sdk.testing.TestRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.agentic.Chat.Summary;
@@ -27,6 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ChatTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(Chat.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void eachAnswerIsAskedWithTheWholeConversation() {

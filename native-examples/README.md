@@ -109,6 +109,9 @@ Run the examples' tests:
 ./gradlew :native-examples:test --tests 'examples.*'
 ```
 
+Each test closes the `DurableTestEnvironment` it makes: with try-with-resources, or in an
+`@AfterEach` for one kept in a field.
+
 ## The SDK's own checks
 
 The checks of native workflows themselves (correctness suites in memory and against a real
