@@ -31,7 +31,7 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.conductoross.conductor.sdk.Conductor.*;
 
 public class InsuranceRulesChanged {
-    String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
+    String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765/claims");
 
     public record RequestAssess(Integer amount, String id) {}
     public record RequestSettle(Integer amount, String id, String idempotencyKey) {}
@@ -40,14 +40,12 @@ public class InsuranceRulesChanged {
 
     @Variable private boolean inspectionDone;
 
-   @WorkerTask("assess")
    public JsonNode assess(RequestAssess request) {
         return http("assess").post(apiUrl + "/assess")
             .body(Map.of("amount", request.amount(), "id", request.id()))
             .asJson();
    }
 
-   @WorkerTask("settle")
    public JsonNode settle(RequestAssess request, String idempotencyKey) {
         return http("settle").header("Idempotency-Key", idempotencyKey).post(apiUrl + "/settle")
             .body(Map.of("amount", request.amount(), "id", request.id()))
