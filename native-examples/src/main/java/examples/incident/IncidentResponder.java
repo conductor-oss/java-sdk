@@ -52,7 +52,7 @@ public class IncidentResponder {
             Conductor.join(logs, metrics, deployments);
 
             // 2. Use the incident context to diagnose it using the built-in Conductor LLM call...
-            String diagnosis = diagnoseIncident(logs.resultNow(), metrics.resultNow(), deployments.resultNow());
+            final var diagnosis = diagnoseIncident(logs.resultNow(), metrics.resultNow(), deployments.resultNow());
 
             PagerDuty.Incident incident = null;
 
