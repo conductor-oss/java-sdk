@@ -603,6 +603,17 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return new OutputStub("mcp:" + ref);
     }
 
+    /**
+     * Answers for a child workflow that is not a {@code @Workflow} method here: one called by name
+     * ({@code child(name, version, input, R.class)}) or by a definition the code built
+     * ({@code child(ref, definition, input, R.class)}). The answer is the child's output, a record
+     * or a map, or a value for its {@code result}. Given for the child's reference name, else the
+     * name in the code.
+     */
+    public OutputStub child(String ref) {
+        return new OutputStub("child:" + ref);
+    }
+
     /** Answers for an agent step: an {@code AgentResult}. */
     public OutputStub agent(String ref) {
         return new OutputStub("agent:" + ref);
