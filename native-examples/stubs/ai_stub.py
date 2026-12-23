@@ -37,7 +37,8 @@ examples and the kitchensink.
   POST /shipments                    creates a shipment for the order in the body; echoes the
                                      X-Request-Id header
   GET  /diff/<id>                    a pull request's diff, as JSON (the pull request review)
-  POST /comment                      posts a review comment; answers its id
+  POST /comment                      posts the review comment in "text"; answers its id, or HTTP 400
+                                     without a text
 
 A message is answered at once with an agent message, unless its text holds a marker:
 
@@ -543,7 +544,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(201, {"shipmentId": f"S-{number}", "orderId": req.get("orderId"), "carrier": "dhl",
                              "requestId": self.headers.get("X-Request-Id")})
             return
-        if self.path.startswith("/comment"):
+        if self.path == "/comment":
+            if not req.get("text"):
+                self._send(400, {"error": "text is required"})
+                return
             self._send(201, {"commentId": str(uuid.uuid4()), "text": req.get("text")})
             return
         agent = None
