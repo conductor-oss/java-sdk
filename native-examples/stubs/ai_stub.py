@@ -159,6 +159,27 @@ def plan(prompt):
 
 
 SHIPMENTS = []
+BUREAU_REQUESTS = {}
+BUREAU_FAILED_REQUESTS = 2
+
+
+def loan_check(path, req):
+    if path.startswith("/loan/credit"):
+        application = req.get("applicationId")
+        with LOCK:
+            requests = BUREAU_REQUESTS[application] = BUREAU_REQUESTS.get(application, 0) + 1
+        if requests <= BUREAU_FAILED_REQUESTS:
+            return 500, {"error": f"credit bureau failed (request {requests})"}
+        digits = re.sub(r"\D", "", str(req.get("ssn") or ""))
+        return 200, {"score": int(digits[-3:] or 0)}
+    if path.startswith("/loan/fraud"):
+        return 200, {"risk": "high" if (req.get("amount") or 0) > 500000 else "low"}
+    if path.startswith("/loan/sanctions"):
+        return 200, {"hit": str(req.get("name") or "").lower().startswith("mallory")}
+    if path.startswith("/loan/income"):
+        employer = req.get("employer") or ""
+        return 200, {"employer": employer, "verified": bool(employer), "annualIncome": 84000 if employer else 0}
+    return None
 
 
 def tool_calls(req, messages):
@@ -312,6 +333,8 @@ def chat(req):
         content = answer_from_context(user)
     elif model == "helpdesk":
         content = "Write to help@example.com or call +1 555 0100, any weekday."
+    elif model == "underwriter":
+        content = f"Underwriting memo. {' '.join(user.split())} Nothing here blocks the loan."
     elif "router" in model:
         lowered = user.lower()
         team = next((t for t, words in ROUTES if any(w in lowered for w in words)), "human")
@@ -456,6 +479,10 @@ class Handler(BaseHTTPRequestHandler):
                 number = len(SHIPMENTS)
             self._send(201, {"shipmentId": f"S-{number}", "orderId": req.get("orderId"), "carrier": "dhl",
                              "requestId": self.headers.get("X-Request-Id")})
+            return
+        check = loan_check(self.path, req)
+        if check:
+            self._send(*check)
             return
         agent = None
         if self.path.startswith("/a2a/"):

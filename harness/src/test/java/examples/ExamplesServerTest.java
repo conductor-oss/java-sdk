@@ -45,6 +45,7 @@ import servertest.LiveServer;
 import servertest.ServerExecution;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -94,8 +95,8 @@ class ExamplesServerTest {
             SubWorkflows.Payment.class, SubWorkflows.Shipping.class, SubWorkflows.Receipt.class, Cart.class,
             Timers.class, ErrorHandling.class, HttpCalls.class, HumanInTheLoop.class, LlmCalls.class, McpTools.class,
             AgentCalls.class, AgentHarness.class, RecordedCoupon.class, OrderFulfilment.class, Checkout.class,
-            TripBooking.class, SupportAgent.class, Chat.class, Research.class, Reflection.class, Handbook.class,
-            Guardrails.class, CodingAgent.class};
+            TripBooking.class, LoanPrequalification.class, SupportAgent.class, Chat.class, Research.class,
+            Reflection.class, Handbook.class, Guardrails.class, CodingAgent.class};
         conductor.workflows(workflows)
                 // each example's own tasks come with its class; these are the workers of other teams
                 .tasks(new PaymentsTeam(), new RiskTeam(), new CodingAgent.Workspace())
@@ -324,6 +325,39 @@ class ExamplesServerTest {
         WorkflowHandle<TripBooking.Itinerary> run = conductor.start(TripBooking::book, trip);
         assertEquals(TripBookingChaos.withoutFaults(trip), run.result(WAIT));
         replays(TripBooking.class, run);
+    }
+
+    @Test
+    void loanPrequalification() throws Exception {
+        String stamp = UUID.randomUUID().toString();
+        WorkflowHandle<LoanPrequalification.Prequalification> referred = conductor.start(LoanPrequalification::prequalify,
+                new LoanPrequalification.Application("ana-" + stamp, "Ana", "000-00-0712", "Initech", 25_000), ai());
+        WorkflowHandle<LoanPrequalification.Prequalification> lowScore = conductor.start(LoanPrequalification::prequalify,
+                new LoanPrequalification.Application("bo-" + stamp, "Bo", "000-00-0540", "Initech", 25_000), ai());
+        WorkflowHandle<LoanPrequalification.Prequalification> listed = conductor.start(LoanPrequalification::prequalify,
+                new LoanPrequalification.Application("mallory-" + stamp, "Mallory", "000-00-0780", "Globex", 25_000), ai());
+
+        LoanPrequalification.Prequalification outcome = referred.result(WAIT);
+        assertEquals(LoanPrequalification.Decision.REFER, outcome.decision());
+        assertEquals("Underwriting memo. Ana asks for a loan of 25000. Credit score: 712. Fraud risk: low. Sanctions hit: no."
+                + " Income: 84000 a year at Initech, confirmed by the employer. Nothing here blocks the loan.", outcome.memo());
+        assertEquals(new LoanPrequalification.Prequalification(LoanPrequalification.Decision.DECLINE,
+                "credit score 540 is under 600", null), lowScore.result(WAIT));
+        assertEquals(new LoanPrequalification.Prequalification(LoanPrequalification.Decision.DECLINE, "sanctions hit", null),
+                listed.result(WAIT));
+
+        ServerExecution execution = ServerExecution.of(hosted.client(), referred.workflowId());
+        assertEquals(List.of("FAILED", "FAILED", "COMPLETED"), attempts(execution, "credit_check"));
+        for (String check : List.of("fraud_check", "sanctions_check", "income_check")) {
+            assertEquals(List.of("COMPLETED"), attempts(execution, check), check);
+        }
+        assertFalse(ServerExecution.of(hosted.client(), listed.workflowId()).refs().contains("underwriting_memo"));
+        replays(LoanPrequalification.class, referred, lowScore, listed);
+    }
+
+    private static List<String> attempts(ServerExecution execution, String ref) {
+        return execution.tasks().stream().filter(t -> ref.equals(t.get("referenceTaskName")))
+                .map(t -> String.valueOf(t.get("status"))).toList();
     }
 
     @Test
