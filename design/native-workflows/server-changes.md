@@ -139,14 +139,16 @@ ordinary definition entries to the server, validated like any other and never sc
 the server nor `ui-next` reads `metadata.preview`.
 
 The execution diagram is drawn from the run list, the execution's own `workflowDefinition.tasks`,
-with the standard diagram code. When the execution is fetched, `ui-next` puts the entries a loop
-of the code made (`metadata.loops`, from `doWhile` or a `forEach` whose body is code) in a
-`DO_WHILE` named after the loop, each task in the iteration its `metadata.passes` gives, and adds
-a `DO_WHILE` task for the loop, with an iteration per pass (per item, `metadata.loopItems`, for a
-`forEach`). The server sets such a task's `parentTaskReferenceName` to the loop, and a `DO_WHILE`
-whose tasks name it as their parent draws, in the iteration selected, only the tasks that ran in
-it. `metadata.native.graph` is not read by the UI. Past that one step at fetch
-(`nativeGraph.ts`), the execution is drawn by the same code as any other.
+with the standard diagram code. When the execution is fetched, `ui-next` puts each run of a loop
+of the code (`metadata.loops`, from `doWhile` or a `forEach` whose body is code; one run per pass
+of the loop around it when loops nest) in a `DO_WHILE`, gives each of its tasks the run as its
+`parentTaskReferenceName` and the iteration its `metadata.passes` gives, and adds a `DO_WHILE`
+task for the run, with an iteration per pass (per item, `metadata.loopItems`, for a `forEach`).
+A `DO_WHILE` whose tasks name it as their parent draws, in the iteration selected, only the tasks
+that ran in it. The server sets no parent on these tasks, since the chat-completion mappers read
+an LLM task's parent as the source of its conversation history. `metadata.native.graph` is not
+read by the UI. Past that one step at fetch (`nativeGraph.ts`), the execution is drawn by the
+same code as any other.
 
 ### B6. Per-execution time scale for WAIT (removed)
 

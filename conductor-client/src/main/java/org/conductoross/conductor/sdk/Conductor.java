@@ -69,6 +69,7 @@ import org.conductoross.conductor.sdk.internal.WorkflowSpec;
 import org.conductoross.conductor.sdk.internal.WorkflowStubs;
 
 import com.netflix.conductor.client.http.ConductorClient;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 
 import tools.jackson.core.type.TypeReference;
 
@@ -561,6 +562,80 @@ public final class Conductor implements AutoCloseable {
         command.childMethod = method;
         command.childArgs = args;
         return (R) Engine.current().call(command);
+    }
+
+    /**
+     * Runs any registered workflow, written in code or in JSON, as a child workflow (SUB_WORKFLOW)
+     * and waits for it. The result is the child's output read as {@code resultType}, as a task's
+     * output is: a record from the output's fields, a value from its {@code result}.
+     */
+    public static <R> R child(String name, int version, Map<String, ?> input, Class<R> resultType) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("child(name, version, ...) needs the name of a registered workflow");
+        }
+        Command command = new Command(Command.Kind.SUB_WORKFLOW, name);
+        command.fields.put("subWorkflowParam", Map.of("name", name, "version", version));
+        input.forEach((k, v) -> command.input.put(k, Json.plain(v)));
+        command.resultType = resultType;
+        @SuppressWarnings("unchecked")
+        R result = (R) Engine.current().call(command);
+        return result;
+    }
+
+    /**
+     * Runs a workflow the code built, {@code definition}, as a child workflow (SUB_WORKFLOW) and
+     * waits for it. The definition travels with the task, so nothing is registered: the server
+     * starts the child from it. {@code ref} names the task, so a definition whose name comes from
+     * data names the same task on every replay. The definition is read when the call is first
+     * made; a replay gets the result of the child that ran. The result is the child's output read
+     * as {@code resultType}, as a task's output is.
+     */
+    public static <R> R child(String ref, WorkflowDef definition, Map<String, ?> input, Class<R> resultType) {
+        if (ref == null || ref.isBlank()) {
+            throw new IllegalArgumentException("child(ref, definition, ...) needs a reference name");
+        }
+        if (definition == null || definition.getName() == null || definition.getName().isBlank()) {
+            throw new IllegalArgumentException("the definition of child " + ref + " has no name");
+        }
+        if (definition.getTasks() == null || definition.getTasks().isEmpty()) {
+            throw new IllegalArgumentException("the definition of child " + ref + " (" + definition.getName()
+                    + ") has no tasks");
+        }
+        if (definition.getMetadata() != null && definition.getMetadata().get("native") != null) {
+            throw new IllegalArgumentException("the definition of child " + ref + " (" + definition.getName()
+                    + ") is a native workflow's; call its @Workflow method with child(Sub::run, input)");
+        }
+        Command command = new Command(Command.Kind.SUB_WORKFLOW, ref);
+        command.explicitRef = ref;
+        Map<String, Object> param = new LinkedHashMap<>();
+        param.put("name", definition.getName());
+        param.put("version", definition.getVersion());
+        // written as built: its ${...} are the child's own (02-protocol §8, obligation 9)
+        param.put("workflowDefinition", Json.plain(definition));
+        command.fields.put("subWorkflowParam", param);
+        input.forEach((k, v) -> command.input.put(k, Json.plain(v)));
+        command.resultType = resultType;
+        @SuppressWarnings("unchecked")
+        R result = (R) Engine.current().call(command);
+        return result;
+    }
+
+    /**
+     * Text to place in a definition the code builds for {@link #child(String, WorkflowDef, Map, Class)}
+     * as data, not as a mapping: every {@code ${} in it is written {@code $${}, which the child's
+     * evaluation turns back into {@code ${}. The definition's own mappings, such as {@code
+     * ${workflow.input.text}}, are written plain.
+     */
+    public static String literal(String text) {
+        return text == null ? null : Entries.escape(text);
+    }
+
+    /**
+     * A value to place in a definition the code builds as data: a record or a map as its JSON,
+     * with every {@code ${} in its text written {@code $${}, at any depth.
+     */
+    public static Object literal(Object value) {
+        return Entries.escape(Json.plain(value));
     }
 
     /** Starts a {@code @Workflow} method as an independent execution and does not wait. */

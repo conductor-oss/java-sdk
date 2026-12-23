@@ -166,6 +166,8 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 | `async(() -> ...)` returning a `java.util.concurrent.Future` (a `Future<Void>` for a body that returns nothing), `join(f1, f2)` then `resultNow()`, or `Future.get()` | FORK_JOIN + JOIN, one branch per async block that calls the server, each with its own continuation points; a block that returns without a server call is plain Java. `async` does not wait: lanes still running at the next durable call get a JOIN that completes at once, and a later `join` or `get` adds a JOIN naming those lanes. It works inside another `async` block, and a join waits for what the lane started. | each branch when its own task completes |
 | `fanOut(items, item -> ...)`, returning the `List` of results once every item is done; `fanOutEach(items, item -> ...)` for a body that returns nothing | FORK_JOIN with one branch per item + JOIN; drawn as FORK_JOIN_DYNAMIC + JOIN in an untaken case or the registered definition, where the items are not known | once |
 | `child(Other::method, input)` / `childAsync(...)`, for a `@Workflow` method with a result or without | SUB_WORKFLOW, typed by the referenced `@Workflow` method | when the child completes |
+| `child(name, version, input, R.class)`, for any registered definition | SUB_WORKFLOW naming it; the result is the child's output as `R` | when the child completes |
+| `child(ref, definition, input, R.class)`, for a `WorkflowDef` the code builds (by hand, or with `ConductorWorkflow.toWorkflowDef()`) | SUB_WORKFLOW `ref` carrying the definition inline; nothing is registered, the server starts the child from the copy in the task. The definition is read when the call is first made, so a replay gets the result of the child that ran. Its mappings (`${workflow.input.x}`, `${task.output.y}`) are sent as written; data put into it goes through `literal(value)`, which escapes every `${` so the child does not evaluate it. A definition with no name, no tasks, or a native one is refused at the call. The registered graph and an untaken case show it as SUB_WORKFLOW `ref` without its definition, which exists only at run time | when the child completes |
 | `startWorkflow(name, version, input)` / `startWorkflow(Other::method, input)` | START_WORKFLOW | never (fire and forget); a failure shows in the UI only |
 | `sleep(duration)` | WAIT with duration | when the timer fires |
 | `repeatUntil(body, condition, backoff)` | DO_WHILE { WAIT, task }; the first check runs after one interval | once, when the loop ends |
@@ -658,14 +660,17 @@ code paused on shows its continuation (lane, number, state, applied time) in its
 the run appended in the order the code called them, is what the page draws. A plain `if`, `switch`
 or loop has no task, so the diagram shows the calls it made in a line. A loop of the code
 (`doWhile`, a `forEach` whose body is code) has no task on the server either: each task it made
-says so in `metadata.loops` and its pass in `metadata.passes`, so the page puts those entries in a
-DO_WHILE named after the loop, gives each task the iteration of its pass and adds a DO_WHILE task
-whose iterations are the passes (one per item for a `forEach`, from `metadata.loopItems`). The
-server names that loop as each such task's `parentTaskReferenceName`, and a DO_WHILE whose tasks
-name it as their parent draws, in the iteration selected, only the tasks that ran in it: a pass
-that took the `if` shows its call, and the pass after it shows its own. From there nothing in the
-page asks whether the workflow is native: the diagram, statuses and iterations are those of any
-workflow.
+says so in `metadata.loops` and its pass in `metadata.passes`. So when the execution is fetched,
+the page puts each run of the loop in a DO_WHILE: one run per pass of the loop around it when
+loops nest, the first named after the loop and the next ones `name_2`, `name_3`, …. It gives each
+task the run as its `parentTaskReferenceName` and its pass as its iteration, and adds a DO_WHILE
+task per run whose iterations are the passes (one per item for a `forEach`, from
+`metadata.loopItems`). A DO_WHILE whose tasks name it as their parent draws, in the iteration
+selected, only the tasks that ran in it: a pass that took the `if` shows its call, the pass after
+it shows its own, and a nested loop shows the run of the outer pass selected. The server sets no
+parent on these tasks: an LLM task's parent decides which earlier tasks become its conversation
+history. From there nothing in the page asks whether the workflow is native: the diagram,
+statuses and iterations are those of any workflow.
 
 A `switchOn` shows as a SWITCH node with every declared case as a branch, the default included,
 and the taken case marked from the task's `selectedCase`; the calls its body made sit inside that
