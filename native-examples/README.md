@@ -19,6 +19,7 @@ They come in three packages:
 | [Loops](src/main/java/examples/Loops.java) | each loop twice: plain Java `for`, `while` and `do`-`while`, then `forEach`, `repeatUntil` and `doWhile` |
 | [Parallel](src/main/java/examples/Parallel.java) | `async` and `join`; `fanOut`, a branch per item |
 | [Sub workflows](src/main/java/examples/SubWorkflows.java) | `child` to wait for a workflow's result, two at once with `async`, `startWorkflow` to start one and carry on. The deterministic counterpart is [Customer onboarding](src/main/java/examples/deterministic/CustomerOnboarding.java) |
+| [Dynamic sub workflow](src/main/java/examples/DynamicSubWorkflow.java) | `child(ref, definition, input, R.class)`: a rules task picks an order's fulfilment steps, and the workflow builds a JSON workflow of them, with input and output mappings, and runs it as a child; `literal(...)` keeps the customer's gift note as text; nothing is registered for the child |
 | [Signals](src/main/java/examples/Signals.java) | `@Signal`, `@Update`, `@Query`, `@Variable` and `awaitCondition`: a shopping cart |
 | [Timers](src/main/java/examples/Timers.java) | durable `sleep`, `now()`, and `@Schedule` |
 | [Error handling](src/main/java/examples/ErrorHandling.java) | retries, `NonRetryableException`, `catch (TaskFailure e)`, undoing with a saga, `WorkflowFailedException`. Tasks run at least once, so a task that charges or books should be idempotent; [Side effects](src/main/java/examples/SideEffects.java) passes the refund its id as an idempotency key |
