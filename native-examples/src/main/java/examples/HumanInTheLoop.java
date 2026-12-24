@@ -91,10 +91,10 @@ public class HumanInTheLoop {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(HumanInTheLoop.class).init();
+            conductor.host().workflows(HumanInTheLoop.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            HumanInTheLoop humanInTheLoop = conductor.workflowStub(HumanInTheLoop.class);
+            HumanInTheLoop humanInTheLoop = conductor.proxy(HumanInTheLoop.class);
 
             Expense expense = new Expense("EXP-7", "ana", "mia", 840, "conference travel");
             WorkflowHandle<String> run = conductor.start(() -> humanInTheLoop.approve(expense));

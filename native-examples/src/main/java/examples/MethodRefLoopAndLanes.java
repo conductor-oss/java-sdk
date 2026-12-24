@@ -60,10 +60,10 @@ public class MethodRefLoopAndLanes {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(PackRef.class).init();
+            conductor.host().workflows(PackRef.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            PackRef packRef = conductor.workflowStub(PackRef.class);
+            PackRef packRef = conductor.proxy(PackRef.class);
             WorkflowHandle<List<String>> run = conductor.start(() -> packRef.pack(List.of("book", "lamp", "mug")));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));

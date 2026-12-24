@@ -877,7 +877,7 @@ public final class CodeReader {
         private AbstractInsnNode source(int i, int argc, int arg) {
             Frame<SourceValue> frame = frames[i];
             int at = frame.getStackSize() - argc + arg;
-            if (at < 0) {
+            if (arg >= argc || at < 0) { // no such argument: llm() names no ref
                 return null;
             }
             Set<AbstractInsnNode> sources = frame.getStack(at).insns;

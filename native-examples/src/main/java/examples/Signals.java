@@ -103,10 +103,10 @@ public class Signals {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Cart.class).init();
+            conductor.host().workflows(Cart.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Cart carts = conductor.workflowStub(Cart.class);
+            Cart carts = conductor.proxy(Cart.class);
 
             WorkflowHandle<String> cart = conductor.start(() -> carts.shop("ana"));
             System.out.println("execution: " + cart.workflowId());

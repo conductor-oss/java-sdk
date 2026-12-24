@@ -88,10 +88,10 @@ public class InvoiceMatching {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(InvoiceMatching.class).init();
+            conductor.host().workflows(InvoiceMatching.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            InvoiceMatching invoiceMatching = conductor.workflowStub(InvoiceMatching.class);
+            InvoiceMatching invoiceMatching = conductor.proxy(InvoiceMatching.class);
             for (String messageId : List.of("m1", "m2", "m3")) {
                 WorkflowHandle<String> run = conductor.start(() -> invoiceMatching.match(messageId));
                 System.out.println(messageId + ": " + run.result(Duration.ofSeconds(30)) + "  (" + run.workflowId() + ")");

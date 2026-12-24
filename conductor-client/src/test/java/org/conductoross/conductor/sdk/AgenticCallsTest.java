@@ -52,7 +52,7 @@ class AgenticCallsTest {
             List<Message> conversation = new ArrayList<>(List.of(Message.user(question)));
             for (int step = 0; step < 5; step++) {
                 Reply reply = Conductor.llm("agent").model("litellm/tool-caller").messages(conversation)
-                        .tools(Tool.of(Orders::status, "The status of an order")).temperature(0.2).maxTokens(200).reply();
+                        .tools(Tool.of(Orders::status, "The status of an order")).temperature(0.2).maxTokens(200).send();
                 if (!reply.wantsTools()) {
                     return reply.text();
                 }
@@ -62,6 +62,15 @@ class AgenticCallsTest {
                 }
             }
             return "gave up";
+        }
+
+        /** The calls name no ref: the SDK names them. */
+        @Workflow(name = "ac_unnamed")
+        public String unnamed(@InputParam("question") String question) {
+            String found = Conductor.mcp().server("http://tools.example.com/mcp").call("lookup", Map.of("q", question)).text();
+            String draft = Conductor.llm().model("litellm/writer").prompt("Draft: " + found).as(String.class);
+            String polished = Conductor.llm().model("litellm/writer").prompt("Polish: " + draft).as(String.class);
+            return Conductor.human().await(String.class, java.time.Duration.ofHours(1)).orElse(polished);
         }
 
         @Workflow(name = "ac_rag")
@@ -109,6 +118,27 @@ class AgenticCallsTest {
                 assertEquals(Map.of("result", "order 7 shipped"), answered.get("output"));
             }
         }
+    }
+
+    @Test
+    void callsThatNameNoRefAreNamedByTheSdk() {
+        for (DurableTestEnvironment env : bothEngines()) {
+            try (env) {
+                env.workflows(Agent.class);
+                env.mcp("mcp").respond(new McpCall.McpResult(List.of(Map.of("type", "text", "text", "found")), false));
+                env.llm("llm").respond("a draft");
+                env.llm("llm_2").respond("a polished draft");
+                env.human("human").answer("approved");
+                TestRun<String> run = env.start(Agent::unnamed, "q");
+                assertEquals("approved", run.result());
+                assertEquals("Draft: found", run.inputOf("llm").get("userInput"));
+                assertEquals("Polish: a draft", run.inputOf("llm_2").get("userInput"));
+            }
+        }
+        // the definition draws them under the names the run gives them
+        String all = Conductor.definitions(Agent.class).toString();
+        assertTrue(all.contains("taskReferenceName=mcp,") && all.contains("taskReferenceName=llm,")
+                && all.contains("taskReferenceName=llm_2,") && all.contains("taskReferenceName=human,"), all);
     }
 
     @Test

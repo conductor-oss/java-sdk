@@ -173,10 +173,10 @@ public class DynamicSubWorkflow {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             // hosts the workflow, the rules and the steps the child runs
-            conductor.workflows(DynamicSubWorkflow.class).init();
+            conductor.host().workflows(DynamicSubWorkflow.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            DynamicSubWorkflow workflow = conductor.workflowStub(DynamicSubWorkflow.class);
+            DynamicSubWorkflow workflow = conductor.proxy(DynamicSubWorkflow.class);
 
             Order boots = new Order("A-100", "sam@example.com", "US", List.of("boots", "laces"), false,
                     "Happy birthday! Your code is ${SAM-2026}");

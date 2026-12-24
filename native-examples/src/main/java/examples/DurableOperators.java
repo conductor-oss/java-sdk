@@ -115,8 +115,8 @@ public class DurableOperators {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(DurableOperators.class).init();
-            DurableOperators orders = conductor.workflowStub(DurableOperators.class, Duration.ofMinutes(2));
+            conductor.host().workflows(DurableOperators.class).startHosting();
+            DurableOperators orders = conductor.proxy(DurableOperators.class, Duration.ofMinutes(2));
 
             WorkflowHandle<String> handle =
                     conductor.start(() -> orders.run("order-2", List.of("tv", "phone", "sofa"), true));

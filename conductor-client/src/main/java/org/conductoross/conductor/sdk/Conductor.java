@@ -103,14 +103,14 @@ import tools.jackson.core.type.TypeReference;
  *
  * <p>Outside workflow code, an instance of this class runs native workflows over a {@link
  * ConductorClient}: create one with {@link #of(ConductorClient)}, run workflows and tasks with
- * {@link #workflows} and {@link #tasks}, and start executions with {@link #start}. The client is configured as for any
+ * {@link #host}, and start executions with {@link #start}. The client is configured as for any
  * Conductor client (its builder, {@link ConductorClient#fromEnvironment()}, an Orkes {@code
  * ApiClient} with keys, or the Spring bean), and stays its creator's to shut down.
  *
  * <pre>{@code
  * ConductorClient client = ConductorClient.fromEnvironment();
  * try (Conductor conductor = Conductor.of(client)) {
- *     conductor.workflows(OrderWorkflow.class).tasks(new PaymentTasks()).start();
+ *     conductor.host().workflows(OrderWorkflow.class).tasks(new PaymentTasks()).startHosting();
  *     OrderResult result = conductor.execute(OrderWorkflow::process, order, Duration.ofMinutes(1));
  * }
  * client.shutdown();
@@ -127,11 +127,11 @@ public final class Conductor implements AutoCloseable {
     /**
      * A task stub: an instance of a class with {@code @WorkerTask} methods whose calls schedule
      * those tasks. Conductor passes one for each task-class parameter of a workflow's
-     * constructor; this is for a factory given to {@code conductor.workflows(Type.class, factory)},
+     * constructor; this is for a factory given to {@code conductor.host().workflows(Type.class, factory)},
      * when the constructor also takes something else:
      *
      * <pre>{@code
-     * conductor.workflows(OrderWorkflow.class, () -> new OrderWorkflow(Conductor.stub(OrderTasks.class), config))
+     * conductor.host().workflows(OrderWorkflow.class, () -> new OrderWorkflow(Conductor.stub(OrderTasks.class), config))
      * }</pre>
      */
     public static <T> T stub(Class<T> taskClass) {
@@ -722,6 +722,15 @@ public final class Conductor implements AutoCloseable {
     }
 
     /**
+     * A human task whose reference the SDK makes: {@code human}, then {@code human_2}, ... for the
+     * next ones in the run. Name it ({@link #human(String)}) when something completes it by its
+     * reference.
+     */
+    public static HumanCall human() {
+        return human("human");
+    }
+
+    /**
      * A wait any system ends by completing the task {@code ref}: {@code
      * external(ref).await(Type.class, timeout)}.
      */
@@ -737,9 +746,19 @@ public final class Conductor implements AutoCloseable {
         return new LlmCall(ref);
     }
 
+    /** A chat completion whose reference the SDK makes: {@code llm}, then {@code llm_2}, ... */
+    public static LlmCall llm() {
+        return llm("llm");
+    }
+
     /** Calls an MCP server's tools from the Conductor server. */
     public static McpCall mcp(String ref) {
         return new McpCall(ref);
+    }
+
+    /** As {@link #mcp(String)}, with a reference the SDK makes: {@code mcp}, then {@code mcp_2}, ... */
+    public static McpCall mcp() {
+        return mcp("mcp");
     }
 
     /**
@@ -793,7 +812,7 @@ public final class Conductor implements AutoCloseable {
 
     /**
      * Registers the definitions of these workflow classes, and their schedules, without starting
-     * workers: for a deploy step that publishes what a build contains. {@link Workers#init()}
+     * workers: for a deploy step that publishes what a build contains. {@link Workers#startHosting()}
      * does the same on start-up. Each workflow's continuation lease is read as a host reads it,
      * from the system properties ({@code conductor.workflow.<name>.continuationTimeout}).
      */
@@ -837,22 +856,21 @@ public final class Conductor implements AutoCloseable {
     }
 
     /**
-     * Runs these workflow classes in this process: add task objects and options to what this
-     * returns, then {@code start()} registers the definitions and starts polling. Each call starts
-     * a separate set of workers; closing this Conductor stops them all.
+     * Hosts workflows and tasks in this process: give the workflow classes and task objects to
+     * what this returns, then {@link Workers#startHosting()} registers the definitions and starts
+     * polling.
+     *
+     * <pre>{@code
+     * conductor.host()
+     *         .workflows(SupportAgent.class)
+     *         .tasks(new SupportTasks())
+     *         .startHosting();
+     * }</pre>
+     *
+     * Each call is a separate host; closing this Conductor stops them all.
      */
-    public Workers workflows(Class<?>... workflowClasses) {
-        return newWorkers().workflows(workflowClasses);
-    }
-
-    /** As {@link #workflows}, for a workflow class whose instances need constructor arguments. */
-    public <T> Workers workflows(Class<T> workflowClass, Supplier<T> factory) {
-        return newWorkers().workflows(workflowClass, factory);
-    }
-
-    /** As {@link #workflows}, for objects with {@code @WorkerTask} methods. */
-    public Workers tasks(Object... taskObjects) {
-        return newWorkers().tasks(taskObjects);
+    public Workers host() {
+        return newWorkers();
     }
 
     /** The spec of a workflow class these workers host, with its factory, if any of them does. */
@@ -923,36 +941,36 @@ public final class Conductor implements AutoCloseable {
     }
 
     /**
-     * A stub of a workflow class, to start its workflows by calling their methods. A call starts an
+     * A proxy of a workflow class, to start its workflows by calling their methods. A call starts an
      * execution on the server, waits for it to finish and returns its result:
      *
      * <pre>{@code
-     * MoneyTransfer transfers = conductor.workflowStub(MoneyTransfer.class);
+     * MoneyTransfer transfers = conductor.proxy(MoneyTransfer.class);
      * String id = transfers.transferMoney("a", "b", amount);                          // waits
      * WorkflowHandle<String> h = conductor.start(() -> transfers.transferMoney("a", "b", amount)); // does not
      * }</pre>
      *
-     * <p>Use the stub, not an object made with {@code new}: that one is an ordinary object, whose
-     * workflow method runs in the caller's thread without Conductor. The stub is a generated
+     * <p>Use the proxy, not an object made with {@code new}: that one is an ordinary object, whose
+     * workflow method runs in the caller's thread without Conductor. The proxy is a generated
      * subclass, made without running the constructor, so neither the class nor its workflow methods
      * can be final. It can be shared between threads. Only its {@code @Workflow} methods can be
      * called; signals, updates and queries go through the {@link WorkflowHandle}. It is for client
      * code: workflow code runs another workflow with {@code child}.
      *
-     * <p>A call waits for as long as the execution runs: {@link #workflowStub(Class, Duration)} sets
+     * <p>A call waits for as long as the execution runs: {@link #proxy(Class, Duration)} sets
      * a limit. It throws what {@link WorkflowHandle#result} throws. Each call starts a new execution,
      * so a call repeated after a failure or a timeout does the work again.
      */
-    public <T> T workflowStub(Class<T> workflowClass) {
+    public <T> T proxy(Class<T> workflowClass) {
         return newWorkflowStub(workflowClass, null);
     }
 
     /**
-     * As {@link #workflowStub(Class)}, with a limit on how long a call waits. A call that reaches it
+     * As {@link #proxy(Class)}, with a limit on how long a call waits. A call that reaches it
      * throws {@link WorkflowTimeoutException}, which has the execution's id; the execution keeps
      * running.
      */
-    public <T> T workflowStub(Class<T> workflowClass, Duration timeout) {
+    public <T> T proxy(Class<T> workflowClass, Duration timeout) {
         return newWorkflowStub(workflowClass, Objects.requireNonNull(timeout, "timeout"));
     }
 
@@ -981,7 +999,7 @@ public final class Conductor implements AutoCloseable {
 
         Object start(Conductor owner, Method method, Object[] args) {
             if (owner != conductor) {
-                throw new IllegalArgumentException("the workflow stub was made by another Conductor: start it with that one");
+                throw new IllegalArgumentException("the workflow proxy was made by another Conductor: start it with that one");
             }
             if (handle != null) {
                 throw new IllegalStateException("start(() -> ...) takes one workflow call, and this is a second: "
@@ -1002,7 +1020,7 @@ public final class Conductor implements AutoCloseable {
     }
 
     /**
-     * Starts an execution by a call of a {@link #workflowStub workflow stub}, and returns its handle
+     * Starts an execution by a call of a {@link #proxy workflow proxy}, and returns its handle
      * without waiting for the result:
      *
      * <pre>{@code
@@ -1010,7 +1028,7 @@ public final class Conductor implements AutoCloseable {
      * }</pre>
      *
      * <p>The lambda runs at once, in this thread, and makes the one call, with nothing done to what
-     * it returns, since there is no result yet. An object made with {@code new} in place of the stub
+     * it returns, since there is no result yet. An object made with {@code new} in place of the proxy
      * is refused before anything runs, when the lambda takes it from a local variable or from a
      * field of its class.
      */
@@ -1050,7 +1068,7 @@ public final class Conductor implements AutoCloseable {
         }
         if (start.handle == null) {
             throw new IllegalStateException("start(() -> ...) started no workflow: the lambda must call a @Workflow"
-                    + " method of a stub from conductor.workflowStub(...)");
+                    + " method of a proxy from conductor.proxy(...)");
         }
         if (!(lambda instanceof VoidWorkflowCall)
                 && !Objects.equals(returned, start.placeholder)) {

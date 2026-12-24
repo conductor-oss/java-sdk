@@ -39,7 +39,7 @@ class HumanWaitServerTest {
     @BeforeAll
     static void host() {
         hosted = LiveServer.get().conductor();
-        hosted.conductor().workflows(HumanWait.class).tasks(new HumanWait.Tasks()).init();
+        hosted.conductor().host().workflows(HumanWait.class).tasks(new HumanWait.Tasks()).startHosting();
         hosted.awaitDefinitions(HumanWait.class);
     }
 

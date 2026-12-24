@@ -59,7 +59,7 @@ import tools.jackson.core.type.TypeReference;
  * Hosts workflow classes and task classes in this process. A workflow class brings the {@code
  * @WorkerTask} methods it has itself; task classes are given to {@link #tasks}.
  *
- * <p>{@link #init()} registers, from the annotations, a skeleton definition for each workflow and
+ * <p>{@link #startHosting()} registers, from the annotations, a skeleton definition for each workflow and
  * a task definition for each task, then starts polling. The {@code @WorkerTask} methods run as
  * {@link AnnotatedWorkerExecutor} runs them: thread count, polling interval, poll timeout, poller
  * count and domain from {@code conductor.worker.<task>.<setting>}, else {@code
@@ -253,7 +253,7 @@ public final class Workers implements AutoCloseable {
         for (Object o : objects) {
             if (o instanceof org.conductoross.conductor.sdk.internal.WorkflowStubs.Stub) {
                 String name = o.getClass().getSuperclass().getSimpleName();
-                throw new IllegalArgumentException("this " + name + " is a workflow stub, which cannot run tasks: pass"
+                throw new IllegalArgumentException("this " + name + " is a workflow proxy, which cannot run tasks: pass"
                         + " an object made with new " + name + "(...)");
             }
         }
@@ -278,9 +278,9 @@ public final class Workers implements AutoCloseable {
      * an error for each failed attempt. A workflow class that cannot be created fails here, since
      * that is a fault in the code that no retry fixes.
      */
-    public Workers init() {
+    public Workers startHosting() {
         if (started) {
-            throw new IllegalStateException("these workers were already started: make new ones with Conductor.workflows(..)");
+            throw new IllegalStateException("this host was already started: make another with conductor.host()");
         }
         started = true;
         // fail now, not on the first continuation, when a workflow class cannot be created
@@ -653,7 +653,7 @@ public final class Workers implements AutoCloseable {
     /** A workflow's settings, read and checked once, when the host starts. */
     record Settings(long parkMillis, int maxParked) {}
 
-    /** The settings of each hosted code type, as {@link #init()} read them. */
+    /** The settings of each hosted code type, as {@link #startHosting()} read them. */
     private final Map<String, Settings> resolved = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
@@ -793,7 +793,7 @@ public final class Workers implements AutoCloseable {
     /**
      * Waits, up to {@code max}, for this host to register its definitions when it hosts
      * {@code spec} and has not registered yet; returns at once otherwise. A start in the same
-     * process right after {@link #init()} would otherwise find no definition.
+     * process right after {@link #startHosting()} would otherwise find no definition.
      */
     void awaitRegistered(WorkflowSpec spec, Duration max) {
         boolean hosted = specsByCodeType.values().stream()
@@ -811,7 +811,7 @@ public final class Workers implements AutoCloseable {
         return specsByCodeType.values().stream().filter(s -> s.type == type).findFirst();
     }
 
-    /** Whether the definitions have been registered since {@link #init()}. */
+    /** Whether the definitions have been registered since {@link #startHosting()}. */
     boolean isRegistered() {
         return registered;
     }

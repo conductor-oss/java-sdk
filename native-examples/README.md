@@ -41,7 +41,7 @@ They come in three packages:
 
 | Example | What it shows |
 |---|---|
-| [Tool calling](src/main/java/examples/agentic/SupportAgent.java) | an agent whose tools are your `@WorkerTask` methods: `Tool.of(Tasks::orderStatus, "...")`, `.tools(...).reply()`, and a plain Java loop that runs the tools the model asks for (`call.run()`), sends their results back as turns, and stops at a step or token budget |
+| [Tool calling](src/main/java/examples/agentic/SupportAgent.java) | an agent whose tools are your `@WorkerTask` methods: `Tool.of(Tasks::orderStatus, "...")`, `.tools(...).send()`, and a plain Java loop that runs the tools the model asks for (`call.run()`), sends their results back as turns, and stops at a step or token budget |
 | [Chat](src/main/java/examples/agentic/Chat.java) | a conversation that is a workflow: each message an `@Update`, the history a `@Variable`, every answer asked with the whole conversation (`.messages(history)`); it lives as long as the conversation, holding no thread while it waits |
 | [Research](src/main/java/examples/agentic/Research.java) | a planner model splits a topic into questions (structured output), `fanOut` researches each in a lane of its own, a writer combines the findings |
 | [Reflection](src/main/java/examples/agentic/Reflection.java) | draft, review by a judge model (structured output), revise with its feedback, until it approves or the rounds run out |

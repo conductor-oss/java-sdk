@@ -82,7 +82,7 @@ public class CallForms {
     public static void main(String[] args) throws Exception {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(CallForms.class).init();
+            conductor.host().workflows(CallForms.class).startHosting();
             Duration t = Duration.ofMinutes(2);
             WorkflowHandle<String> main = conductor.start(CallForms::run, "in");
             System.out.println("PROOF cf_main " + main.workflowId() + " -> " + main.result(t));

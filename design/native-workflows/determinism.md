@@ -437,7 +437,7 @@ calls its task again at the point the execution has reached.
 - **The in-memory environment** (`DurableTestEnvironment.inMemory()`) runs the method once, start
   to end, with no replay: it tests what the workflow does, not whether it is deterministic. It
   does not run the check either.
-- **Dev mode** (`conductor.workflows(...).devMode(true)`) replays every continuation against a
+- **Dev mode** (`conductor.host().workflows(...).devMode(true)`) replays every continuation against a
   real server and keeps no code in memory. A host outside dev mode replays rarely, so code that
   is not deterministic can run for weeks there and diverge on the first deploy; run a workflow
   in dev mode, or with `conductor.workflow.<name>.parkTimeout=0`, before it goes out.

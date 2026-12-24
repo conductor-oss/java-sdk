@@ -241,7 +241,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
             }
             String key = name() + "." + starts.incrementAndGet();
             Conductor client = Conductor.of(ConductorClient.builder().basePath(server.url(key)).build());
-            Process p = new Process(key, client, newWorkers(client, name()).init());
+            Process p = new Process(key, client, newWorkers(client, name()).startHosting());
             if (!process.compareAndSet(null, p)) {
                 p.closeLater(); // started meanwhile by another thread
             }
@@ -280,7 +280,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
     /** A host of this environment's workflows and tasks, not started. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private Workers newWorkers(Conductor client, String workerId) {
-        Workers w = client.tasks(taskObjects.toArray());
+        Workers w = client.host().tasks(taskObjects.toArray());
         for (Class<?> type : workflowTypes) {
             Supplier factory = factories.get(type);
             if (factory != null) {
@@ -427,7 +427,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
                 generation++;
             }
             if (hostCount == 1) {
-                host = newWorkers(conductor, null).init();
+                host = newWorkers(conductor, null).startHosting();
             } else {
                 // the test's client hosts nothing: each host is a process of its own
                 if (hostList.isEmpty()) {

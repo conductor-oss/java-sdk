@@ -41,7 +41,7 @@ class FailuresServerTest {
     @BeforeAll
     static void host() {
         hosted = LiveServer.get().conductor();
-        hosted.conductor().workflows(Failures.class).tasks(new Failures.Tasks()).init();
+        hosted.conductor().host().workflows(Failures.class).tasks(new Failures.Tasks()).startHosting();
         hosted.awaitDefinitions(Failures.class);
     }
 
