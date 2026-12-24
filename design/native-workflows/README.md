@@ -318,7 +318,11 @@ cd order-service && ./mvnw -q compile exec:java
 - Breakpoints just work: the code runs on a plain thread while a continuation is processed.
   `devMode()` stretches the continuation lease to an hour so a pause at a breakpoint is not
   mistaken for a dead worker, scales timers down, and logs every pause with its source line and
-  the UI link.
+  the UI link. The environment variable `CONDUCTOR_DEV` (`true` or `false`) sets it for every host
+  of the process; the examples' Gradle tasks set it to `true`. When it is not set, dev mode is on
+  in a JVM started for a debugger (`-agentlib:jdwp`, as an IDE's Debug starts it), with a warning
+  in the log: a host left with JDWP on in production would otherwise hold a dead host's
+  executions for an hour. `devMode(...)` in the code decides instead of both.
 - Attach to any execution: `DurableDebugger.attach(KitchenSinkWorkflow.class, workflowId)` re-runs
   the class in the IDE against the recorded results of a real execution, local or production, with
   breakpoints and the real data. The CLI prints the invocation: `conductor workflow debug <id>`.

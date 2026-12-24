@@ -104,6 +104,10 @@ export CONDUCTOR_SERVER_URL=http://localhost:8080/api
 Each prints the execution's id: open it in the Conductor UI, at `/execution/<id>`, to see the diagram. Set `STUB_URL`
 when the stub is not on `http://localhost:8765`.
 
+These tasks set `CONDUCTOR_DEV=true`, which runs the workflows in dev mode: a pause at a breakpoint does not time out
+the continuation, and every continuation replays. An example started with your IDE's Debug is in dev mode too, since the
+debugger is on its command line; `CONDUCTOR_DEV=false` turns it off.
+
 Run the examples' tests:
 
 ```shell

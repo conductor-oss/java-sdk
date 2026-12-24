@@ -12,6 +12,7 @@
  */
 package org.conductoross.conductor.sdk;
 
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.time.Duration;
@@ -114,6 +115,8 @@ public final class Workers implements AutoCloseable {
     private boolean discoverTasks = true;
     private String workerId;
     private boolean devMode;
+    /** Dev mode is on only because a debugger was found, not because anything asked for it. */
+    private boolean devModeForDebugger;
     private boolean discovery = true;
     /** The continuation lease a workflow gets when no setting names one. */
     static final Duration CONTINUATION_TIMEOUT = Duration.ofSeconds(30);
@@ -159,6 +162,19 @@ public final class Workers implements AutoCloseable {
             }
         }
         this.workerId = id;
+        String dev = System.getenv("CONDUCTOR_DEV");
+        if (dev != null && !dev.isBlank()) {
+            this.devMode = Boolean.parseBoolean(dev.trim());
+        } else {
+            this.devModeForDebugger = debuggerAttached(ManagementFactory.getRuntimeMXBean().getInputArguments());
+            this.devMode = devModeForDebugger;
+        }
+    }
+
+    /** Whether the JVM was started for a debugger: the JDWP agent is on its command line. */
+    static boolean debuggerAttached(List<String> jvmArguments) {
+        return jvmArguments.stream()
+                .anyMatch(a -> a.startsWith("-agentlib:jdwp") || a.startsWith("-Xrunjdwp") || a.equals("-Xdebug"));
     }
 
     public Workers workerId(String workerId) {
@@ -168,10 +184,15 @@ public final class Workers implements AutoCloseable {
 
     /**
      * Development mode: generous continuation timeouts, for breakpoints, and no code kept in
-     * memory between continuations, so that every continuation replays.
+     * memory between continuations, so that every continuation replays. By default it follows the
+     * environment variable {@code CONDUCTOR_DEV} ({@code true} or {@code false}); when that is not
+     * set, it is on in a JVM started for a debugger (the JDWP agent on its command line), with a
+     * warning, since a host that dies then holds its executions for an hour. This call decides
+     * instead of both.
      */
     public Workers devMode(boolean devMode) {
         this.devMode = devMode;
+        this.devModeForDebugger = false;
         return this;
     }
 
@@ -396,6 +417,11 @@ public final class Workers implements AutoCloseable {
             pinDomain = newPinDomain(workerId);
             pinnedRunner = runner(pinnedWorkers, threadCounts, pollTimeouts, pinDomain, "conductor-workflow-pinned");
             parkSweeper = Thread.ofVirtual().name("conductor-parked").start(this::dropIdleUntilClosed);
+        }
+        if (devModeForDebugger) {
+            LOGGER.warn("Debugger detected (JDWP on the JVM command line): dev mode is on, so a pause at a breakpoint"
+                    + " does not time out, every continuation replays, and the continuation lease is an hour. Set"
+                    + " CONDUCTOR_DEV=false or call devMode(false) to turn it off.");
         }
         LOGGER.info("Hosting workflows {} and {} tasks as {}{}", specsByCodeType.keySet(), tasks, workerId,
                 pinDomain == null ? "" : "; executions stay in memory between continuations, pinned to domain " + pinDomain);

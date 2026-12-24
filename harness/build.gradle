@@ -168,7 +168,6 @@ def againstAServer = { Test test, String tag ->
     systemProperty 'junit.jupiter.execution.parallel.enabled', 'true'
     systemProperty 'junit.jupiter.execution.parallel.mode.default', 'same_thread'
     systemProperty 'junit.jupiter.execution.parallel.mode.classes.default', 'concurrent'
-    environment 'CONDUCTOR_DEV', 'true'
     testLogging {
         events 'failed'
         exceptionFormat 'full'

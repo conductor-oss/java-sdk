@@ -290,6 +290,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
             }
         }
         w.settings(this::settingOf);
+        w.devMode(false); // the same tests wherever they run, CONDUCTOR_DEV set or not
         if (workerId != null) {
             w.workerId(workerId);
         }
