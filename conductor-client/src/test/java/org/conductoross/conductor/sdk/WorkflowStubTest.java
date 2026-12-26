@@ -134,26 +134,26 @@ class WorkflowStubTest {
 
     @Test
     void aCallStartsTheWorkflowAndReturnsItsResult() {
-        Transfers transfers = conductor.workflowStub(Transfers.class, WAIT);
+        Transfers transfers = conductor.proxy(Transfers.class, WAIT);
         assertEquals("a:5", transfers.transfer("a", 5));
         assertEquals(1, MOVED.get());
     }
 
     @Test
     void aStubWithNoTimeoutWaitsForTheResult() {
-        assertEquals("a:5", conductor.workflowStub(Transfers.class).transfer("a", 5));
+        assertEquals("a:5", conductor.proxy(Transfers.class).transfer("a", 5));
     }
 
     @Test
     void makingAStubDoesNotRunTheConstructor() {
         int before = CONSTRUCTED.get();
-        conductor.workflowStub(Transfers.class, WAIT);
+        conductor.proxy(Transfers.class, WAIT);
         assertEquals(before, CONSTRUCTED.get());
     }
 
     @Test
     void aWorkflowOfFiveParametersAndAPrimitiveResult() {
-        Counting counting = conductor.workflowStub(Counting.class, WAIT);
+        Counting counting = conductor.proxy(Counting.class, WAIT);
         assertEquals(15, counting.count(1, 2, 3, 4, 5));
         WorkflowHandle<Integer> handle = conductor.start(() -> counting.count(1, 1, 1, 1, 1));
         assertEquals(5, handle.result(WAIT));
@@ -161,7 +161,7 @@ class WorkflowStubTest {
 
     @Test
     void aWorkflowThatReturnsNothing() {
-        Silent silent = conductor.workflowStub(Silent.class, WAIT);
+        Silent silent = conductor.proxy(Silent.class, WAIT);
         silent.run();
         WorkflowHandle<Void> handle = conductor.start(() -> silent.run());
         assertEquals(null, handle.result(WAIT));
@@ -170,7 +170,7 @@ class WorkflowStubTest {
 
     @Test
     void startReturnsTheHandleWithoutWaiting() {
-        Slow slow = conductor.workflowStub(Slow.class, WAIT);
+        Slow slow = conductor.proxy(Slow.class, WAIT);
         WorkflowHandle<String> handle = conductor.start(() -> slow.run());
         assertFalse(handle.status().isTerminal());
         handle.terminate("test over");
@@ -178,7 +178,7 @@ class WorkflowStubTest {
 
     @Test
     void startAndACallOfTheSameStub() {
-        Transfers transfers = conductor.workflowStub(Transfers.class, WAIT);
+        Transfers transfers = conductor.proxy(Transfers.class, WAIT);
         WorkflowHandle<String> first = conductor.start(() -> transfers.transfer("a", 1));
         WorkflowHandle<String> second = conductor.start(() -> transfers.transfer("b", 2));
         assertNotEquals(first.workflowId(), second.workflowId());
@@ -189,7 +189,7 @@ class WorkflowStubTest {
 
     @Test
     void aStartInTheArgumentsOfAnother() {
-        Transfers transfers = conductor.workflowStub(Transfers.class, WAIT);
+        Transfers transfers = conductor.proxy(Transfers.class, WAIT);
         WorkflowHandle<String> outer = conductor.start(() -> transfers.transfer(
                 conductor.start(() -> transfers.transfer("a", 1)).result(WAIT), 2));
         assertEquals("a:1:2", outer.result(WAIT));
@@ -197,14 +197,14 @@ class WorkflowStubTest {
 
     @Test
     void aFailedWorkflowThrowsFromTheCall() {
-        Failing failing = conductor.workflowStub(Failing.class, WAIT);
+        Failing failing = conductor.proxy(Failing.class, WAIT);
         WorkflowFailedException e = assertThrows(WorkflowFailedException.class, failing::run);
         assertTrue(e.getMessage().contains("no funds"), e.getMessage());
     }
 
     @Test
     void aCallThatReachesItsTimeoutThrowsWithTheExecutionsId() {
-        Slow slow = conductor.workflowStub(Slow.class, Duration.ofMillis(300));
+        Slow slow = conductor.proxy(Slow.class, Duration.ofMillis(300));
         WorkflowTimeoutException e = assertThrows(WorkflowTimeoutException.class, slow::run);
         WorkflowHandle<String> running = conductor.attach(Slow::run, e.getWorkflowId());
         assertFalse(running.status().isTerminal());
@@ -218,7 +218,7 @@ class WorkflowStubTest {
         staticField = local;
         IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class, () -> conductor.start(() -> local.transfer("a", 1)));
-        assertTrue(e.getMessage().contains("conductor.workflowStub(Transfers.class)"), e.getMessage());
+        assertTrue(e.getMessage().contains("conductor.proxy(Transfers.class)"), e.getMessage());
         assertThrows(IllegalArgumentException.class, () -> conductor.start(() -> field.transfer("a", 1)));
         assertThrows(IllegalArgumentException.class, () -> conductor.start(() -> staticField.transfer("a", 1)));
         assertEquals(0, MOVED.get());
@@ -226,13 +226,13 @@ class WorkflowStubTest {
 
     @Test
     void aStubInAFieldIsStarted() {
-        field = conductor.workflowStub(Transfers.class, WAIT);
+        field = conductor.proxy(Transfers.class, WAIT);
         assertEquals("a:1", conductor.start(() -> field.transfer("a", 1)).result(WAIT));
     }
 
     @Test
     void startTakesExactlyOneUnchangedCall() {
-        Transfers transfers = conductor.workflowStub(Transfers.class, WAIT);
+        Transfers transfers = conductor.proxy(Transfers.class, WAIT);
         assertTrue(assertThrows(IllegalStateException.class, () -> conductor.start(() -> "nothing"))
                 .getMessage().contains("started no workflow"));
         assertTrue(assertThrows(IllegalStateException.class, () -> conductor.start(() -> {
@@ -250,21 +250,21 @@ class WorkflowStubTest {
     @Test
     void aStubOfAnotherConductorIsRefused() {
         try (Conductor other = Conductor.of(conductor.client())) {
-            Transfers transfers = other.workflowStub(Transfers.class, WAIT);
+            Transfers transfers = other.proxy(Transfers.class, WAIT);
             assertThrows(IllegalArgumentException.class, () -> conductor.start(() -> transfers.transfer("a", 1)));
         }
     }
 
     @Test
     void onlyWorkflowMethodsCanBeCalled() {
-        Transfers transfers = conductor.workflowStub(Transfers.class, WAIT);
+        Transfers transfers = conductor.proxy(Transfers.class, WAIT);
         assertTrue(assertThrows(UnsupportedOperationException.class, transfers::cancel)
                 .getMessage().contains("WorkflowHandle"));
     }
 
     @Test
     void aStubCalledInWorkflowCodeFailsWithTheAlternative() {
-        Nested.stub = conductor.workflowStub(Transfers.class, WAIT);
+        Nested.stub = conductor.proxy(Transfers.class, WAIT);
         WorkflowFailedException e = assertThrows(
                 WorkflowFailedException.class, () -> conductor.execute(Nested::run, WAIT));
         assertTrue(e.getMessage().contains("Conductor.child(Transfers::transfer"), e.getMessage());
@@ -273,10 +273,10 @@ class WorkflowStubTest {
 
     @Test
     void classesThatCannotHaveAStub() {
-        assertTrue(assertThrows(IllegalStateException.class, () -> conductor.workflowStub(Final.class))
+        assertTrue(assertThrows(IllegalStateException.class, () -> conductor.proxy(Final.class))
                 .getMessage().contains("is final"));
-        assertTrue(assertThrows(IllegalStateException.class, () -> conductor.workflowStub(FinalMethod.class))
+        assertTrue(assertThrows(IllegalStateException.class, () -> conductor.proxy(FinalMethod.class))
                 .getMessage().contains("run is final"));
-        assertThrows(IllegalArgumentException.class, () -> conductor.workflowStub(Tasks.class));
+        assertThrows(IllegalArgumentException.class, () -> conductor.proxy(Tasks.class));
     }
 }

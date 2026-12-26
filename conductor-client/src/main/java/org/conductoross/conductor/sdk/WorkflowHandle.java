@@ -17,6 +17,7 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.lang.reflect.Type;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -364,14 +365,7 @@ public final class WorkflowHandle<R> {
                 return now - scheduledSince[0] >= STARTED_WITHIN.toMillis();
             });
             if (pending) {
-                // repeatable: the server completes the pending task of this name, and once it is
-                // completed there is none
-                conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
-                        .path("/tasks/{workflowId}/{taskRefName}/{status}")
-                        .addPathParam("workflowId", workflowId)
-                        .addPathParam("taskRefName", taskReferenceName)
-                        .addPathParam("status", TaskResult.Status.COMPLETED.name())
-                        .body(Json.encodeOutput(output)).retried(true).build());
+                sendCompletion(taskReferenceName, output);
                 return;
             }
             if (execution.getStatus().isTerminal()) {
@@ -382,6 +376,75 @@ public final class WorkflowHandle<R> {
             }
             sleep(250);
         }
+    }
+
+    /**
+     * The human tasks waiting for an answer now, in the order they were asked: the execution's
+     * HUMAN tasks that are in progress. Empty when none is.
+     */
+    public List<HumanTaskHandle> humanTasks() {
+        return openHumanTasks(execution(true));
+    }
+
+    /**
+     * Waits until a human task is waiting for an answer and returns it: the first asked, when
+     * several are. Throws {@link IllegalStateException} when the execution ends first, or when
+     * none is waiting within {@code timeout}.
+     */
+    public HumanTaskHandle nextHumanTask(Duration timeout) {
+        long deadline = System.currentTimeMillis() + timeout.toMillis();
+        while (true) {
+            Workflow execution = execution(true);
+            List<HumanTaskHandle> open = openHumanTasks(execution);
+            if (!open.isEmpty()) {
+                return open.get(0);
+            }
+            if (execution.getStatus().isTerminal()) {
+                throw new IllegalStateException("execution " + workflowId + " ended (" + execution.getStatus()
+                        + ") with no human task waiting");
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new IllegalStateException("no human task was waiting in " + workflowId + " within " + timeout);
+            }
+            sleep(250);
+        }
+    }
+
+    /**
+     * Only IN_PROGRESS: the decide that schedules a HUMAN task starts it and writes it again
+     * without reading what is stored, so an answer sent while it is SCHEDULED would be lost.
+     */
+    private List<HumanTaskHandle> openHumanTasks(Workflow execution) {
+        return execution.getTasks().stream()
+                .filter(t -> "HUMAN".equals(t.getTaskType()) && t.getStatus() == Task.Status.IN_PROGRESS)
+                .sorted(Comparator.comparingInt(Task::getSeq))
+                .map(t -> new HumanTaskHandle(this, t))
+                .toList();
+    }
+
+    /** {@link HumanTaskHandle#complete}: refuses a task that has ended, whose answer the server would drop. */
+    void completeHumanTask(HumanTaskHandle task, Object answer) {
+        Task now = execution(true).getTasks().stream()
+                .filter(t -> t.getTaskId().equals(task.taskId()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("human task " + task.ref() + " is not in execution " + workflowId));
+        if (now.getStatus() != Task.Status.IN_PROGRESS) {
+            throw new IllegalStateException("human task " + task.ref() + " was already answered or closed: " + now.getStatus());
+        }
+        sendCompletion(task.ref(), answer);
+    }
+
+    /**
+     * Repeatable: the server completes the pending task of this name, and once it is completed
+     * there is none.
+     */
+    private void sendCompletion(String taskReferenceName, Object output) {
+        conductor.client().execute(ConductorClientRequest.builder().method(ConductorClientRequest.Method.POST)
+                .path("/tasks/{workflowId}/{taskRefName}/{status}")
+                .addPathParam("workflowId", workflowId)
+                .addPathParam("taskRefName", taskReferenceName)
+                .addPathParam("status", TaskResult.Status.COMPLETED.name())
+                .body(Json.encodeOutput(output)).retried(true).build());
     }
 
     /**

@@ -84,7 +84,7 @@ public final class TaskStubs {
         /** A task class, for a workflow to call. */
         TASKS("task stub", STUB_SUFFIX, Stub.class),
         /** A workflow class, for a client to start: {@link WorkflowStubs}. */
-        CLIENT("workflow stub", WorkflowStubs.STUB_SUFFIX, WorkflowStubs.Stub.class),
+        CLIENT("workflow proxy", WorkflowStubs.STUB_SUFFIX, WorkflowStubs.Stub.class),
         /** A workflow class with tasks of its own, as a worker runs it. */
         WORKFLOW("workflow", WORKFLOW_SUFFIX, OwnTasks.class);
 
@@ -197,7 +197,7 @@ public final class TaskStubs {
         Class<?> owner = parameter.getDeclaringExecutable().getDeclaringClass();
         throw new IllegalStateException("the constructor of " + owner.getName() + " takes a "
                 + parameter.getType().getSimpleName() + ", which is not a class with @WorkerTask methods:"
-                + " register the workflow with conductor.workflows(" + owner.getSimpleName()
+                + " register the workflow with conductor.host().workflows(" + owner.getSimpleName()
                 + ".class, factory), using Conductor.stub(...) for its task classes");
     }
 
@@ -211,7 +211,7 @@ public final class TaskStubs {
             String name = workflow.getClass().getSimpleName();
             throw new IllegalStateException(name + " has @WorkerTask methods of its own and was created by a factory, so"
                     + " a call of them would run in the workflow on every replay: register it with"
-                    + " conductor.workflows(" + name + ".class), which creates it, or move its tasks to a class"
+                    + " conductor.host().workflows(" + name + ".class), which creates it, or move its tasks to a class"
                     + " its constructor takes");
         }
         for (Class<?> c = workflow.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
@@ -247,7 +247,7 @@ public final class TaskStubs {
             return constructors[0];
         }
         throw new IllegalStateException(type.getName() + " has several constructors and none without arguments:"
-                + " keep one, or register it with conductor.workflows(" + type.getSimpleName() + ".class, factory)");
+                + " keep one, or register it with conductor.host().workflows(" + type.getSimpleName() + ".class, factory)");
     }
 
     private static Constructor<?> stubType(Class<?> type) {

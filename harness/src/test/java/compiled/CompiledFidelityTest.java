@@ -62,10 +62,10 @@ class CompiledFidelityTest {
             Fixtures.Ordering.class, Fixtures.SwitchOnCases.class, Fixtures.Indexes.class, Fixtures.Flags.class, Fixtures.Chars.class,
             Fixtures.CharInputs.class, Fixtures.ComputedChars.class, Fixtures.Unannotated.class};
         // a few threads per code and glue type: this suite's runs are few, and the server is shared
-        conductor.workflows(workflows)
+        conductor.host().workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
                 .tasks(new Fixtures.Tasks())
-                .init();
+                .startHosting();
         hosted.awaitDefinitions(workflows);
     }
 

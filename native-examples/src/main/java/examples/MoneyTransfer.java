@@ -61,10 +61,10 @@ public class MoneyTransfer {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             // hosts the workflow and its tasks in this process
-            conductor.workflows(MoneyTransfer.class).init();
+            conductor.host().workflows(MoneyTransfer.class).startHosting();
 
             // a stub, not new MoneyTransfer(...), whose methods would run here without Conductor
-            MoneyTransfer transfers = conductor.workflowStub(MoneyTransfer.class, Duration.ofMinutes(1));
+            MoneyTransfer transfers = conductor.proxy(MoneyTransfer.class, Duration.ofMinutes(1));
 
             // starts the workflow and returns its handle at once, for one that runs long
             WorkflowHandle<String> handle =

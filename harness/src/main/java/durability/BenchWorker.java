@@ -25,10 +25,10 @@ public class BenchWorker {
 
     public static void main(String[] args) throws InterruptedException {
         Conductor.of(ConductorClient.fromEnvironment())
-                .workflows(LedgerWorkflow.class, LedgerChild.class)
+                .host().workflows(LedgerWorkflow.class, LedgerChild.class)
                 .devMode(System.getenv("CONDUCTOR_DEV") != null)
                 .tasks(new LedgerTasks())
-                .init();
+                .startHosting();
         System.out.println("bench worker " + System.getenv("CONDUCTOR_WORKER_ID") + " started, pid "
                 + ProcessHandle.current().pid());
         Thread.currentThread().join();

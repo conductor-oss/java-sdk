@@ -105,10 +105,10 @@ public class TripBooking {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(TripBooking.class).init();
+            conductor.host().workflows(TripBooking.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            TripBooking tripBooking = conductor.workflowStub(TripBooking.class);
+            TripBooking tripBooking = conductor.proxy(TripBooking.class);
             WorkflowHandle<Itinerary> run = conductor.start(() -> tripBooking.book(new Trip("ana", "lisbon", 3)));
             System.out.println("execution: " + run.workflowId());
             // this process hosts the workflow and its tasks: it waits for the trip before it stops

@@ -58,12 +58,12 @@ public final class Functions {
         void apply(I item);
     }
 
-    /** One call of a workflow stub, for {@link Conductor#start(WorkflowCall)}. */
+    /** One call of a workflow proxy, for {@link Conductor#start(WorkflowCall)}. */
     public interface WorkflowCall<R> extends Serializable {
         R call() throws Exception;
     }
 
-    /** One call of a workflow stub, of a workflow that returns nothing. */
+    /** One call of a workflow proxy, of a workflow that returns nothing. */
     public interface VoidWorkflowCall extends Serializable {
         void call() throws Exception;
     }

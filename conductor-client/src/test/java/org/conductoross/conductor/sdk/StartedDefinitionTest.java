@@ -189,10 +189,10 @@ class StartedDefinitionTest {
     }
 
     private Workers build(Class<?> type, Map<String, String> settings) {
-        return conductor.workflows(type)
+        return conductor.host().workflows(type)
                 .tasks(new Steps())
                 .settings(key -> settings.getOrDefault(key, key.endsWith(".all.pollingInterval") ? "10" : null))
-                .init();
+                .startHosting();
     }
 
     private Workers build(Class<?> type) {

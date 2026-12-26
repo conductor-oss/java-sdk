@@ -136,16 +136,16 @@ public class StrictDeterminism {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             try {
-                conductor.workflows(RandomCoupon.class).init();
+                conductor.host().workflows(RandomCoupon.class).startHosting();
                 System.out.println("not expected: random_coupon was hosted");
             } catch (NonDeterminismException refused) {
                 System.out.println("random_coupon was refused:\n\n" + refused.getMessage() + "\n");
             }
 
-            conductor.workflows(RecordedCoupon.class).init();
+            conductor.host().workflows(RecordedCoupon.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            RecordedCoupon recordedCoupon = conductor.workflowStub(RecordedCoupon.class);
+            RecordedCoupon recordedCoupon = conductor.proxy(RecordedCoupon.class);
             WorkflowHandle<Coupon> run = conductor.start(() -> recordedCoupon.issue("ada"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));

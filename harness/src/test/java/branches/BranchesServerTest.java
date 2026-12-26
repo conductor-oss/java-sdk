@@ -46,7 +46,7 @@ class BranchesServerTest {
     @BeforeAll
     static void host() {
         hosted = LiveServer.get().conductor();
-        hosted.conductor().workflows(Branches.class).tasks(new BranchTasks()).init();
+        hosted.conductor().host().workflows(Branches.class).tasks(new BranchTasks()).startHosting();
         hosted.awaitDefinitions(Branches.class);
     }
 
