@@ -29,7 +29,7 @@ class or task method fails with a clear message. A real task object in the workf
 methods inside the workflow on every replay, so it is rejected: a field holding one fails when the
 workflow is created, and `new` of a task class in workflow code fails when the code is read.
 Outside Spring a workflow constructor may take only task classes; anything else needs
-`conductor.workflows(Type.class, factory)`, whose factory gets the task stubs from
+`conductor.host().workflows(Type.class, factory)`, whose factory gets the task stubs from
 `Conductor.stub(OrderTasks.class)`. In Spring other parameters are injected.
 
 **One class for both.** A workflow class can have `@WorkerTask` methods of its own, and its workflow
@@ -38,7 +38,7 @@ generated subclass whose task methods schedule their tasks; its constructor runs
 its own. The class, its constructor and its task methods must be open to a subclass: a final class,
 a private constructor, or a private, static or final task method fails when the workflow is hosted.
 So does a factory, whose instances are not of the subclass. Registering the class is enough:
-`conductor.workflows(MoneyTransfer.class).init()` finds its tasks and runs them on an ordinary
+`conductor.host().workflows(MoneyTransfer.class).startHosting()` finds its tasks and runs them on an ordinary
 instance created for them. An object given to `.tasks(...)` that has the same task runs it instead,
 which is how a test passes a mock, or an application an instance it set up itself.
 `.discoverTasks(false)` (in Spring, `conductor.workflows.discover-tasks=false`) hosts the workflow
@@ -53,7 +53,7 @@ the graph; everything else is just Java.
 |---|---|
 | `design/native-workflows/determinism.md` | the guide to determinism: how a replay works, what is recorded, what retry and rerun do, how to write a workflow that takes the same path every time, and the strict determinism check |
 | `design/native-workflows/compiled.md` | compiled workflows: `@Workflow(compiled = true)` turns the method, when its host starts, into a regular definition the server runs with no replay, with Java the server cannot compute exactly in glue tasks; what each construct becomes, how a compiled run ends exactly as the native one, and what is refused |
-| `harness/src/main/java/kitchensink/KitchenSinkWorkflow.java` | a plain class whose `@Workflow` method mirrors `rest/src/main/resources/kitchensink/kitchensink.json` in section 1, and adds timers, loops, signals, updates, queries, human tasks, callbacks, compensation and LLM in section 2, iteration, MCP and A2A agents in section 3, the constructs composed inside each other in section 4, and Conductor's own constructs in section 5 (`switchOn`, `doWhile`, `forEach`, `repeatUntil`, `fanOut`, a workflow started by name, `random()`, `workflowId()`); sections 1 to 4 decide with plain `if` and `switch` and loop with plain `for` and `while` |
+| `harness/src/main/java/kitchensink/KitchenSinkWorkflow.java` | a plain class whose `@Workflow` method mirrors `rest/src/main/resources/kitchensink/kitchensink.json` in section 1, and adds timers, loops, signals, updates, queries, human tasks, callbacks, compensation and LLM in section 2, iteration, MCP and A2A agents in section 3, the constructs composed inside each other in section 4, and Conductor's own constructs in section 5 (`switchOn`, `doWhile`, `forEach`, `repeatUntil`, `fanOut`, a workflow started by name, `random()`, `workflowId()`); sections 2 to 4 decide with plain `if` and `switch` and loop with plain `for` and `while`, which are code and leave no task; section 1's decision is `switchOn("switch_oddEven", ...)`, the SWITCH of the JSON kitchensink |
 | `harness/src/main/java/kitchensink/SubFlow.java` | `sub_flow_1` as a `@Workflow` method, called as a typed child |
 | `harness/src/main/java/kitchensink/KitchenSinkTasks.java` | the tasks: today's `@WorkerTask` class, unchanged |
 | `harness/src/main/java/kitchensink/KitchenSinkModel.java` | input, output and payload records |
@@ -80,7 +80,6 @@ the graph; everything else is just Java.
 | all fields durable, `transient` opts out | `@Variable` fields are workflow variables; other fields are ordinary | a service class has injected clients and caches; those must never be persisted, and `@Variable` maps to `workflow.variables` by name |
 | `run(name, () -> ...)` | `once(name, () -> ...)` | `run` collided with the natural name for a workflow method |
 | generics on the workflow class | generics only where Java infers them: `Future<T>`, `WorkflowHandle<R>`, `Optional<T>` | erasure never matters because the runtime takes every type from the referenced method, not from a type parameter |
-| `switchOn(...)` for a decision the graph should show; a plain `if` or `switch` left no trace | a plain `if` or `switch` whose arms call the server is a SWITCH with every arm, read from the compiled code; `switchOn` stays for a name and keys of your choosing | workflow code reads as ordinary Java, and the graph still shows every branch and which one was taken |
 
 ## How it reads
 
@@ -130,19 +129,20 @@ stay its owner's.
 
 If deployed code stops matching a running execution, the execution is held, not failed: it stays
 running, shows why on the execution page, and continues when a compatible build is running. Graph
-discovery and switch previews read the compiled code and run nothing; `workers.discovery(false)`
+discovery and `switchOn` previews read the compiled code and run nothing; `workers.discovery(false)`
 leaves the graph out of the registered definition.
 
 An execution keeps, in `metadata.native.graph` of its definition, the graph its code had when it
-started. A worker whose code has another graph holds the execution and names the difference, so
+started. The graph is written once, at registration and at start, and never changes after; it has
+the shape of a workflow definition's `tasks`. The execution page draws what ran (The diagram,
+below). A worker whose code has another graph holds the execution and names the difference, so
 changed code needs a new `@Workflow` version while executions run
 (`conductor.workflow.<name>.strictDefinition=false` relaxes this: determinism.md, rule 7).
 
-The `switch` on the payment method is plain Java, and because its arms call the server the
-execution shows it as a SWITCH, `switch_paymentMethod`: every arm, the one taken, and what the
-others would have called (see Plain ifs and switches below). The fraud check returns without a
-call, so it is plain code and shows nothing. `switchOn` is the same SWITCH with a name and case
-keys of your choosing, and the value itself recorded:
+The `switch` on the payment method is plain Java: it is code, so the execution shows the calls of
+the arm taken, `charge_card` or `approval` then `issue_invoice`, in order, and no SWITCH. The fraud
+check is code too. When the decision should be a step of the workflow, with every arm drawn, the
+one taken marked and the value recorded, write it as `switchOn`:
 
 ```java
 Payment payment = switchOn("payment", order.paymentMethod())
@@ -160,27 +160,30 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 |---|---|---|
 | `tasks.method(args...)` on a task stub | SIMPLE, named by `@WorkerTask`; retried per its definition (by default 3 retries, 60 seconds apart, as a task of any Conductor workflow), then marked optional so a final failure reaches the code | when the task completes, or fails after its retries |
 | `task(name).input(...).as(T)` | SIMPLE, name chosen at runtime | when the task completes |
-| `once(name, () -> ...)` | none; the value is recorded (`recorded`) on the continuation marker of the task the code pauses on next | never; runs in place |
-| an `if` or `switch` whose arms call the server | SWITCH named after what it decides on (`if_flagged`, `switch_paymentMethod`; `native-code` on `switchCaseValue`). An `if` has the case `true` and its else as the default case (`if (!approved)` has the case `false`: the key is the value of what it is named after); a `switch` has a case per arm, keyed by its labels (`CARD`, `odd`, `even,zero`), and `default`. The arm taken holds the calls it made; the others show what they would call, as previews. Read from the compiled code; see Plain ifs and switches | never by itself; the arm's calls wake the code as usual |
-| a Java `for`, `while` or `do`-`while` | ordinary code, so it may hold ifs, switches, forks, sub workflows and other loops. There is no `DO_WHILE` task: the compiled method says which lines a loop covers, each step is tagged with the loops around it in `metadata.loops`, and the execution diagram draws those steps as one loop | at each call inside it |
-| `doWhile(name, () -> { ... }, () -> condition)` | the same as a Java `do`-`while`, named by the code instead of read from the compiled method: its body runs, then again while the condition holds, as ordinary code; each pass's outcome is recorded, so a replay makes the same number of passes; every step made from the body or the condition is tagged with `name` in `metadata.loops` (inside the loops around the call), so the execution diagram draws them as one loop named `name`, also for code whose loops cannot be read. A Java loop or another `doWhile` inside the body nests | at each call inside it |
-| `async(() -> ...)` returning a `java.util.concurrent.Future`, `join(f1, f2)` then `resultNow()`, or `Future.get()` | FORK_JOIN + JOIN, one branch per async block that calls the server, each with its own continuation points; a block that returns without a server call is plain Java. `async` does not wait: lanes still running at the next durable call get a JOIN that completes at once, and a later `join` or `get` adds a JOIN naming those lanes. It works inside another `async` block, and a join waits for what the lane started | each branch when its own task completes |
-| `fanOut(items, item -> ...)`, returning the `List` of results once every item is done | FORK_JOIN with one branch per item + JOIN; drawn as FORK_JOIN_DYNAMIC + JOIN in an untaken case or the registered definition, where the items are not known | once |
-| `child(Other::method, input)` / `childAsync(...)` | SUB_WORKFLOW, typed by the referenced `@Workflow` method | when the child completes |
+| `once(name, () -> ...)`, with a value or, for an action to run once, without | none; the value is recorded (`recorded`) on the continuation marker of the task the code pauses on next | never; runs in place |
+| a plain `if`, `switch`, `for`, `while`, `do`-`while`, `break`, `continue` | none: it is code, which replay runs again. The calls made inside it are tasks like any other, in the order made, with nothing around them | at each call inside it |
+| `doWhile(name, () -> { ... }, () -> condition)` | no task of its own: its body runs, then again while the condition holds, as ordinary code; each pass's outcome is recorded, so a replay makes the same number of passes; every step made from the body or the condition is tagged with `name` in `metadata.loops` (inside the `doWhile` and `forEach` loops around the call) and its pass in `metadata.passes`. The execution diagram draws a DO_WHILE named `name` whose iterations are the passes, each showing the tasks that ran in it. Another `doWhile` or a code-bodied `forEach` inside the body nests | at each call inside it |
+| `async(() -> ...)` returning a `java.util.concurrent.Future` (a `Future<Void>` for a body that returns nothing), `join(f1, f2)` then `resultNow()`, or `Future.get()` | FORK_JOIN + JOIN, one branch per async block that calls the server, each with its own continuation points; a block that returns without a server call is plain Java. `async` does not wait: lanes still running at the next durable call get a JOIN that completes at once, and a later `join` or `get` adds a JOIN naming those lanes. It works inside another `async` block, and a join waits for what the lane started. | each branch when its own task completes |
+| `fanOut(items, item -> ...)`, returning the `List` of results once every item is done; `fanOutEach(items, item -> ...)` for a body that returns nothing | FORK_JOIN with one branch per item + JOIN; drawn as FORK_JOIN_DYNAMIC + JOIN in an untaken case or the registered definition, where the items are not known | once |
+| `child(Other::method, input)` / `childAsync(...)`, for a `@Workflow` method with a result or without | SUB_WORKFLOW, typed by the referenced `@Workflow` method | when the child completes |
+| `child(name, version, input, R.class)`, for any registered definition | SUB_WORKFLOW naming it; the result is the child's output as `R` | when the child completes |
+| `child(ref, definition, input, R.class)`, for a `WorkflowDef` the code builds (by hand, or with `ConductorWorkflow.toWorkflowDef()`) | SUB_WORKFLOW `ref` carrying the definition inline; nothing is registered, the server starts the child from the copy in the task. The definition is read when the call is first made, so a replay gets the result of the child that ran. Its mappings (`${workflow.input.x}`, `${task.output.y}`) are sent as written; data put into it goes through `literal(value)`, which escapes every `${` so the child does not evaluate it. A definition with no name, no tasks, or a native one is refused at the call. The registered graph and an untaken case show it as SUB_WORKFLOW `ref` without its definition, which exists only at run time | when the child completes |
 | `startWorkflow(name, version, input)` / `startWorkflow(Other::method, input)` | START_WORKFLOW | never (fire and forget); a failure shows in the UI only |
 | `sleep(duration)` | WAIT with duration | when the timer fires |
 | `repeatUntil(body, condition, backoff)` | DO_WHILE { WAIT, task }; the first check runs after one interval | once, when the loop ends |
 | `sleepUntil(instant)` | WAIT with `until`; the server resolves it to the minute, so the instant is rounded up to the next minute | when the time is reached |
-| `forEach(name, items, tasks::method)` on a task stub | DO_WHILE over `items`, one task per item, one after another; the method takes the item as its only parameter; the stub is not called | once, when every item is done |
+| `forEach(name, items, this::method)` or `forEach(name, items, item -> method(item, a, b))` | DO_WHILE over `items` that the server runs, one task per item, one after another. A method reference names a task that takes the item as its only parameter; a lambda that is exactly one task call, read from its compiled body, has as arguments the item, values captured from the code before it, or constants. The task may return a value or nothing (`null` per item) | once, when every item is done |
+| `forEach(name, items, item -> { ... })` with any other body (an `if`, a computed argument, several calls, a helper method) | no task of its own: a loop of the code, as `doWhile`, one pass per item in order. Every step the body makes is tagged with `name` in `metadata.loops`, its pass (the item's index + 1) in `metadata.passes` and the number of items in `metadata.loopItems`, so the diagram's DO_WHILE has one iteration per item, also for an item whose pass called nothing. Returns a list of nulls, one per item | at each call inside it |
 | `mcp(ref).server(url).listTools()` / `.call(tool, args)` | LIST_MCP_TOOLS / CALL_MCP_TOOL, run by the server's MCP client; retried like HTTP (`.retries(count, delay)`) | when the call completes |
 | `agent(ref).remote(cardUrl).ask(text)` / `agent(ref).conductor(name, version).ask(text)` | AGENT: an A2A call to a remote agent (an agent card URL is discovered), or a Conductor agent | when the agent replies |
 | `external(ref).await(T.class, timeout)` | WAIT completed by `POST /api/tasks/{workflowId}/{ref}/COMPLETED` | when completed or timed out |
 | `awaitCondition(() -> ..., timeout)` | WAIT completed by the handler lane | when the condition holds or times out |
-| `human(ref)...await(T, timeout)` | HUMAN with a retry-style timeout policy, so a timeout is an empty result, not a failed workflow | when answered or timed out |
+| `human(ref)...await(T, timeout)`, with `.title(text)`, `.assignee(who)` and `.input(map)` for what the person is asked | HUMAN with a retry-style timeout policy, so a timeout is an empty result, not a failed workflow; the title is its `displayName` input, the assignee its `assignee` input, which the server does not act on | when answered or timed out |
 | `human(ref)...awaitUnless(T, timeout, () -> ...)` | HUMAN as `await`, marked `metadata.until`; a handler run whose condition holds releases it with `status: SKIPPED` and `conductor.endedBy: condition` in its output. A server that does not know the status completes it, and the output still says why. A condition that already holds creates no task | when answered, when the condition holds, or timed out; `HumanOutcome.ended()` says which |
 | `http(ref).get/post(...).as(T)` / `.asJson()` | HTTP | when the call completes |
 | `event(ref).to(sink).send(payload)` | EVENT | never |
-| `llm(ref).model(...).prompt(...).as(T)`; `.messages(history)` for a conversation; `.tools(Tool.of(Tasks::m, "..."))` and `.reply()` for the tools the model asks for, run by `call.run()` | LLM_CHAT_COMPLETE | when the call completes |
+| `llm(ref).model(...).prompt(...).as(T)`; `.messages(history)` for a conversation; `.tools(Tool.of(Tasks::m, "..."))` and `.send()` for the tools the model asks for, run by `call.run()` | LLM_CHAT_COMPLETE | when the call completes |
+| `llm()`, `mcp()`, `human()`: the same calls with no ref | the same task, named `llm`, `mcp`, `human` (then `_2`, `_3`, …, as task calls are); name a ref only where code finds the task by it, such as completing a human task | as the call with a ref |
 | `index(ref, VectorIndex).add(id, text)` / `search(ref, VectorIndex).query(text)` | LLM_INDEX_TEXT / LLM_SEARCH_INDEX, embedded and stored by the server in its vector database | when the call completes |
 | `switchOn(name, value).when(key, body)…otherwise(body).get()` / `.run()` | SWITCH named `name` (`evaluatorType: native-code`, `switchCaseValue` the value's string form), with every declared case as a branch and a default branch: the taken case's body runs inline as ordinary workflow code and its calls land inside that branch, in the fragment or after the task the code paused on there; each untaken case shows a preview of the calls its body would have made (`<task>_if_<key>` entries, never run); the first call after the body is anchored after the switch (`metadata.after`). The server records `selectedCase` in the task's output and the UI marks that branch. A key is compared with the value's string form; declaring a key twice is an error at the call | never by itself; the body's calls wake the code as usual |
 | `now()`, `random()` | none; recorded with the continuation | never |
@@ -188,19 +191,18 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 | `@Signal`, `@Update` methods | handler lane: no task; a marker on the execution (`nativeState.handlers`) that each message wakes, and whose poll hands the worker the claimed messages; each message applied once: every handled message is in `nativeState.replies` by the client's message id (an update with its reply), kept 10 minutes, at most 500 | handler runs on a worker between continuations |
 | `@Query` methods | none: the client restores an instance from the execution's `@Variable` values and runs the method itself | never; works on completed executions, writes nothing, and any change the method makes is discarded. It sees messages the execution has applied, not ones still queued |
 | `return value` / `throw WorkflowFailedException` | workflow output / FAILED with reason | |
-| any other unchecked exception the workflow method throws | FAILED, with `<SimpleName>: <message>` as the reason; tasks that ran stay as they are, and a FAILED task named after the exception (a `TERMINATE` entry the code appends, never scheduled) marks where it threw, with that line as its site, inside the if or switch arm and the Java loops the code was in; what the code would have called next, had it not thrown, follows as previews (`task2_if_no_error`), read from the compiled code. An uncaught `TaskFailure` shows its own task FAILED instead. A retry removes the mark and runs the code again from its last continuation, so a fixed build continues the execution. In an `async` lane it is raised where the code waits for the lane (`join`, `get`); a lane nothing waits for does not fail the workflow, and the worker writes the exception to the log of the task the lane ran last | |
+| any other unchecked exception the workflow method throws | FAILED, with `<SimpleName>: <message>` as the reason; tasks that ran stay as they are, and a FAILED task named after the exception (a `TERMINATE` entry the code appends, never scheduled) marks where it threw, with that line as its site, tagged with the code loops (`doWhile`, `forEach`) it was in. An uncaught `TaskFailure` shows its own task FAILED instead. A retry removes the mark and runs the code again from its last continuation, so a fixed build continues the execution. In an `async` lane it is raised where the code waits for the lane (`join`, `get`); a lane nothing waits for does not fail the workflow, and the worker writes the exception to the log of the task the lane ran last | |
 | `catch (TaskFailure e)` | none; the task stays FAILED in the UI, the lane continues | |
 
-Plain Java control flow costs nothing: a branch or loop that does not call the server is invisible
-to it. Seeing every branch and which one was taken is a core Conductor capability, so an `if` or
-`switch` whose arms call the server is a real SWITCH task with all its arms, and the arms not taken
-show what they would have run (see Plain ifs and switches under "How an execution runs").
-`switchOn` is the explicit form: a name and case keys of your choosing, the value recorded as
-`switchCaseValue`, and a value no case handles runs `otherwise`, or fails the workflow with
-`switch <name> has no case for <value>` when there is none. On replay a plain `if` or `switch` must
-take the arm it recorded; another is a divergence ("took X in the recorded execution but the code
-now takes Y"). A `switchOn` takes the case it recorded whatever value the code computes then, so a
-value that came from something unrecorded cannot move a retry or rerun to another case.
+Plain Java control flow costs nothing and draws nothing: an `if`, `switch` or loop is code, and
+only the calls it makes are steps. Replay runs it again; when it now takes another way, the next
+call differs from the recorded one, and that is a divergence (determinism.md). Seeing a decision
+with every branch and which one was taken is a core Conductor capability, so it is one call away:
+`switchOn` is a real SWITCH task, with a name and case keys of your choosing, the value recorded as
+`switchCaseValue`, the arms not taken showing what they would have run, and a value no case handles
+running `otherwise`, or failing the workflow with `switch <name> has no case for <value>` when there
+is none. A `switchOn` takes the case it recorded whatever value the code computes then, so a value
+that came from something unrecorded cannot move a retry or rerun to another case.
 
 Input and output mapping: a `@Workflow` method with one record parameter takes the record's fields
 as the workflow input, which is how the JSON kitchensink's `{"mod", "oddEven", "task2Name"}` maps
@@ -219,8 +221,8 @@ referenced unambiguously, and the compiler says so. Do not overload them.
 | failure workflow | `@Workflow(failureWorkflow = "name", failureWorkflowVersion = n)` | started when the execution fails or times out, with `workflowId`, `reason` and `failureStatus` in its input; the failed execution's output gets `conductor.failure_workflow` |
 | schedule | `@Schedule(cron = "0 0 9 * * MON-FRI", zone = "UTC", input = "{}")` on the `@Workflow` method, repeatable | registered with the Conductor scheduler (`POST /api/scheduler/schedules`) when the workers start; needs `conductor.scheduler.enabled=true`. Registration overwrites the schedule, including `paused`, so a schedule paused in the UI is resumed by the next worker start unless the annotation says `paused = true` |
 | priority | `conductor.newExecution(X::run).priority(5).start(input)` | the execution's priority (0 to 99), used to order its tasks in the queues |
-| continuation timeout | `conductor.workflows(X.class).continuationTimeout(Duration.ofSeconds(30))`, or `conductor.workflow.<name>.continuationTimeout` / `conductor.workflow.all.continuationTimeout` (seconds, or ISO-8601 such as `PT2M`) | the continuation lease (`metadata.native.continuationTimeoutSeconds`): how long a continuation handed to a worker may go unanswered before the server hands it to another worker; 30 s by default, an hour in dev mode; must exceed the longest replay |
-| code kept in memory | `conductor.workflows(X.class).parkTimeout(Duration.ofHours(1))`, or `conductor.workflow.<name>.parkTimeout` / `conductor.workflow.all.parkTimeout` (seconds, or ISO-8601); `conductor.workflow.<name>.maxParked` (1000). On by default; `parkTimeout=0`, or dev mode, replays every continuation | the execution is pinned to the host that holds it: `nativeState.pinnedTo` and `stamp` from the completion's `pin`; its next continuation is offered to that host's own queue first, and to any host after `conductor.app.nativeWorkflow.pinTimeout` (5 s). See "Code kept in memory" under "How an execution runs" |
+| continuation timeout | `conductor.host().workflows(X.class).continuationTimeout(Duration.ofSeconds(30))`, or `conductor.workflow.<name>.continuationTimeout` / `conductor.workflow.all.continuationTimeout` (seconds, or ISO-8601 such as `PT2M`) | the continuation lease (`metadata.native.continuationTimeoutSeconds`): how long a continuation handed to a worker may go unanswered before the server hands it to another worker; 30 s by default, an hour in dev mode; must exceed the longest replay |
+| code kept in memory | `conductor.host().workflows(X.class).parkTimeout(Duration.ofHours(1))`, or `conductor.workflow.<name>.parkTimeout` / `conductor.workflow.all.parkTimeout` (seconds, or ISO-8601); `conductor.workflow.<name>.maxParked` (1000). On by default; `parkTimeout=0`, or dev mode, replays every continuation | the execution is pinned to the host that holds it: `nativeState.pinnedTo` and `stamp` from the completion's `pin`; its next continuation is offered to that host's own queue first, and to any host after `conductor.app.nativeWorkflow.pinTimeout` (5 s). See "Code kept in memory" under "How an execution runs" |
 | strict determinism | `conductor.workflow.<name>.strictDeterminism=true`, else `conductor.workflow.all.strictDeterminism`; off by default | none: the host refuses to start when the workflow's code reads a random source or the clock directly (rule 1 under "Rules for workflow code"), instead of warning |
 | hosting | `@Workflow(threadCount = 20, pollingInterval = 100, pollTimeout = 500)`, overridden by `conductor.workflow.<name>.threadCount` (and `pollingInterval`, `pollTimeout`), else `conductor.workflow.all.*`; `conductor.workflow.<name>.paused=true` stops polling | none: each hosted workflow is a `TaskRunner` worker of its code type, as a `@WorkerTask` is of its task type: at most `threadCount` continuations at once (virtual threads), long polls of `pollTimeout` ms, `pollingInterval` ms between empty polls, each completed with a plain task update (the next continuation comes from the poll, always outstanding). Properties are system properties, or the Spring environment. A hosted `@WorkerTask` reads `conductor.worker.<task>.*`, else `conductor.worker.all.*`, else its annotation (`threadCount` 1 by default), as `AnnotatedWorkerExecutor` and Spring do |
 
@@ -237,7 +239,7 @@ cd order-service && ./mvnw -q compile exec:java
 - `Conductor.of(client)` is the single entry point, over any `ConductorClient`: one from its
   builder, `ConductorClient.fromEnvironment()` (reads `CONDUCTOR_SERVER_URL` and
   `CONDUCTOR_AUTH_KEY`/`CONDUCTOR_AUTH_SECRET`, falling back to the local server), an Orkes
-  `ApiClient` with keys, or the Spring bean. `conductor.workflows(...).tasks(...).start()` starts the workers,
+  `ApiClient` with keys, or the Spring bean. `conductor.host().workflows(...).tasks(...).startHosting()` starts the workers,
   `conductor.start(Cls::method, input)` starts an execution and returns its `WorkflowHandle`
   (a workflow method takes no parameter to four: `start(Cls::method)`, `start(Cls::method, a, b)`,
   and the same for `execute`, `attach`, `newExecution`, `child` and `startWorkflow`): the
@@ -246,32 +248,32 @@ cd order-service && ./mvnw -q compile exec:java
   return value or with a `WorkflowFailedException`. One thread per `Conductor` checks every pending
   future; cancelling one only stops waiting. Closing a `Conductor` stops its workers and cancels
   the futures still waiting; the client stays its creator's to shut down.
-- A workflow can also be started by calling its method, on a stub: `MoneyTransfer transfers =
-  conductor.workflowStub(MoneyTransfer.class)`. `transfers.transferMoney(a, b, amount)` starts an
+- A workflow can also be started by calling its method, on a proxy: `MoneyTransfer transfers =
+  conductor.proxy(MoneyTransfer.class)`. `transfers.transferMoney(a, b, amount)` starts an
   execution, waits for it and returns its result; `conductor.start(() -> transfers.transferMoney(a,
   b, amount))` starts one and returns its `WorkflowHandle` at once, for a workflow that runs long.
-  The wait has no limit unless `workflowStub(Type.class, timeout)` sets one. Each call starts a new
-  execution, so repeating one that timed out does the work again. The stub is a generated
+  The wait has no limit unless `proxy(Type.class, timeout)` sets one. Each call starts a new
+  execution, so repeating one that timed out does the work again. The proxy is a generated
   subclass, as a task stub is: the class and its workflow methods cannot be final. An object made
   with `new` is an ordinary object whose workflow method runs in the caller's thread, without
-  Conductor; `start(() -> ...)` refuses one it finds in a captured variable or a field. A stub is
+  Conductor; `start(() -> ...)` refuses one it finds in a captured variable or a field. A proxy is
   for client code: called in workflow code it throws, and `child` is the call to use there.
-- A server that is down never fails the application. `start()` returns at once; the definitions
+- A server that is down never fails the application. `startHosting()` returns at once; the definitions
   are registered in the background, retried for as long as it takes with waits of 1, 2, 4...
   seconds up to a minute (randomised, so that many hosts do not retry in step), and each failed
   attempt is logged as an error. Polling backs off the same way. Only a fault in the code, such as
-  a workflow class that cannot be created, fails `start()`.
+  a workflow class that cannot be created, fails `startHosting()`.
 - Spring Boot: the starter auto-configures a `Conductor` bean over the configured `ConductorClient`
   bean (the Orkes `ApiClient`, with keys, when one is configured), so it can be injected, and
   hosts the application's workflows with no setup code: every class with a `@Workflow` method
   under the application's packages, found as JPA entities are. A workflow class need not be a
   bean; each replay gets a new instance, with task stubs (below) for its task-class constructor
   parameters and other parameters and `@Autowired` fields injected from the context.
-  Where a workflow class is injected, it is as a stub: `orders.process(order)` starts an execution
+  Where a workflow class is injected, it is as a proxy: `orders.process(order)` starts an execution
   and waits for its result, for at most `conductor.workflows.call-timeout` when that is set, and
   `conductor.start(() -> orders.process(order))` returns its handle. This holds for a class that
   is a `@Component` too, whose object then only runs its `@WorkerTask` methods, and in a service
-  that hosts no workflows. A `@Bean` method that returns `conductor.workflowStub(Type.class,
+  that hosts no workflows. A `@Bean` method that returns `conductor.proxy(Type.class,
   timeout)` gives one class a timeout of its own.
   `@WorkerTask` beans stay on the starter's worker executor (one poller per task); the starter also registers their task definitions. Hosting
   starts when the application has started and stops before the context closes;
@@ -302,6 +304,15 @@ cd order-service && ./mvnw -q compile exec:java
   in-memory test server serves the search and all of these, and a `TestRun` has `pause()`,
   `resume()`, `retry()`, `restart()` and `rerunFrom(...)`; it refuses a rerun from a task in a fork or a loop,
   which needs a Conductor server.
+- Answering people's tasks: `run.humanTasks()` lists the human tasks the execution is waiting on
+  now, in the order asked (in a loop, `review`, then `review_2`; in parallel lanes, all of them),
+  and `run.nextHumanTask(timeout)` waits for the first. Each `HumanTaskHandle` has what the workflow
+  asked, `ref()`, `title()`, `assignee()`, `input()` and `input(name, Type.class)`, and
+  `complete(answer)`, which the workflow's `await(Type.class, timeout)` reads as that type.
+  `complete` refuses a task that is no longer waiting (answered, timed out, or closed by
+  `awaitUnless`), since the server would drop the answer without a word. A task is listed once
+  it is in progress, as `completeTask` waits for. `completeTask(ref, answer, timeout)` stays for a
+  caller that knows the ref, and for `external(ref)` waits.
 - Existing users: a `@WorkerTask` class is already a task class. Add a `@Workflow` method that
   calls it. Nothing else changes.
 
@@ -321,7 +332,11 @@ cd order-service && ./mvnw -q compile exec:java
 - Breakpoints just work: the code runs on a plain thread while a continuation is processed.
   `devMode()` stretches the continuation lease to an hour so a pause at a breakpoint is not
   mistaken for a dead worker, scales timers down, and logs every pause with its source line and
-  the UI link.
+  the UI link. The environment variable `CONDUCTOR_DEV` (`true` or `false`) sets it for every host
+  of the process; the examples' Gradle tasks set it to `true`. When it is not set, dev mode is on
+  in a JVM started for a debugger (`-agentlib:jdwp`, as an IDE's Debug starts it), with a warning
+  in the log: a host left with JDWP on in production would otherwise hold a dead host's
+  executions for an hour. `devMode(...)` in the code decides instead of both.
 - Attach to any execution: `DurableDebugger.attach(KitchenSinkWorkflow.class, workflowId)` re-runs
   the class in the IDE against the recorded results of a real execution, local or production, with
   breakpoints and the real data. The CLI prints the invocation: `conductor workflow debug <id>`.
@@ -379,18 +394,20 @@ cd order-service && ./mvnw -q compile exec:java
 - What gets registered is a real definition, not an empty one. `Registration.skeleton` calls
   `Replayer.discover`, which reads the compiled workflow method (`CodeReader`, on ASM) and runs
   nothing. Every call becomes a definition entry under the plain reference name an execution would
-  allocate: switches with all their cases (`switchCaseValue: ""`), plain ifs and switches whose
-  arms call the server the same way, `async` blocks as FORK_JOIN +
+  allocate: `switchOn` switches with all their cases (`switchCaseValue: ""`), `async` blocks as FORK_JOIN +
   JOIN when the code joins them and as a fork with a non-waiting JOIN when it does not, a later
-  `join` as a JOIN of its own, `fanOut` as FORK_JOIN_DYNAMIC + JOIN, `repeatUntil` and `forEach` as DO_WHILE, `sleep` and
+  `join` as a JOIN of its own (named `join`), `fanOut` as FORK_JOIN_DYNAMIC + JOIN, `repeatUntil` and a one-task `forEach` as DO_WHILE, `sleep` and
   `awaitCondition` as WAIT, child, HTTP, event, LLM, MCP and agent entries; no `metadata.preview`
   marks. Every SIMPLE entry gets an inline `taskDefinition` so registration validates without a
   registered task definition. The definition also carries `inputParameters` (the components of a
   single record parameter, or the parameter names) and, under `metadata.native`, the class and
   method it is generated from, the continuation timeout and whether it has handlers. When the code
-  cannot be read the graph is empty and registration logs why. It shows every call the code can make, not one path: every arm of
-  an `if` or `switch`, a loop body once, and a catch block after its try. Entries inside plain Java
-  loops carry `metadata.loops` (`<Class>_loop_<first line>`, outermost first), as an execution's do.
+  cannot be read the graph is empty and registration logs why. It shows every call the code can make, not one path: the calls in
+  every arm of an `if` or `switch`, in a loop body once, and in a catch block after its try, in
+  place, with no SWITCH or DO_WHILE around them, since plain Java is code. A `doWhile`, or a
+  `forEach` whose body is code, is a DO_WHILE entry named by the code holding its body; entries
+  inside it carry `metadata.loops` (outermost first), as an execution's do. Every entry has `inputParameters`, and an INLINE entry its `evaluatorType` and `expression`, as
+  a hand-written definition's would.
 - Schemas: registration reads, by reflection, the JSON Schema of each `@WorkerTask`'s input (one
   property per parameter, named as calls name it) and output (an object's properties, any other
   value as `result`), and of the `@Workflow` method's input and output, shaped as the SDK sends the
@@ -470,71 +487,17 @@ entries are never scheduled, since the switch takes another case; the server val
 any fragment entry (unique references, known types, lane). In the kitchensink's odd run, case
 `"0"` shows `task_4_if_0`, then the dynamic fork `fanout1_if_0` and its join.
 
-**Plain ifs and switches.** What is drawn is defined on the method's control flow, not on how
-javac happens to lay the code out. A *step* is an instruction that calls the server: a task, an SDK
-call, or a call into workflow code that makes one (a helper, a lambda, the method itself
-recursively). The rules, written once; `CodeReader` implements them and the spec checker
-(`proposals/native-workflows/spec/check_drawing.py`) computes the same definitions on its own
-graph of the program:
-
-1. **Loops.** A loop is a natural loop: a jump back to an instruction that every way to the jump
-   passes first. It is a *real* loop when what goes round holds a step; one that does not (a
-   failed `when` guard going back to its switch) is plain code. A loop's *follow* is the one place
-   every way out of it leads to, among the ways out that can go on (a way out that only throws is
-   not one); its *extent* is what runs from its head before the follow. A `break` block is in the
-   extent; with a single `break` as the only way out, the break block is the follow, and the code
-   is the same as `do { ... } while (!c)` followed by it.
-2. **Decisions.** A decision is a `switch`, or the jumps of one condition (`a && b`, `a || b` are
-   one jump per operand). Its condition is the switch with what it comes round to without a step
-   (a failed `when` guard dispatches again); its outcomes are the places the condition goes on to.
-   A loop's condition is the loop's own, not a decision: the jump out of it that the straight code
-   from its head comes to (a `while`, `for`, or a `while` whose condition calls a task), or the jump
-   back that closes it (a do-while). Any other jump out of a loop is a `break` (javac jumps
-   `else { break; }` straight out), and the if around it a decision.
-3. **Arms.** An arm holds what runs only because its outcome was taken: the code every way to
-   which, from the start of the method, goes through that outcome, without leaving the extent of
-   the loop the decision is in. So the code after a guard clause (`if (bad) { reject(); continue; }`,
-   `if (x == null) return;`, `if (n == 0) return 0;` in a recursion) is the guard's false arm, and an
-   arm need not be one stretch of bytecode.
-4. **Drawn.** A decision is drawn when an arm holds a step, every line with a step is in one arm
-   or in none (so a call tells the arm it was made in; a one-line ternary calling in both arms is
-   plain code), and no arm runs into a written `case` whose code reaches a step before the place
-   every arm meets (a case falling through into the next). Falling into the default is the same
-   code as a switch without one followed by that code, and is drawn as such.
-5. **Labels.** An if has `true` and `false` (its default case): the value of what it is named
-   after, so `if (!approved)` keys its body `false` and the rest `true` (the default). A case is keyed by its labels as
-   written: numbers, characters (`a`), strings, enum constants, pattern types (`Circle`), `null`; a
-   guarded pattern is `Integer when` (numbered when two read the same). javac's synthetic default
-   of an exhaustive switch (`throw new MatchException`) is the `default` arm, which only throws.
-   A branch is named after what it decides on: the last method its condition calls, else a field,
-   else a local variable (`if_flagged`, `switch_kind`, `if_pass`), numbered when repeated (`if_pass_2`).
-   The name is for the drawing only. The entry is marked `metadata.plain`, and replay does not
-   require it: a renamed branch keeps the name it was recorded with, and a removed one is not a
-   divergence (determinism.md, "What is recorded").
-
-While the code runs, each call reports the lines its workflow frames are on (`StackWalker`), and
-those lines say which arms it is in, since no other code of the method calls from an arm's lines.
-The lane (`Replayer.Lane.follow`) keeps the branches it is inside: a call in an arm it has not
-entered draws the branch as a SWITCH with every arm and the others previewed, and the calls that
-follow go in that arm's case, exactly as for a `switchOn`, including resuming inside it in a later
-continuation (`metadata.after`). A call outside the arm ends it. Whether the branch was decided again
-between two calls in its arm comes from the method's instructions (`CodeReader.Paths`): when every
-way between the calls without another call goes through its decision, it was, and is drawn again;
-when none does, the call stays in the same case; when only some do (a loop in the arm, in a loop),
-the code cannot tell, so the call is drawn outside the branch, and the branch is drawn again only
-when a later call shows for sure it was decided again. A branch the code went past without a call
-is drawn with the arm it took when every way between the two calls (or from the start of the
-method, or to a return) goes through its decision exactly once and in one arm only; it goes in the
-case of the branch it is in, also one the lane is just leaving or entering, or of another drawn
-this way.
-
-What is not drawn stays plain code, as it was before: an `if` whose arms share a line with each
-other or with code outside them (a one-line ternary with a call in each arm), a switch whose cases
-fall through, a branch passed without a call where more than one arm or more than one pass could
-have been. These rules are checked against an oracle that runs generated programs on its own
-control-flow graph (`proposals/native-workflows/spec/check_drawing.py` in the conductor repo). An
-execution recorded by a build that did not draw a branch replays without it, and its calls stay where they
-were; one recorded with another arm than the code now takes is a divergence.
+**Plain Java is code.** A plain `if`, `switch`, `for`, `while`, `break` or `continue` emits
+nothing: replay runs it again, and the calls it makes are entries like any other, in the order the
+code makes them, at the level of the lane that makes them. Nothing about it is read from the
+compiled code at run time, so the way javac lays a method out never changes what an execution
+shows. A replay that takes another way reaches another call than the recorded one, which is a
+divergence like any other. The durable operators are the explicit calls: `switchOn` (a SWITCH),
+`doWhile` and a code-bodied `forEach` (loops of the code, drawn as a DO_WHILE), `forEach` with one
+task and `repeatUntil` (a DO_WHILE the server runs), `async`/`join` (FORK_JOIN + JOIN) and `fanOut`.
+`check_drawing.py` in the conductor repo's `specs/native-workflows/spec` checks this on generated
+programs: the run is exactly the program's calls, in order, with no SWITCH, DO_WHILE, preview or
+loop tag, and it replays.
 
 **How a continuation reaches a worker.** When the task a lane paused on finishes and the decider
 has evaluated it, its continuation can run, and the server pushes a message to the continuation queue, the workflow's code
@@ -671,12 +634,12 @@ what a retry and a rerun do, and how to write a workflow that always takes the s
 6. Tasks run at least once, as Conductor tasks do: a task whose worker is lost runs again on
    another. Make side effects idempotent, for example by passing the task a key that the system
    it calls uses to recognise a repeat.
-7. Loops in workflow code are capped. Each task call, branch and wait in a plain Java loop or a
-   `doWhile` adds entries to the execution's definition, and the server caps them at
+7. Loops in workflow code are capped. Each task call and wait in a plain Java loop, a `doWhile` or
+   a code-bodied `forEach` adds entries to the execution's definition, and the server caps them at
    `conductor.app.nativeWorkflow.maxDefinitionTasks` (the server's default was 5000 when this was
    written). A continuation that would pass the cap fails the execution, and a retry cannot
-   recover it. The passes of `repeatUntil` and `forEach` run on the server and do not count.
-8. A server-side loop reads its input once. `repeatUntil` and `forEach` take their input when the
+   recover it. The passes of `repeatUntil` and a one-task `forEach` run on the server and do not count.
+8. A server-side loop reads its input once. `repeatUntil` and a one-task `forEach` take their input when the
    call is made: `@Signal` and `@Update` handlers and `@Variable` changes do not reach the loop,
    and a `@Query` sees the values from when it started. A loop that must react to messages is a
    plain Java loop or a `doWhile`, under the cap of rule 7.
@@ -698,20 +661,43 @@ what a retry and a rerun do, and how to write a workflow that always takes the s
    until that ends: dropping the copy waits two seconds for the lanes, all of them together, and
    logs the ones that have not ended.
 
+**Method references and lambdas.** Where a call names a method (`child`, `startWorkflow`, the
+client's `start`, `execute`, `newExecution`, `search` and `attach`, an LLM `Tool.of`, the test
+environment's `start`, a handler for `signal`, `update` and `query`, a `repeatUntil` condition), it
+takes a method reference or a lambda that does only what the reference would, such as
+`(Orders o, Order order) -> o.process(order)` or `status -> status.done()`: the SDK reads the
+lambda's compiled body and finds the method. Each takes a method that returns nothing as well as
+one that returns a value.
+
 ## The diagram
 
 The live execution shows the path taken, with status, inputs, outputs and source line per task.
 There is nothing to fold: the execution holds exactly the tasks the code called, and a task the
 code paused on shows its continuation (lane, number, state, applied time) in its panel.
 
+**Drawn from what ran, with the standard diagram.** The execution's own definition, the tasks
+the run appended in the order the code called them, is what the page draws. A plain `if`, `switch`
+or loop has no task, so the diagram shows the calls it made in a line. A loop of the code
+(`doWhile`, a `forEach` whose body is code) has no task on the server either: each task it made
+says so in `metadata.loops` and its pass in `metadata.passes`. So when the execution is fetched,
+the page puts each run of the loop in a DO_WHILE: one run per pass of the loop around it when
+loops nest, the first named after the loop and the next ones `name_2`, `name_3`, …. It gives each
+task the run as its `parentTaskReferenceName` and its pass as its iteration, and adds a DO_WHILE
+task per run whose iterations are the passes (one per item for a `forEach`, from
+`metadata.loopItems`). A DO_WHILE whose tasks name it as their parent draws, in the iteration
+selected, only the tasks that ran in it: a pass that took the `if` shows its call, the pass after
+it shows its own, and a nested loop shows the run of the outer pass selected. The server sets no
+parent on these tasks: an LLM task's parent decides which earlier tasks become its conversation
+history. From there nothing in the page asks whether the workflow is native: the diagram,
+statuses and iterations are those of any workflow.
+
 A `switchOn` shows as a SWITCH node with every declared case as a branch, the default included,
 and the taken case marked from the task's `selectedCase`; the calls its body made sit inside that
 branch, and the other branches show their preview entries (`<task>_if_<key>`) without a status,
-as the untaken branches of a JSON switch do (`ui-next`'s switch mapper, unchanged). A plain `if`
-or `switch` whose arms call the server shows the same way, named after what it decides on.
+as the untaken branches of a JSON switch do (`ui-next`'s switch mapper, unchanged).
 
 **Reading a definition against an execution.** The definition page shows the discovered graph:
-everything the code can call, every switch with all its cases, every fork, every loop, with the
+everything the code can call, every `switchOn` with all its cases, every fork, every durable loop, with the
 reference names an execution would use (`pick`, `fork`, `fork_join`, `sleep`, `region`, `ship`,
 `ship_2` for `DiscoveryTest`'s fulfilment workflow). An execution shows what the code did: the
 server empties the discovered tasks from the execution's own copy of the definition at start

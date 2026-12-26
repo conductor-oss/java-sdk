@@ -30,7 +30,6 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import static org.conductoross.conductor.sdk.Conductor.doWhile;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -245,19 +244,14 @@ class DoWhileTest {
 
     @SuppressWarnings("unchecked")
     @Test
-    void anIfInTheBodyIsInTheLoopInsideTheJavaLoopAroundIt() {
+    void aCallInAnIfInTheBodyIsInTheLoopOnlyAndTheJavaLoopAroundItIsCode() {
         WorkflowSpec spec = spec(Nested.class);
         Execution first = execution("dw_nested", Map.of("rounds", List.of("a")), List.of(), List.of(), marker(1, "LEASED", 0));
         List<Map<String, Object>> fragment = fragment(new Replayer(spec, spec.newInstance(), first).process("main", 1));
         assertEquals(1, fragment.size());
-        Map<String, Object> sw = fragment.get(0);
-        assertEquals("SWITCH", sw.get("type"));
-        List<String> loops = (List<String>) metadata(sw).get("loops");
-        assertEquals(2, loops.size(), "the Java for loop, then the doWhile: " + loops);
-        assertTrue(loops.get(0).startsWith("Nested_loop_"), loops.get(0));
-        assertEquals("inner", loops.get(1));
-        Map<String, Object> extra = ((Map<String, List<Map<String, Object>>>) sw.get("decisionCases")).get("true").get(0);
-        assertEquals(loops, metadata(extra).get("loops"));
+        Map<String, Object> extra = fragment.get(0);
+        assertEquals("dw_extra", extra.get("taskReferenceName"), String.valueOf(fragment));
+        assertEquals(List.of("inner"), metadata(extra).get("loops"), "the if and the Java for loop are code");
     }
 
     @SuppressWarnings("unchecked")
@@ -266,14 +260,12 @@ class DoWhileTest {
         WorkflowSpec spec = spec(Throws.class);
         Execution first = execution("dw_throws", Map.of("fail", true), List.of(), List.of(), marker(1, "LEASED", 0));
         List<Map<String, Object>> fragment = fragment(new Replayer(spec, spec.newInstance(), first).process("main", 1));
-        // the code threw inside the if in the body: the mark is in that if's case
-        Map<String, Object> sw = fragment.get(0);
-        assertEquals("SWITCH", sw.get("type"), String.valueOf(fragment));
-        assertEquals(List.of("poll"), metadata(sw).get("loops"));
-        Map<String, Object> thrown = ((Map<String, List<Map<String, Object>>>) sw.get("decisionCases")).get("true").stream()
-                .filter(e -> "TERMINATE".equals(e.get("type"))).findFirst().orElse(null);
-        assertNotNull(thrown, "the mark of where the code threw: " + sw);
+        // the code threw inside the if in the body: the mark, alone, in the loop's pass
+        assertEquals(1, fragment.size(), String.valueOf(fragment));
+        Map<String, Object> thrown = fragment.get(0);
+        assertEquals("TERMINATE", thrown.get("type"));
         assertEquals(List.of("poll"), metadata(thrown).get("loops"));
+        assertEquals(List.of(1), metadata(thrown).get("passes"));
     }
 
     @Test
@@ -373,13 +365,13 @@ class DoWhileTest {
         assertEquals(List.of("poll"), metadata(entries.get(0)).get("loops"));
         assertNull(metadata(entries.get(1)).get("loops"));
 
+        // a Java for loop around the doWhile is code: only the doWhile names the call's loop
         List<Map<String, Object>> nested = Replayer.discover(spec(Nested.class));
         List<Object> all = new ArrayList<>();
         nested.forEach(e -> all.add(metadata(e).get("loops")));
-        assertEquals(2, ((List<?>) all.get(0)).size(), "the for loop, then the doWhile: " + all);
-        assertEquals("inner", ((List<?>) all.get(0)).get(1));
+        assertEquals(List.of("inner"), all.get(0));
 
-        // named as the running code names them, also for a nested class: Nested_loop_<line>
+        // the same loops as the running code gives it
         WorkflowSpec spec = spec(Nested.class);
         Execution first = execution("dw_nested", Map.of("rounds", List.of("a")), List.of(), List.of(), marker(1, "LEASED", 0));
         List<Map<String, Object>> ran = fragment(new Replayer(spec, spec.newInstance(), first).process("main", 1));

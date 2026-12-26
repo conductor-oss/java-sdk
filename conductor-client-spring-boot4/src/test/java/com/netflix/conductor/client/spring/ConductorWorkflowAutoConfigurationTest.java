@@ -55,7 +55,7 @@ class ConductorWorkflowAutoConfigurationTest {
         @Bean
         Conductor conductor() {
             Conductor conductor = mock(Conductor.class);
-            when(conductor.workflows()).thenReturn(workers);
+            when(conductor.host()).thenReturn(workers);
             return conductor;
         }
     }
@@ -79,7 +79,7 @@ class ConductorWorkflowAutoConfigurationTest {
             assertThat(first).isNotSameAs(factory.getValue().get());
             assertThat(first.tasks()).isInstanceOf(TaskStubs.Stub.class).isNotSameAs(context.getBean(SampleTasks.class));
             assertThat(first.environment()).isSameAs(context.getEnvironment());
-            verify(workers).init();
+            verify(workers).startHosting();
         });
     }
 

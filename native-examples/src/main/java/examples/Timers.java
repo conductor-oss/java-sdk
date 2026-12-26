@@ -76,10 +76,10 @@ public class Timers {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Timers.class).init();
+            conductor.host().workflows(Timers.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Timers timers = conductor.workflowStub(Timers.class);
+            Timers timers = conductor.proxy(Timers.class);
 
             WorkflowHandle<List<String>> run = conductor.start(() -> timers.remind(new Trial("ana", 3, 2)));
             System.out.println("execution: " + run.workflowId());

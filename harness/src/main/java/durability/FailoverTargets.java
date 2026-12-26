@@ -31,12 +31,10 @@ final class FailoverTargets {
     private FailoverTargets() {}
 
     /** What a kill is aimed at, in the order the bench aims: the point of the code it lands in. */
-    static final List<String> TARGETS = List.of("long-task", "java-loop", "doWhile", "server-loop", "switch", "fork",
+    static final List<String> TARGETS = List.of("long-task", "doWhile", "server-loop", "switch", "fork",
             "timer", "human", "external", "child", "continuation");
 
     private static final Set<String> IN_FLIGHT = Set.of("SCHEDULED", "IN_PROGRESS");
-    /** The SDK names a plain Java loop after its class and line; doWhile loops by the name the code gives. */
-    private static final Pattern JAVA_LOOP = Pattern.compile(".*_loop_\\d+");
     /** sleep and sleepUntil; any other WAIT in the kitchensink is external(ref). */
     private static final Pattern TIMER = Pattern.compile("sleep(_until)?(_\\d+)?");
     /** A DO_WHILE iteration's copy of a task: its reference name and {@code __<iteration>}. */
@@ -134,8 +132,9 @@ final class FailoverTargets {
                 }
             }
             Map<String, Object> meta = metadata(t);
-            for (Object loop : list(meta.get("loops"))) {
-                out.add(JAVA_LOOP.matcher(String.valueOf(loop)).matches() ? "java-loop" : "doWhile");
+            // a loop of the code: a doWhile, or a forEach whose body is code (a Java loop is code, untagged)
+            if (!list(meta.get("loops")).isEmpty()) {
+                out.add("doWhile");
             }
             Object lane = meta.get("lane");
             if (lane != null && !"main".equals(lane) && !"handlers".equals(lane)) {

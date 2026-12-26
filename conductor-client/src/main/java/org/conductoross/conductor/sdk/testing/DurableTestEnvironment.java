@@ -31,6 +31,11 @@ import org.conductoross.conductor.sdk.Functions.Fn1;
 import org.conductoross.conductor.sdk.Functions.Fn2;
 import org.conductoross.conductor.sdk.Functions.Fn3;
 import org.conductoross.conductor.sdk.Functions.Fn4;
+import org.conductoross.conductor.sdk.Functions.Proc0;
+import org.conductoross.conductor.sdk.Functions.Proc1;
+import org.conductoross.conductor.sdk.Functions.Proc2;
+import org.conductoross.conductor.sdk.Functions.Proc3;
+import org.conductoross.conductor.sdk.Functions.Proc4;
 import org.conductoross.conductor.sdk.LlmCall;
 import org.conductoross.conductor.sdk.Workers;
 import org.conductoross.conductor.sdk.WorkflowHandle;
@@ -236,7 +241,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
             }
             String key = name() + "." + starts.incrementAndGet();
             Conductor client = Conductor.of(ConductorClient.builder().basePath(server.url(key)).build());
-            Process p = new Process(key, client, newWorkers(client, name()).init());
+            Process p = new Process(key, client, newWorkers(client, name()).startHosting());
             if (!process.compareAndSet(null, p)) {
                 p.closeLater(); // started meanwhile by another thread
             }
@@ -275,7 +280,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
     /** A host of this environment's workflows and tasks, not started. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private Workers newWorkers(Conductor client, String workerId) {
-        Workers w = client.tasks(taskObjects.toArray());
+        Workers w = client.host().tasks(taskObjects.toArray());
         for (Class<?> type : workflowTypes) {
             Supplier factory = factories.get(type);
             if (factory != null) {
@@ -285,6 +290,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
             }
         }
         w.settings(this::settingOf);
+        w.devMode(false); // the same tests wherever they run, CONDUCTOR_DEV set or not
         if (workerId != null) {
             w.workerId(workerId);
         }
@@ -390,6 +396,11 @@ public final class DurableTestEnvironment implements AutoCloseable {
             case Fn2 f -> conductor.attach(f, workflowId);
             case Fn3 f -> conductor.attach(f, workflowId);
             case Fn4 f -> conductor.attach(f, workflowId);
+            case Proc0 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
+            case Proc1 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
+            case Proc2 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
+            case Proc3 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
+            case Proc4 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.attach(f, workflowId);
             default -> throw new IllegalArgumentException("not a workflow method reference: " + workflow);
         };
     }
@@ -417,7 +428,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
                 generation++;
             }
             if (hostCount == 1) {
-                host = newWorkers(conductor, null).init();
+                host = newWorkers(conductor, null).startHosting();
             } else {
                 // the test's client hosts nothing: each host is a process of its own
                 if (hostList.isEmpty()) {
@@ -593,6 +604,17 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return new OutputStub("mcp:" + ref);
     }
 
+    /**
+     * Answers for a child workflow that is not a {@code @Workflow} method here: one called by name
+     * ({@code child(name, version, input, R.class)}) or by a definition the code built
+     * ({@code child(ref, definition, input, R.class)}). The answer is the child's output, a record
+     * or a map, or a value for its {@code result}. Given for the child's reference name, else the
+     * name in the code.
+     */
+    public OutputStub child(String ref) {
+        return new OutputStub("child:" + ref);
+    }
+
     /** Answers for an agent step: an {@code AgentResult}. */
     public OutputStub agent(String ref) {
         return new OutputStub("agent:" + ref);
@@ -648,6 +670,31 @@ public final class DurableTestEnvironment implements AutoCloseable {
         return startRun(workflow, new Object[] {a, b, c, d});
     }
 
+    /** Starts a workflow that returns nothing. */
+    public <T> TestRun<Void> start(Proc0<T> workflow) {
+        return startRun(workflow, new Object[0]);
+    }
+
+    /** Starts a workflow that returns nothing. */
+    public <T, A> TestRun<Void> start(Proc1<T, A> workflow, A input) {
+        return startRun(workflow, new Object[] {input});
+    }
+
+    /** Starts a workflow that returns nothing. */
+    public <T, A, B> TestRun<Void> start(Proc2<T, A, B> workflow, A a, B b) {
+        return startRun(workflow, new Object[] {a, b});
+    }
+
+    /** Starts a workflow that returns nothing. */
+    public <T, A, B, C> TestRun<Void> start(Proc3<T, A, B, C> workflow, A a, B b, C c) {
+        return startRun(workflow, new Object[] {a, b, c});
+    }
+
+    /** Starts a workflow that returns nothing. */
+    public <T, A, B, C, D> TestRun<Void> start(Proc4<T, A, B, C, D> workflow, A a, B b, C c, D d) {
+        return startRun(workflow, new Object[] {a, b, c, d});
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     private <R> TestRun<R> startRun(java.io.Serializable workflow, Object[] args) {
         Method method = MethodRefs.resolve(workflow);
@@ -668,6 +715,11 @@ public final class DurableTestEnvironment implements AutoCloseable {
                 case Fn2 f -> conductor.start(f, args[0], args[1]);
                 case Fn3 f -> conductor.start(f, args[0], args[1], args[2]);
                 case Fn4 f -> conductor.start(f, args[0], args[1], args[2], args[3]);
+                case Proc0 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f);
+                case Proc1 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f, args[0]);
+                case Proc2 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f, args[0], args[1]);
+                case Proc3 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f, args[0], args[1], args[2]);
+                case Proc4 f -> (WorkflowHandle<R>) (WorkflowHandle) conductor.start(f, args[0], args[1], args[2], args[3]);
                 default -> throw new IllegalArgumentException("not a workflow method reference: " + workflow);
             };
             return new TestRun<>(this, type, method, args, handle, workflow);

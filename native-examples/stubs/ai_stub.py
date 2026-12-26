@@ -24,6 +24,10 @@ examples and the kitchensink.
                                      coder writes a Java file (the first time with a missing
                                      semicolon), then compiles, fixes, runs, commits and pushes
                                      through the tools it is offered, as their results say;
+                                     coordinator splits a diff into review groups (JSON), reviewer
+                                     reviews the group named in "Group: <name>" (JSON; the tests
+                                     group times out every other call, the docs group always),
+                                     summary_writer writes the comment from what it is sent;
                                      flaky always fails (HTTP 500);
                                      any other model summarizes what it was sent
   POST /api/embed                    Ollama-compatible embeddings, for the server's Ollama provider
@@ -32,6 +36,23 @@ examples and the kitchensink.
   GET  /orders/<id>                  an order, as JSON (the HTTP example)
   POST /shipments                    creates a shipment for the order in the body; echoes the
                                      X-Request-Id header
+  POST /claims/assess                assesses the insurance claim in the body, {"id", "amount"}: covered,
+                                     a 500 deductible and the approved amount (the insurance claim example)
+  POST /claims/settle                pays the claim in the body; needs an Idempotency-Key header, and a
+                                     repeated key returns the first settlement instead of paying again.
+                                     Both claim endpoints answer 400 when id, amount or the header is missing
+  POST /flights, /hotels             books one for the trip in the body; answers its id (the
+                                     travel booking saga)
+  POST /cars                         always fails (HTTP 500), so the saga cancels the rest
+  DELETE /flights/<id>, /hotels/<id>, /cars/<id>
+                                     cancels a booking; cancelling a hotel of a trip whose id holds
+                                     "fail-cancel" always fails (HTTP 503)
+  GET  /diff/<id>                    a pull request's diff, as JSON (the pull request review)
+  POST /comment                      posts the review comment in "text"; answers its id, or HTTP 400
+                                     without a text
+
+The on-call incident responder's systems (Loki, Prometheus, GitHub, PagerDuty, Slack and model
+sre-diagnoser) are in incident_stubs.py, next to this file, which lists their routes.
 
 A message is answered at once with an agent message, unless its text holds a marker:
 
@@ -56,6 +77,18 @@ import urllib.request
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:  # the incident responder's systems, when incident_stubs.py is next to this file
+    from incident_stubs import diagnose, incident_get, incident_write
+except ImportError:  # copied on its own, as the harness's container does
+    def diagnose(evidence):
+        return f"In short: {evidence.strip()[:120]}"
+
+    def incident_get(path):
+        return None
+
+    def incident_write(method, path, req):
+        return None
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 
@@ -159,6 +192,108 @@ def plan(prompt):
 
 
 SHIPMENTS = []
+SETTLEMENTS = {}  # Idempotency-Key -> the settlement made for it
+DEDUCTIBLE = 500
+
+
+def claim_problems(claim):
+    """What is wrong with a claim sent to /claims/assess or /claims/settle: empty when nothing is."""
+    if not isinstance(claim, dict):
+        return ["the body is not a JSON object"]
+    problems = []
+    if not claim.get("id"):
+        problems.append("id is missing")
+    amount = claim.get("amount")
+    if amount is None:
+        problems.append("amount is missing")
+    elif isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        problems.append("amount is not a number")
+    return problems
+BOOKINGS = {}  # booking id -> trip id
+BUREAU_REQUESTS = {}
+BUREAU_FAILED_REQUESTS = 2
+
+
+def loan_check(path, req):
+    if path.startswith("/loan/credit"):
+        application = req.get("applicationId")
+        with LOCK:
+            requests = BUREAU_REQUESTS[application] = BUREAU_REQUESTS.get(application, 0) + 1
+        if requests <= BUREAU_FAILED_REQUESTS:
+            return 500, {"error": f"credit bureau failed (request {requests})"}
+        digits = re.sub(r"\D", "", str(req.get("ssn") or ""))
+        return 200, {"score": int(digits[-3:] or 0)}
+    if path.startswith("/loan/fraud"):
+        return 200, {"risk": "high" if (req.get("amount") or 0) > 500000 else "low"}
+    if path.startswith("/loan/sanctions"):
+        return 200, {"hit": str(req.get("name") or "").lower().startswith("mallory")}
+    if path.startswith("/loan/income"):
+        employer = req.get("employer") or ""
+        return 200, {"employer": employer, "verified": bool(employer), "annualIncome": 84000 if employer else 0}
+    return None
+
+# The pull request review: one diff, with a file for each review group
+DIFF = """\
+diff --git a/src/main/java/shop/Login.java b/src/main/java/shop/Login.java
+--- a/src/main/java/shop/Login.java
++++ b/src/main/java/shop/Login.java
+@@ -10,2 +10,3 @@
+     User find(String name) {
++        String sql = "SELECT * FROM users WHERE name = '" + name + "'";
+         return db.query(sql);
+diff --git a/src/main/java/shop/Cart.java b/src/main/java/shop/Cart.java
+--- a/src/main/java/shop/Cart.java
++++ b/src/main/java/shop/Cart.java
+@@ -20,2 +20,4 @@
+     int total() {
++        System.out.println("total " + items);
++        // TODO: apply discounts
+         return sum(items);
+diff --git a/src/test/java/shop/LoginTest.java b/src/test/java/shop/LoginTest.java
+--- a/src/test/java/shop/LoginTest.java
++++ b/src/test/java/shop/LoginTest.java
+@@ -5,2 +5,3 @@
+     @Test
++    @Disabled
+     void findsTheUser() {
+diff --git a/docs/login.md b/docs/login.md
+--- a/docs/login.md
++++ b/docs/login.md
+@@ -1,1 +1,2 @@
+ # Login
++Users log in with a name.
+"""
+
+# review group -> what its reviewer finds; the linter worker reports the System.out.println too
+FINDINGS = {
+    "security": [{"file": "src/main/java/shop/Login.java", "line": 11, "message": "SQL built from user input: use a parameter"}],
+    "style": [{"file": "src/main/java/shop/Cart.java", "line": 21, "message": "Use a logger, not System.out"}],
+    "tests": [{"file": "src/test/java/shop/LoginTest.java", "line": 6, "message": "The login test is disabled"}],
+}
+REVIEWS = {}  # review group -> times asked
+
+
+def review_groups(diff):
+    """The coordinator's answer: the files of the diff, by what their reviewer should look at."""
+    groups = {}
+    for file in re.findall(r"\+\+\+ b/([\w./-]+)", diff):
+        name = ("docs" if file.endswith(".md") else "tests" if "/test/" in file
+                else "security" if "Login" in file else "style")
+        groups.setdefault(name, []).append(file)
+    return {"groups": [{"name": name, "files": files} for name, files in groups.items()]}
+
+
+def review(prompt):
+    """A reviewer's answer. It times out for the tests group on every other call, so that its retry
+    succeeds, and for the docs group on every call, so that it ends up skipped."""
+    named = re.search(r"Group:\s*(\w+)", prompt)
+    group = named.group(1) if named else "unknown"
+    with LOCK:
+        REVIEWS[group] = REVIEWS.get(group, 0) + 1
+        asked = REVIEWS[group]
+    if group == "docs" or (group == "tests" and asked % 2 == 1):
+        raise TimeoutError(f"the reviewer of {group} timed out")
+    return {"group": group, "findings": FINDINGS.get(group, [])}
 
 
 def tool_calls(req, messages):
@@ -312,6 +447,10 @@ def chat(req):
         content = answer_from_context(user)
     elif model == "helpdesk":
         content = "Write to help@example.com or call +1 555 0100, any weekday."
+    elif model == "underwriter":
+        content = f"Underwriting memo. {' '.join(user.split())} Nothing here blocks the loan."
+    elif model == "sre-diagnoser":
+        content = diagnose(user)
     elif "router" in model:
         lowered = user.lower()
         team = next((t for t, words in ROUTES if any(w in lowered for w in words)), "human")
@@ -322,6 +461,12 @@ def chat(req):
         content = json.dumps(plan(user))
     elif "support-writer" in model:
         content = f"Dear customer, thank you for reaching out. {user.strip()} Kind regards, Support"
+    elif model == "coordinator":
+        content = json.dumps(review_groups(user))
+    elif model == "reviewer":
+        content = json.dumps(review(user))
+    elif model == "summary_writer":
+        content = f"## Review summary\n\n{user.strip()}"
     else:
         content = f"In short: {user.strip()[:120]}"
     return {"id": "chatcmpl-" + uuid.uuid4().hex[:12], "object": "chat.completion", "model": req.get("model"),
@@ -403,16 +548,21 @@ def a2a(req, headers, agent=None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status, body):
+    def _send(self, status, body, headers=None):
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path.startswith("/.well-known/agent"):
+        answer = incident_get(self.path)
+        if answer:
+            self._send(*answer)
+        elif self.path.startswith("/.well-known/agent"):
             self._send(200, {"name": "kitchensink-agent", "description": "Stub support agent",
                              # as the caller reached this stub: localhost, or its name on a Docker network
                              "url": f"http://{self.headers.get('Host') or f'localhost:{PORT}'}/a2a", "version": "1.0.0",
@@ -422,6 +572,9 @@ class Handler(BaseHTTPRequestHandler):
             order = self.path[len("/orders/"):].strip("/")
             self._send(200, {"id": order, "customer": "ana", "status": "paid", "total": 42.5,
                              "items": [{"sku": "mug", "qty": 2}, {"sku": "tea", "qty": 1}]})
+        elif self.path.startswith("/diff/"):
+            diff_id = self.path[len("/diff/"):].strip("/")
+            self._send(200, {"id": diff_id, "content": DIFF})
         else:
             self._send(404, {"error": "not found"})
 
@@ -440,8 +593,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.body() or b"{}")
+        answer = incident_write("POST", self.path, req)
+        if answer:
+            self._send(*answer)
+            return
         if self.path.startswith("/v1/chat/completions"):
-            answer = chat(req)
+            try:
+                answer = chat(req)
+            except TimeoutError as e:
+                # not a 5xx: the server's model client repeats those itself, so the execution would show
+                # no retry. Retry-After keeps its HTTP library from repeating a 408 as well
+                self._send(408, {"error": {"message": str(e), "type": "timeout"}}, {"Retry-After": "1"})
+                return
             if answer is None:
                 self._send(500, {"error": {"message": "the model is unavailable", "type": "server_error"}})
             else:
@@ -457,6 +620,49 @@ class Handler(BaseHTTPRequestHandler):
             self._send(201, {"shipmentId": f"S-{number}", "orderId": req.get("orderId"), "carrier": "dhl",
                              "requestId": self.headers.get("X-Request-Id")})
             return
+        if self.path.startswith("/claims/assess"):
+            problems = claim_problems(req)
+            if problems:
+                self._send(400, {"error": "; ".join(problems)})
+                return
+            self._send(200, {"claimId": req["id"], "covered": True, "deductible": DEDUCTIBLE,
+                             "approvedAmount": max(req["amount"] - DEDUCTIBLE, 0)})
+            return
+        if self.path.startswith("/claims/settle"):
+            key = self.headers.get("Idempotency-Key")
+            problems = claim_problems(req) + ([] if key else ["the Idempotency-Key header is missing"])
+            if problems:
+                self._send(400, {"error": "; ".join(problems)})
+                return
+            with LOCK:
+                settlement = SETTLEMENTS.get(key)
+                repeated = settlement is not None
+                if not repeated:
+                    settlement = {"id": f"SET-{len(SETTLEMENTS) + 1}", "claimId": req["id"],
+                                  "amount": max(req["amount"] - DEDUCTIBLE, 0)}
+                    SETTLEMENTS[key] = settlement
+            self._send(200 if repeated else 201, settlement)
+            return
+        if self.path.startswith("/cars"):
+            self._send(500, {"error": "car rental API is down"})
+            return
+        for kind, prefix in (("flights", "F"), ("hotels", "H")):
+            if self.path.startswith("/" + kind):
+                with LOCK:
+                    booking = f"{prefix}-{len(BOOKINGS) + 1}"
+                    BOOKINGS[booking] = req.get("tripId") or ""
+                self._send(201, {"id": booking, "tripId": req.get("tripId")})
+                return
+        check = loan_check(self.path, req)
+        if check:
+            self._send(*check)
+            return
+        if self.path == "/comment":
+            if not req.get("text"):
+                self._send(400, {"error": "text is required"})
+                return
+            self._send(201, {"commentId": str(uuid.uuid4()), "text": req.get("text")})
+            return
         agent = None
         if self.path.startswith("/a2a/"):
             agent = self.path[len("/a2a/"):].strip("/") or None
@@ -465,6 +671,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32601, "message": "method not found"}})
         else:
             self._send(200, {"jsonrpc": "2.0", "id": req.get("id"), "result": result})
+
+    def do_DELETE(self):
+        for kind in ("flights", "hotels", "cars"):
+            if self.path.startswith(f"/{kind}/"):
+                booking = self.path[len(f"/{kind}/"):].strip("/")
+                if kind == "hotels" and "fail-cancel" in BOOKINGS.get(booking, ""):
+                    self._send(503, {"error": "hotel system unavailable"})
+                else:
+                    self._send(200, {"cancelled": booking})
+                return
+        self._send(404, {"error": "not found"})
+    def do_PUT(self):
+        answer = incident_write("PUT", self.path, json.loads(self.body() or b"{}"))
+        self._send(*(answer or (404, {"error": "not found"})))
 
     def log_message(self, fmt, *args):
         sys.stderr.write("ai_stub: " + fmt % args + "\n")

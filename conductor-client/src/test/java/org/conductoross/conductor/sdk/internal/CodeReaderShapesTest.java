@@ -12,9 +12,7 @@
  */
 package org.conductoross.conductor.sdk.internal;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,13 +31,7 @@ import org.conductoross.conductor.sdk.Functions;
 import org.conductoross.conductor.sdk.TaskCall;
 import org.conductoross.conductor.sdk.TaskFailure;
 import org.conductoross.conductor.sdk.Workflow;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.Label;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.Type;
 
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkerTask;
@@ -51,7 +43,6 @@ import static org.conductoross.conductor.sdk.Conductor.human;
 import static org.conductoross.conductor.sdk.Conductor.startWorkflow;
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -495,18 +486,6 @@ class CodeReaderShapesTest {
         return Replayer.discover(WorkflowSpec.forMethod(method(name)));
     }
 
-    private static CodeReader.Paths paths(String name) {
-        Method m = method(name);
-        return CodeReader.shape(Flows.class, m.getName(), Type.getMethodDescriptor(m)).paths();
-    }
-
-    /** The ifs and switches passed between two calls, as {@code name=arm}. */
-    private static List<String> passed(String name, String from, String to) {
-        return paths(name).passed(line(from), line(to)).stream()
-                .map(p -> p.branch().name() + "=" + p.arm().key())
-                .toList();
-    }
-
     private static String site(String name) {
         return String.valueOf(metadata(discover(name).get(0)).get("site"));
     }
@@ -536,11 +515,10 @@ class CodeReaderShapesTest {
     // ------------------------------------------------------------------ labels and values
 
     @Test
-    void switchesOverTwoEnumsOfAnotherFileAreEachLabelledByTheirOwnConstants() {
+    void plainSwitchesAreCodeAndEveryArmsCallsAreReadInOrder() {
         List<Map<String, Object>> entries = discover("twoEnums");
-        assertEquals(List.of("switch_tier", "switch_region"), refs(entries));
-        assertEquals(List.of("GOLD", "SILVER"), caseKeys(entries.get(0)));
-        assertEquals(List.of("EU", "US"), caseKeys(entries.get(1)));
+        assertEquals(List.of("cr_ship", "cr_wrap", "cr_ship_2", "cr_wrap_2", "cr_done"), refs(entries));
+        assertTrue(entries.stream().noneMatch(e -> "SWITCH".equals(e.get("type"))));
     }
 
     @Test
@@ -578,49 +556,27 @@ class CodeReaderShapesTest {
     }
 
     @Test
-    void anIfPassedBeforeAMultiLineSwitchOnIsKnownToHaveTakenItsArm() {
-        assertTrue(paths("ifThenChain").reachable(line("CHAIN_FIRST"), line("CHAIN_RUN")));
-        assertEquals(List.of("if_fragile=false"), passed("ifThenChain", "CHAIN_FIRST", "CHAIN_RUN"));
-    }
-
-    @Test
-    void anIfAfterAThreeLineCallIsKnownToHaveTakenItsArm() {
+    void aThreeLineCallIsDrawnAtTheLineThatSendsIt() {
         assertEquals(site("threeLineCall", "THREE_SEND"), site("threeLineCall"));
-        assertEquals(List.of("if_fragile=false"), passed("threeLineCall", "THREE_SEND", "THREE_LAST"));
-        assertEquals(List.of("cr_first", "if_fragile", "cr_wrap", "cr_ship"), refsAndLoops("threeLineCall"));
+        assertEquals(List.of("cr_first", "cr_wrap", "cr_ship"), refsAndLoops("threeLineCall"));
     }
 
     @Test
     void aBuilderKeptInALocalIsDrawnAtTheLineThatSendsIt() {
         assertEquals(site("localCall", "LOCAL_SEND"), site("localCall"));
-        assertEquals(List.of("if_fragile=false"), passed("localCall", "LOCAL_SEND", "LOCAL_LAST"));
-        assertEquals(List.of("cr_first", "if_fragile", "cr_wrap", "cr_ship"), refsAndLoops("localCall"));
+        assertEquals(List.of("cr_first", "cr_wrap", "cr_ship"), refsAndLoops("localCall"));
     }
 
     @Test
-    void aBuilderSentAfterAnIfHasTheSendLineAndTheIfIsPassedBeforeIt() {
+    void aBuilderSentAfterAnIfHasTheSendLine() {
+        assertEquals(List.of("cr_wrap", "cr_first"), refsAndLoops("ifBetweenCall"));
         assertEquals(site("ifBetweenCall", "BETWEEN_SEND"), String.valueOf(metadata(discover("ifBetweenCall").get(1)).get("site")));
-        assertEquals(List.of("if_fragile=false"), paths("ifBetweenCall").passed(0, line("BETWEEN_SEND")).stream()
-                .map(p -> p.branch().name() + "=" + p.arm().key())
-                .toList());
-        assertEquals(List.of("if_fragile", "cr_wrap", "cr_first"), refsAndLoops("ifBetweenCall"));
     }
 
     @Test
-    void aPlainExceptionInAnIfBeforeTheSendShowsTheBuilderAfterIt() {
-        Method m = method("throwInIf");
-        assertEquals(List.of(site("throwInIf", "IN_IF_SEND")),
-                CodeReader.stepsAfter(Flows.class, m.getName(), Type.getMethodDescriptor(m), line("IN_IF_THROW")).stream()
-                        .flatMap(List::stream)
-                        .map(s -> s instanceof CodeReader.Call c ? c.site() : s.toString())
-                        .toList());
-    }
-
-    @Test
-    void aBuilderMadeAndSentInOneLoopIsDrawnAtTheSendInThatLoop() {
-        String loop = "loops=Flows_loop_" + line("ITS_LOOP");
+    void aBuilderMadeAndSentInOneLoopIsDrawnAtTheSend() {
         assertEquals(site("sentInItsLoop", "ITS_LOOP_SEND"), String.valueOf(metadata(discover("sentInItsLoop").get(1)).get("site")));
-        assertEquals(List.of("if_isEmpty", "cr_wrap", loop, loop, "cr_first", loop), refsAndLoops("sentInItsLoop"));
+        assertEquals(List.of("cr_wrap", "cr_first"), refsAndLoops("sentInItsLoop"));
     }
 
     @Test
@@ -630,10 +586,9 @@ class CodeReaderShapesTest {
     }
 
     @Test
-    void aBuilderMadeInAnArmAndSentAfterItStaysInThatArmWhenTheOtherArmReturns() {
-        assertEquals(List.of("if_fragile", "cr_first"), refsAndLoops("madeInAnArm"));
-        assertEquals(site("madeInAnArm", "ARM_ONLY_SEND"), String.valueOf(metadata(
-                ((Map<String, List<Map<String, Object>>>) discover("madeInAnArm").get(0).get("decisionCases")).get("true").get(0)).get("site")));
+    void aBuilderMadeInAnArmAndSentAfterItIsDrawnAtTheSend() {
+        assertEquals(List.of("cr_first"), refsAndLoops("madeInAnArm"));
+        assertEquals(site("madeInAnArm", "ARM_ONLY_SEND"), site("madeInAnArm"));
     }
 
     @Test
@@ -679,7 +634,7 @@ class CodeReaderShapesTest {
     @Test
     void aBuilderSentInARetryLoopKeepsTheLineThatMakesIt() {
         assertEquals(site("retrySend", "RETRY_START"), site("retrySend"));
-        assertEquals(List.of("cr_first", "cr_wrap", "loops=Flows_loop_" + line("RETRY_RUN")), refsAndLoops("retrySend"));
+        assertEquals(List.of("cr_first", "cr_wrap"), refsAndLoops("retrySend"));
     }
 
     @Test
@@ -708,114 +663,9 @@ class CodeReaderShapesTest {
     }
 
     @Test
-    void aBuilderMadeInALoopAndSentAfterItKeepsItsLineAndLoop() {
-        assertEquals(site("madeInLoop", "MADE_IN_LOOP"), site("madeInLoop"));
-        assertEquals(List.of("cr_first", "loops=Flows_loop_" + line("MADE_IN_LOOP")), refsAndLoops("madeInLoop"));
+    void aBuilderMadeInALoopAndSentAfterItIsDrawnAtTheSend() {
+        assertEquals("CodeReaderShapesTest$Flows.madeInLoop:" + (line("MADE_IN_LOOP") + 3), site("madeInLoop"));
+        assertEquals(List.of("cr_first"), refsAndLoops("madeInLoop"));
     }
 
-    @Test
-    @Disabled("not fixed yet: CodeReader review finding #5")
-    void joinsGetsAndAsyncsAreCallsTheCodeIsFollowedAt() {
-        assertEquals(List.of("if_fragile=false"), passed("joinAfterIf", "JOIN_ASYNC", "JOIN_JOIN"));
-        CodeReader.Paths paths = paths("joinAfterIf");
-        assertTrue(paths.reachable(line("JOIN_JOIN"), line("JOIN_GET")));
-        assertTrue(paths.reachable(line("JOIN_GET"), line("ASYNC_LOCAL")));
-        assertTrue(paths.reachable(line("ASYNC_LOCAL"), line("AFTER_LOCAL")));
-    }
-
-    @Test
-    @Disabled("not fixed yet: CodeReader review finding #5")
-    void aChildOrStartOfAWorkflowNotKnownUntilRunTimeIsStillACall() {
-        CodeReader.Paths paths = paths("childByVariable");
-        assertTrue(paths.reachable(line("CHILD_CALL"), line("START_CALL")));
-        assertTrue(paths.reachable(line("START_CALL"), line("CHILD_NEXT")));
-    }
-
-    @Test
-    @Disabled("not fixed yet: CodeReader review finding #4")
-    void aCallReachedThroughACatchAfterAFailedCallIsReachable() {
-        assertTrue(paths("compensate").reachable(line("CATCH_CHARGE"), line("CATCH_RELEASE")));
-        assertEquals(List.of("if_fragile=false"), passed("compensate", "CATCH_CHARGE", "CATCH_RELEASE"));
-    }
-
-    // ------------------------------------------------------------------ loops
-
-    @Test
-    @Disabled("not fixed yet: CodeReader review finding #8")
-    void aForkIsInTheLoopsOfItsAsyncNotOfTheCallThatFollows() {
-        List<Map<String, Object>> entries = discover("forkThenLoop");
-        assertEquals(List.of("fork", "fork_join", "cr_done"), refs(entries));
-        assertNull(metadata(entries.get(0)).get("loops"), "the async is outside the loop");
-        assertNull(metadata(entries.get(1)).get("loops"));
-        assertEquals(1, ((List<?>) metadata(entries.get(2)).get("loops")).size());
-
-        List<Map<String, Object>> inLoop = discover("forksInLoop");
-        assertEquals(List.of("fork", "fork_join"), refs(inLoop));
-        assertEquals(1, ((List<?>) metadata(inLoop.get(0)).get("loops")).size(), "the async is inside the loop");
-    }
-
-    /** A class named {@code gen.Looper} whose method {@code run} loops over lines {@code first} and {@code first + 1}. */
-    private static byte[] looper(int first) {
-        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
-        cw.visit(Opcodes.V1_6, Opcodes.ACC_PUBLIC, "gen/Looper", null, "java/lang/Object", null);
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "run", "()V", null, null);
-        mv.visitCode();
-        Label start = new Label();
-        Label head = new Label();
-        Label out = new Label();
-        mv.visitLabel(start);
-        mv.visitLineNumber(first - 1, start);
-        mv.visitInsn(Opcodes.ICONST_0);
-        mv.visitVarInsn(Opcodes.ISTORE, 0);
-        mv.visitLabel(head);
-        mv.visitLineNumber(first, head);
-        mv.visitVarInsn(Opcodes.ILOAD, 0);
-        mv.visitInsn(Opcodes.ICONST_3);
-        mv.visitJumpInsn(Opcodes.IF_ICMPGE, out);
-        Label body = new Label();
-        mv.visitLabel(body);
-        mv.visitLineNumber(first + 1, body);
-        mv.visitIincInsn(0, 1);
-        mv.visitJumpInsn(Opcodes.GOTO, head);
-        mv.visitLabel(out);
-        mv.visitLineNumber(first + 2, out);
-        mv.visitInsn(Opcodes.RETURN);
-        mv.visitMaxs(0, 0);
-        mv.visitEnd();
-        cw.visitEnd();
-        return cw.toByteArray();
-    }
-
-    /** A loader of one generated class, which also serves its bytes, as a loader of application code does. */
-    private static final class OneClass extends ClassLoader {
-        private final byte[] bytes;
-
-        OneClass(byte[] bytes) {
-            super(null);
-            this.bytes = bytes;
-        }
-
-        @Override
-        protected Class<?> findClass(String name) throws ClassNotFoundException {
-            if (!name.equals("gen.Looper")) {
-                throw new ClassNotFoundException(name);
-            }
-            return defineClass(name, bytes, 0, bytes.length);
-        }
-
-        @Override
-        public InputStream getResourceAsStream(String name) {
-            return name.equals("gen/Looper.class") ? new ByteArrayInputStream(bytes) : null;
-        }
-    }
-
-    @Test
-    @Disabled("not fixed yet: CodeReader review finding #9")
-    void theLoopsOfAClassAreReadForEachLoaderOfIt() throws Exception {
-        Class<?> before = new OneClass(looper(11)).loadClass("gen.Looper");
-        Class<?> after = new OneClass(looper(21)).loadClass("gen.Looper");
-        assertEquals(List.of("Looper_loop_11"), CodeLoops.around(before, "run", "()V", 12));
-        assertEquals(List.of("Looper_loop_21"), CodeLoops.around(after, "run", "()V", 22),
-                "a class reloaded with other code, as a restarted application has it");
-    }
 }

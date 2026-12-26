@@ -178,7 +178,7 @@ public class CodingAgent {
         String file = null;
         String model = assignment.model() == null ? MODEL : assignment.model();
         for (int turn = 1; turn <= MAX_TURNS; turn++) {
-            Reply reply = llm("coder").model(model).system(INSTRUCTIONS).messages(conversation).tools(TOOLS).reply();
+            Reply reply = llm("coder").model(model).system(INSTRUCTIONS).messages(conversation).tools(TOOLS).send();
 
             // code: the harness saves it, also when the same answer goes on to call a tool
             Matcher block = CODE.matcher(reply.text() == null ? "" : reply.text());
@@ -222,10 +222,10 @@ public class CodingAgent {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(CodingAgent.class).tasks(new Workspace()).init();
+            conductor.host().workflows(CodingAgent.class).tasks(new Workspace()).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            CodingAgent codingAgent = conductor.workflowStub(CodingAgent.class);
+            CodingAgent codingAgent = conductor.proxy(CodingAgent.class);
             Assignment assignment = new Assignment("Write a Java class with a static method that reverses a string,"
                     + " and a main that prints it for \"conductor\".", "feature/reverse",
                     System.getenv().getOrDefault("CODER_MODEL", MODEL));

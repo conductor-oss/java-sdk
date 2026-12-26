@@ -13,6 +13,7 @@
 package org.conductoross.conductor.sdk.internal;
 
 import java.io.Serializable;
+import java.lang.invoke.MethodHandleInfo;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Method;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.objectweb.asm.Handle;
+import org.objectweb.asm.Type;
 
 import com.netflix.conductor.sdk.workflow.task.InputParam;
 import com.netflix.conductor.sdk.workflow.task.WorkflowInstanceIdInputParam;
@@ -110,8 +112,17 @@ public final class MethodRefs {
         SerializedLambda lambda = serialized(ref);
         String name = lambda.getImplMethodName();
         if (name.startsWith("lambda$")) {
-            throw new IllegalArgumentException(
-                    "expected a method reference such as Tasks::method, got a lambda");
+            ClassLoader loader = ref.getClass().getClassLoader();
+            int arity = Type.getArgumentTypes(lambda.getFunctionalInterfaceMethodSignature()).length;
+            Method m = LambdaCalls.method(loader, lambda.getImplClass(), name, lambda.getImplMethodSignature(),
+                    lambda.getImplMethodKind() == MethodHandleInfo.REF_invokeStatic, lambda.getCapturedArgCount(), arity);
+            if (m == null) {
+                throw new IllegalArgumentException("expected a method reference such as Tasks::method, or a lambda"
+                        + " that only calls one method with its parameters in order, such as (Tasks t, String s) ->"
+                        + " t.method(s); got a lambda that does more");
+            }
+            m.setAccessible(true);
+            return m;
         }
         try {
             Method m = find(ref.getClass().getClassLoader(), lambda.getImplClass(), name, lambda.getImplMethodSignature());

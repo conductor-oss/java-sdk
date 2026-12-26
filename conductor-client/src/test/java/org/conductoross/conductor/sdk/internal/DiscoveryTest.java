@@ -137,9 +137,7 @@ class DiscoveryTest {
     void discoveryReadsCodeThatWouldNeedARealValue() {
         WorkflowSpec spec = WorkflowSpec.of(Fragile.class).get(0);
         List<Map<String, Object>> tasks = Replayer.discover(spec);
-        assertEquals(List.of("pick", "if_length"), tasks.stream().map(t -> t.get("taskReferenceName")).toList());
-        Map<String, List<Map<String, Object>>> cases = (Map<String, List<Map<String, Object>>>) tasks.get(1).get("decisionCases");
-        assertEquals("ship", cases.get("true").get(0).get("taskReferenceName"));
+        assertEquals(List.of("pick", "ship"), tasks.stream().map(t -> t.get("taskReferenceName")).toList());
     }
 
     static final AtomicInteger SIDE_EFFECTS = new AtomicInteger();

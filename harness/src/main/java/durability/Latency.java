@@ -105,7 +105,7 @@ public class Latency {
         ConductorClient client = ConductorClient.builder().basePath(url).build();
         WorkflowClient workflows = new WorkflowClient(client);
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Latency.class).tasks(new Tasks()).init();
+            conductor.host().workflows(Latency.class).tasks(new Tasks()).startHosting();
             new MetadataClient(client).updateWorkflowDefs(List.of(jsonDefinition()));
 
             for (String m : mode.equals("both") ? List.of("native", "json") : List.of(mode)) {

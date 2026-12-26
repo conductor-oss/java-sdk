@@ -42,7 +42,7 @@ class SwitchesServerTest {
     @BeforeAll
     static void host() {
         hosted = LiveServer.get().conductor();
-        hosted.conductor().workflows(Switches.class).tasks(new Switches.Tasks()).init();
+        hosted.conductor().host().workflows(Switches.class).tasks(new Switches.Tasks()).startHosting();
         hosted.awaitDefinitions(Switches.class);
     }
 

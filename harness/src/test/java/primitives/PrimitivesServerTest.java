@@ -40,6 +40,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -77,13 +78,13 @@ class PrimitivesServerTest {
     static void host() {
         hosted = LiveServer.get().conductor();
         conductor = hosted.conductor();
-        conductor.workflows(TaskCalls.class, SwitchCase.class, Loops.class, Parallel.class, SubWorkflows.class,
+        conductor.host().workflows(TaskCalls.class, SwitchCase.class, Loops.class, Parallel.class, SubWorkflows.class,
                         SubWorkflows.Child.class, Timers.class, Messages.class, Errors.class, SideEffects.class,
                         SystemTasks.class)
                 .tasks(new TaskCalls.Tasks(), new SwitchCase.Tasks(), new Loops.Tasks(), new Parallel.Tasks(),
                         new SubWorkflows.Tasks(), new Timers.Tasks(), new Messages.Tasks(), new Errors.Tasks(),
                         new SideEffects.Tasks())
-                .init();
+                .startHosting();
         hosted.awaitDefinitions(TaskCalls.class, SwitchCase.class, Loops.class, Parallel.class, SubWorkflows.class,
                 SubWorkflows.Child.class, Timers.class, Messages.class, Errors.class, SideEffects.class, SystemTasks.class);
     }
@@ -136,11 +137,10 @@ class PrimitivesServerTest {
             expected.add(order.id().startsWith("gift") ? "wrapped" : "plain");
             assertEquals(expected, run.result(WAIT), order.id() + ": every decision took its arm");
             Execution x = Execution.of(run);
-            assertTrue(String.valueOf(order.rush()).equals(x.caseTaken("if_rush")) || (!order.rush() && x.ran("if_rush")),
-                    order.id() + ": the if is a SWITCH named after its condition");
+            assertFalse(x.has("if_rush"), order.id() + ": a plain if is code, it leaves no SWITCH");
             assertTrue(order.region().equals(x.caseTaken("carrier")) || x.ran("carrier"),
                     order.id() + ": switchOn is a SWITCH with the name given");
-            assertTrue(x.count("SWITCH") >= 7, order.id() + ": every decision whose arms call a task is drawn");
+            assertEquals(2, x.count("SWITCH"), order.id() + ": only the two switchOn calls are SWITCH tasks");
             replays(SwitchCase.class, run);
         }
     }
@@ -153,7 +153,7 @@ class PrimitivesServerTest {
                 "every loop ran its passes");
         Execution l = Execution.of(run);
         assertTrue(l.loopsOf("p_step_12").contains("retry_until_ok"), "doWhile tags its body with the loop's name");
-        assertEquals(2, l.loopsOf("p_step_8").size(), "nested Java loops are both on the inner calls");
+        assertTrue(l.loopsOf("p_step_8").isEmpty(), "plain Java loops are code: their calls carry no loop");
         assertEquals(2, l.count("DO_WHILE"), "forEach and repeatUntil run on the server");
         replays(Loops.class, run);
     }

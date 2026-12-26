@@ -66,18 +66,18 @@ public final class WorkflowStubs {
             stub.getClass().getField(INVOKER).set(stub, invoker);
             return type.cast(stub);
         } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("cannot create a workflow stub of " + type.getName(), e);
+            throw new IllegalStateException("cannot create a workflow proxy of " + type.getName(), e);
         }
     }
 
     private static Constructor<?> stubType(Class<?> type) {
         WorkflowSpec.of(type); // fails for a class with no @Workflow method
         if (Modifier.isFinal(type.getModifiers())) {
-            throw new IllegalStateException(type.getName() + " is final, so it cannot have a workflow stub: make it"
+            throw new IllegalStateException(type.getName() + " is final, so it cannot have a workflow proxy: make it"
                     + " non-final, or start it with conductor.start(" + type.getSimpleName() + "::method, ...)");
         }
         if (type.isSealed()) {
-            throw new IllegalStateException(type.getName() + " is sealed, so it cannot have a workflow stub: make it"
+            throw new IllegalStateException(type.getName() + " is sealed, so it cannot have a workflow proxy: make it"
                     + " non-sealed, or start it with conductor.start(" + type.getSimpleName() + "::method, ...)");
         }
         for (Method m : type.getMethods()) {
@@ -94,11 +94,11 @@ public final class WorkflowStubs {
         Method target = TaskStubs.target(type, index);
         String name = type.getSimpleName() + "." + target.getName();
         if (!target.isAnnotationPresent(Workflow.class)) {
-            throw new UnsupportedOperationException(name + " is not a @Workflow method: a workflow stub only starts"
+            throw new UnsupportedOperationException(name + " is not a @Workflow method: a workflow proxy only starts"
                     + " workflows. Signals, updates and queries go through the WorkflowHandle");
         }
         if (Engine.CURRENT.get() != null) {
-            throw new IllegalStateException(name + " was called on a workflow stub in workflow code, where each replay"
+            throw new IllegalStateException(name + " was called on a workflow proxy in workflow code, where each replay"
                     + " would start it again: use Conductor.child(" + type.getSimpleName() + "::" + target.getName()
                     + ", ...), or startWorkflow(...) to not wait");
         }
@@ -112,7 +112,7 @@ public final class WorkflowStubs {
     }
 
     /**
-     * Fails when a lambda that should call a workflow stub has a real workflow object instead,
+     * Fails when a lambda that should call a workflow proxy has a real workflow object instead,
      * whose method would run here. Looks at what the lambda captured, and at the fields its code
      * reads: static ones, and those of the object it is in.
      */
@@ -144,8 +144,8 @@ public final class WorkflowStubs {
             for (Method m : c.getDeclaredMethods()) {
                 if (m.isAnnotationPresent(Workflow.class)) {
                     String name = value.getClass().getSimpleName();
-                    throw new IllegalArgumentException("this " + name + " is not a workflow stub, so " + m.getName()
-                            + " would run here instead of on Conductor: use conductor.workflowStub(" + name
+                    throw new IllegalArgumentException("this " + name + " is not a workflow proxy, so " + m.getName()
+                            + " would run here instead of on Conductor: use conductor.proxy(" + name
                             + ".class) in place of new " + name + "(...)");
                 }
             }

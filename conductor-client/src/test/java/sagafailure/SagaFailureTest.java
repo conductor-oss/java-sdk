@@ -161,11 +161,8 @@ class SagaFailureTest {
             assertEquals("TaskFailure", thrown.getName());
             // after the loop, not in it
             assertFalse(thrown.getMetadata().containsKey("loops"), thrown.getMetadata().toString());
-            // the compensations ran in three passes of the loop, one lambda each
-            Map<String, String> loops = loops(entries);
-            assertEquals("[Saga_loop_85] [1]", loops.get("sf_cancel"), loops.toString());
-            assertEquals("[Saga_loop_85] [2]", loops.get("sf_cancel_2"), loops.toString());
-            assertEquals("[Saga_loop_85] [3]", loops.get("sf_cancel_3"), loops.toString());
+            // the compensations ran in a Java loop, which is code: no loop of their own
+            loops(entries).values().forEach(v -> assertEquals("-", v, loops(entries).toString()));
         }
     }
 
@@ -189,11 +186,11 @@ class SagaFailureTest {
             var handle = server.conductor().start(Helper::run, "trip");
             assertEquals("done", handle.result(Duration.ofSeconds(30)));
             Map<String, String> loops = loops(entries(server, handle.workflowId()));
-            String loop = "[Helper_loop_118]";
-            assertEquals(loop + " [1]", loops.get("sf_book"), loops.toString());
-            assertEquals(loop + " [1]", loops.get("sf_note"), loops.toString());
-            assertEquals(loop + " [2]", loops.get("sf_book_2"), loops.toString());
-            assertEquals(loop + " [2]", loops.get("sf_note_2"), loops.toString());
+            // the Java loop is code; the doWhile, sf_again, is the loop the calls are in
+            assertEquals("-", loops.get("sf_book"), loops.toString());
+            assertEquals("-", loops.get("sf_note"), loops.toString());
+            assertEquals("-", loops.get("sf_book_2"), loops.toString());
+            assertEquals("-", loops.get("sf_note_2"), loops.toString());
             assertEquals("[sf_again] [1]", loops.get("sf_book_3"), loops.toString());
             assertEquals("[sf_again] [1]", loops.get("sf_note_3"), loops.toString());
             assertEquals("[sf_again] [2]", loops.get("sf_book_4"), loops.toString());

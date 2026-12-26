@@ -70,12 +70,12 @@ with backoff, until a build that agrees with the recording runs it. This is a *d
 | `now()`, `random()` | the value | the same value is returned |
 | `switchOn(name, value)` | the case taken (`switchCaseValue`) | **the recorded case runs**, whatever the value is now |
 | `doWhile(name, body, condition)` | the outcome of the condition for each pass | **the recorded number of passes run** |
-| `forEach`, `repeatUntil`, `fanOut` | the tasks the server ran for them | the results are returned |
+| `forEach` with one task, `repeatUntil`, `fanOut` | the tasks the server ran for them | the results are returned |
+| `forEach` with a code body | the calls each item's pass made, tagged with the loop and pass | the body runs again for each item; its calls are answered |
 | a `@Variable` field | its value at each continuation | restored to what it was at that point |
-| a plain `if` or `switch` whose arms call tasks | the arm taken, for the diagram | **compared** while the code has it under the same name: another arm is a divergence. It is not a step: the code may rename or remove it |
-| any other plain Java | nothing | it simply runs again |
+| plain Java: `if`, `switch`, loops and everything else | nothing | it simply runs again; only the calls it makes are compared |
 
-Five of these rows are worth a closer look.
+Four of these rows are worth a closer look.
 
 **`switchOn` and `doWhile` follow the recording.** The SDK is handed their cases and their body as
 lambdas, so it chooses what runs. Once a `switchOn` has been decided, every later run takes the
@@ -88,22 +88,10 @@ reads that is not recorded did.
 **Plain `if`, `switch`, `for` and `while` cannot be steered.** They are ordinary Java, and nothing
 at run time can make an `if` take the other arm. They take the same path only when what they test
 is the same on every run. When it is not, the code calls something the recording does not have,
-and the execution is held.
-
-**A plain `if` or `switch` is drawn, not required.** The SDK records it as a SWITCH so that the
-diagram shows the decision, and marks it (`metadata.plain`). Its name is read from the compiled
-code: `if (flagged)` is `if_flagged`. A refactor changes that name, so replay does not depend on it:
-
-- a recorded `if` that the code no longer reaches is not a divergence, whether it was renamed or
-  removed;
-- an `if` renamed since it was recorded keeps its recorded name. Replay takes the next `if` the
-  recording has for that lane, when it took the same arm, so the diagram does not get a second one;
-- an `if` that now takes another arm is caught, at the `if` when its name is the same, and
-  otherwise at the next call, which is not the one the recording has.
-
-Only what has an effect outside the code is required: tasks, timers, waits, and `switchOn` and
-`doWhile`, which have the names you gave them. A recording made by a build that did not write the
-mark is checked as before: there a renamed `if` holds the execution.
+and the execution is held. Nothing records the arm itself: an `if` is code, not a step, so it can
+be renamed, added or removed freely, and the other arm is caught only by the call it makes. When
+both arms call the same task, taking the other one is not caught at all: the call is answered with
+the result recorded for the first arm's input (the coupon below).
 
 **A `@Variable` is restored each time the code goes on, and keeps its objects.** While the code
 waits at a call, a `@Signal` or `@Update` handler may change the variables. When the code goes on,
@@ -193,14 +181,14 @@ public Coupon issue(String customer) {
 The first run draws `0.3`, takes the lucky arm and schedules `apply_discount`. When that task
 completes the method runs again and draws `0.8`. Now it takes the other arm:
 
-- the plain `if` took `true` in the recording and takes `false` now: a divergence, and the
-  execution is held with `at <the if's line> it takes the false arm of if_..., but the recording
-  has the true arm there`;
-- had the decision gone the same way by luck, `send_coupon` would be scheduled with one id and the
-  workflow would return another, because `code` is drawn again on the run after it.
+- the plain `if` took `true` in the recording and takes `false` now. Both arms call
+  `apply_discount`, so the call is answered with the result recorded for 20%, though the code now
+  asks for 10%: nothing notices, and the workflow goes on as if it had asked for 20%;
+- either way, `send_coupon` is scheduled with one id and the workflow returns another, because
+  `code` is drawn again on the run after it.
 
-Half of these executions get stuck after their first task. The other half get stuck one task
-later, or complete with a coupon code that was never sent. A retry or a rerun rolls the dice again.
+Every one of these executions completes with a coupon code that was never sent, and half of them
+with a discount the code did not ask for. A retry or a rerun rolls the dice again.
 
 ## Writing deterministic workflows
 
@@ -329,9 +317,9 @@ book_carrier [SIMPLE] (ShipOrder.ship:42) where the code has print_label [SIMPLE
 ```
 
 So a call added, removed, renamed or moved anywhere in the code holds the executions in flight,
-also after the point they have reached and in an arm they do not take. An `if`, `switch` or loop
-added or removed around a call does too. Line numbers, inputs, options such as timeouts, the name
-of a plain `if` or `switch`, and code that calls nothing are not compared. Nor is an execution that
+also after the point they have reached and in an arm they do not take. Line numbers, inputs,
+options such as timeouts, and plain Java (an `if`, `switch` or loop added or removed around a call
+that stays where it is, and code that calls nothing) are not compared. Nor is an execution that
 has no graph: one started on a definition registered with `workers.discovery(false)`, or with code
 that could not be read. A restart takes the definition registered at that time.
 
@@ -342,7 +330,7 @@ later. This is what it does with each change, with that setting or with no graph
 | Change | Executions in flight |
 |---|---|
 | a log line, a refactoring, a renamed local variable or method | unaffected |
-| a plain `if` or `switch` renamed, added or removed, with the same calls made | unaffected |
+| a plain `if`, `switch` or loop added or removed, with the same calls made | unaffected |
 | a call added, removed or reordered **after** the point they have reached | unaffected |
 | a call removed **before** the point they have reached | held, unless the code's call at that point is of the removed call's task |
 | a call removed **before** the point they have reached, and the code's call at that point is of the same task | **not detected:** each later call of that task takes the result recorded for the one before it; calls of other tasks keep theirs |
@@ -351,7 +339,7 @@ later. This is what it does with each change, with that setting or with no graph
 | calls reordered **before** the point they have reached | **not detected.** Calls of different tasks each keep their own result; two calls of the same task swap results, with no error |
 | a call's input changed **before** the point they have reached | **not detected:** the call gets the result recorded for the old input |
 | the iteration order of a loop that calls tasks changed **before** the point they have reached | **not detected:** results are handed out in the old order (rule 3) |
-| the condition of a plain `if` changed so that it takes another arm for them | held |
+| the condition of a plain `if` changed so that it takes another arm for them | held where that arm makes another call than the recording has; **not detected** where both arms call the same task: the call gets the recorded result |
 | a `switchOn` case removed that they took, with no `otherwise` | held |
 | a task renamed (`@WorkerTask` value) | held, where they already called it |
 | a `once` renamed, where they already recorded it | held |
@@ -449,7 +437,7 @@ calls its task again at the point the execution has reached.
 - **The in-memory environment** (`DurableTestEnvironment.inMemory()`) runs the method once, start
   to end, with no replay: it tests what the workflow does, not whether it is deterministic. It
   does not run the check either.
-- **Dev mode** (`conductor.workflows(...).devMode(true)`) replays every continuation against a
+- **Dev mode** (`conductor.host().workflows(...).devMode(true)`, or `CONDUCTOR_DEV=true`) replays every continuation against a
   real server and keeps no code in memory. A host outside dev mode replays rarely, so code that
   is not deterministic can run for weeks there and diverge on the first deploy; run a workflow
   in dev mode, or with `conductor.workflow.<name>.parkTimeout=0`, before it goes out.
