@@ -53,10 +53,10 @@ public class SupportDesk {
         ConductorClient client = ConductorClient.fromEnvironment();
         boolean routed;
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(SupportDesk.class).init();
+            conductor.host().workflows(SupportDesk.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            SupportDesk supportDesk = conductor.workflowStub(SupportDesk.class);
+            SupportDesk supportDesk = conductor.proxy(SupportDesk.class);
 
             String agents = System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765");
             List<Ticket> inbox = List.of(

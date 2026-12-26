@@ -141,10 +141,10 @@ public class SideEffects {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             // keep no execution in memory: the code runs again from the top for every continuation
-            conductor.workflows(SideEffects.class).parkTimeout(Duration.ZERO).init();
+            conductor.host().workflows(SideEffects.class).parkTimeout(Duration.ZERO).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            SideEffects sideEffects = conductor.workflowStub(SideEffects.class);
+            SideEffects sideEffects = conductor.proxy(SideEffects.class);
             WorkflowHandle<Refund> run = conductor.start(() -> sideEffects.refund(new Request("order-7", "ada", 25_000)));
             Refund refund = run.result(Duration.ofSeconds(30));
             System.out.println("execution: " + run.workflowId());

@@ -645,6 +645,25 @@ public final class CodeReader {
                     call(c);
                 }
                 case "child" -> {
+                    if (m.desc.startsWith("(Ljava/lang/String;I")) {
+                        // child(name, version, input, type): any registered workflow
+                        String name = text(i, argc, 0, "child");
+                        String given = constant(i, argc, 1);
+                        int version = given != null && given.matches("\\d+") ? Integer.parseInt(given) : 1;
+                        Command c = named(Command.Kind.SUB_WORKFLOW, name);
+                        c.fields.put("subWorkflowParam", Map.of("name", name, "version", version));
+                        call(c);
+                        return;
+                    }
+                    if (m.desc.startsWith("(Ljava/lang/String;")) {
+                        // child(ref, definition, input, type): the definition exists only at run
+                        // time, so the entry names ref, as a task name computed at run time shows
+                        // as task (02-protocol §8, obligation 8)
+                        Command c = step(Command.Kind.SUB_WORKFLOW, text(i, argc, 0, "child"));
+                        c.fields.put("subWorkflowParam", Map.of("name", c.name, "version", 1));
+                        call(c);
+                        return;
+                    }
                     Method target = target(i, argc, 0);
                     if (target != null) {
                         WorkflowSpec spec = WorkflowSpec.of(target);
@@ -858,7 +877,7 @@ public final class CodeReader {
         private AbstractInsnNode source(int i, int argc, int arg) {
             Frame<SourceValue> frame = frames[i];
             int at = frame.getStackSize() - argc + arg;
-            if (at < 0) {
+            if (arg >= argc || at < 0) { // no such argument: llm() names no ref
                 return null;
             }
             Set<AbstractInsnNode> sources = frame.getStack(at).insns;

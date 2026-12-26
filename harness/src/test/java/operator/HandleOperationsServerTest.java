@@ -158,7 +158,7 @@ class HandleOperationsServerTest {
     static void host() {
         hosted = LiveServer.get().conductor();
         conductor = hosted.conductor();
-        conductor.workflows(TwoSteps.class, Route.class, Fragile.class).init();
+        conductor.host().workflows(TwoSteps.class, Route.class, Fragile.class).startHosting();
         hosted.awaitDefinitions(TwoSteps.class, Route.class, Fragile.class);
     }
 

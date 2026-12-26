@@ -24,6 +24,10 @@ examples and the kitchensink.
                                      coder writes a Java file (the first time with a missing
                                      semicolon), then compiles, fixes, runs, commits and pushes
                                      through the tools it is offered, as their results say;
+                                     coordinator splits a diff into review groups (JSON), reviewer
+                                     reviews the group named in "Group: <name>" (JSON; the tests
+                                     group times out every other call, the docs group always),
+                                     summary_writer writes the comment from what it is sent;
                                      flaky always fails (HTTP 500);
                                      any other model summarizes what it was sent
   POST /api/embed                    Ollama-compatible embeddings, for the server's Ollama provider
@@ -38,6 +42,12 @@ examples and the kitchensink.
   DELETE /flights/<id>, /hotels/<id>, /cars/<id>
                                      cancels a booking; cancelling a hotel of a trip whose id holds
                                      "fail-cancel" always fails (HTTP 503)
+  GET  /diff/<id>                    a pull request's diff, as JSON (the pull request review)
+  POST /comment                      posts the review comment in "text"; answers its id, or HTTP 400
+                                     without a text
+
+The on-call incident responder's systems (Loki, Prometheus, GitHub, PagerDuty, Slack and model
+sre-diagnoser) are in incident_stubs.py, next to this file, which lists their routes.
 
 A message is answered at once with an agent message, unless its text holds a marker:
 
@@ -62,6 +72,18 @@ import urllib.request
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:  # the incident responder's systems, when incident_stubs.py is next to this file
+    from incident_stubs import diagnose, incident_get, incident_write
+except ImportError:  # copied on its own, as the harness's container does
+    def diagnose(evidence):
+        return f"In short: {evidence.strip()[:120]}"
+
+    def incident_get(path):
+        return None
+
+    def incident_write(method, path, req):
+        return None
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 
@@ -166,6 +188,69 @@ def plan(prompt):
 
 SHIPMENTS = []
 BOOKINGS = {}  # booking id -> trip id
+
+# The pull request review: one diff, with a file for each review group
+DIFF = """\
+diff --git a/src/main/java/shop/Login.java b/src/main/java/shop/Login.java
+--- a/src/main/java/shop/Login.java
++++ b/src/main/java/shop/Login.java
+@@ -10,2 +10,3 @@
+     User find(String name) {
++        String sql = "SELECT * FROM users WHERE name = '" + name + "'";
+         return db.query(sql);
+diff --git a/src/main/java/shop/Cart.java b/src/main/java/shop/Cart.java
+--- a/src/main/java/shop/Cart.java
++++ b/src/main/java/shop/Cart.java
+@@ -20,2 +20,4 @@
+     int total() {
++        System.out.println("total " + items);
++        // TODO: apply discounts
+         return sum(items);
+diff --git a/src/test/java/shop/LoginTest.java b/src/test/java/shop/LoginTest.java
+--- a/src/test/java/shop/LoginTest.java
++++ b/src/test/java/shop/LoginTest.java
+@@ -5,2 +5,3 @@
+     @Test
++    @Disabled
+     void findsTheUser() {
+diff --git a/docs/login.md b/docs/login.md
+--- a/docs/login.md
++++ b/docs/login.md
+@@ -1,1 +1,2 @@
+ # Login
++Users log in with a name.
+"""
+
+# review group -> what its reviewer finds; the linter worker reports the System.out.println too
+FINDINGS = {
+    "security": [{"file": "src/main/java/shop/Login.java", "line": 11, "message": "SQL built from user input: use a parameter"}],
+    "style": [{"file": "src/main/java/shop/Cart.java", "line": 21, "message": "Use a logger, not System.out"}],
+    "tests": [{"file": "src/test/java/shop/LoginTest.java", "line": 6, "message": "The login test is disabled"}],
+}
+REVIEWS = {}  # review group -> times asked
+
+
+def review_groups(diff):
+    """The coordinator's answer: the files of the diff, by what their reviewer should look at."""
+    groups = {}
+    for file in re.findall(r"\+\+\+ b/([\w./-]+)", diff):
+        name = ("docs" if file.endswith(".md") else "tests" if "/test/" in file
+                else "security" if "Login" in file else "style")
+        groups.setdefault(name, []).append(file)
+    return {"groups": [{"name": name, "files": files} for name, files in groups.items()]}
+
+
+def review(prompt):
+    """A reviewer's answer. It times out for the tests group on every other call, so that its retry
+    succeeds, and for the docs group on every call, so that it ends up skipped."""
+    named = re.search(r"Group:\s*(\w+)", prompt)
+    group = named.group(1) if named else "unknown"
+    with LOCK:
+        REVIEWS[group] = REVIEWS.get(group, 0) + 1
+        asked = REVIEWS[group]
+    if group == "docs" or (group == "tests" and asked % 2 == 1):
+        raise TimeoutError(f"the reviewer of {group} timed out")
+    return {"group": group, "findings": FINDINGS.get(group, [])}
 
 
 def tool_calls(req, messages):
@@ -319,6 +404,8 @@ def chat(req):
         content = answer_from_context(user)
     elif model == "helpdesk":
         content = "Write to help@example.com or call +1 555 0100, any weekday."
+    elif model == "sre-diagnoser":
+        content = diagnose(user)
     elif "router" in model:
         lowered = user.lower()
         team = next((t for t, words in ROUTES if any(w in lowered for w in words)), "human")
@@ -329,6 +416,12 @@ def chat(req):
         content = json.dumps(plan(user))
     elif "support-writer" in model:
         content = f"Dear customer, thank you for reaching out. {user.strip()} Kind regards, Support"
+    elif model == "coordinator":
+        content = json.dumps(review_groups(user))
+    elif model == "reviewer":
+        content = json.dumps(review(user))
+    elif model == "summary_writer":
+        content = f"## Review summary\n\n{user.strip()}"
     else:
         content = f"In short: {user.strip()[:120]}"
     return {"id": "chatcmpl-" + uuid.uuid4().hex[:12], "object": "chat.completion", "model": req.get("model"),
@@ -410,16 +503,21 @@ def a2a(req, headers, agent=None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status, body):
+    def _send(self, status, body, headers=None):
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path.startswith("/.well-known/agent"):
+        answer = incident_get(self.path)
+        if answer:
+            self._send(*answer)
+        elif self.path.startswith("/.well-known/agent"):
             self._send(200, {"name": "kitchensink-agent", "description": "Stub support agent",
                              # as the caller reached this stub: localhost, or its name on a Docker network
                              "url": f"http://{self.headers.get('Host') or f'localhost:{PORT}'}/a2a", "version": "1.0.0",
@@ -429,6 +527,9 @@ class Handler(BaseHTTPRequestHandler):
             order = self.path[len("/orders/"):].strip("/")
             self._send(200, {"id": order, "customer": "ana", "status": "paid", "total": 42.5,
                              "items": [{"sku": "mug", "qty": 2}, {"sku": "tea", "qty": 1}]})
+        elif self.path.startswith("/diff/"):
+            diff_id = self.path[len("/diff/"):].strip("/")
+            self._send(200, {"id": diff_id, "content": DIFF})
         else:
             self._send(404, {"error": "not found"})
 
@@ -447,8 +548,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.body() or b"{}")
+        answer = incident_write("POST", self.path, req)
+        if answer:
+            self._send(*answer)
+            return
         if self.path.startswith("/v1/chat/completions"):
-            answer = chat(req)
+            try:
+                answer = chat(req)
+            except TimeoutError as e:
+                # not a 5xx: the server's model client repeats those itself, so the execution would show
+                # no retry. Retry-After keeps its HTTP library from repeating a 408 as well
+                self._send(408, {"error": {"message": str(e), "type": "timeout"}}, {"Retry-After": "1"})
+                return
             if answer is None:
                 self._send(500, {"error": {"message": "the model is unavailable", "type": "server_error"}})
             else:
@@ -474,6 +585,12 @@ class Handler(BaseHTTPRequestHandler):
                     BOOKINGS[booking] = req.get("tripId") or ""
                 self._send(201, {"id": booking, "tripId": req.get("tripId")})
                 return
+        if self.path == "/comment":
+            if not req.get("text"):
+                self._send(400, {"error": "text is required"})
+                return
+            self._send(201, {"commentId": str(uuid.uuid4()), "text": req.get("text")})
+            return
         agent = None
         if self.path.startswith("/a2a/"):
             agent = self.path[len("/a2a/"):].strip("/") or None
@@ -493,6 +610,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, {"cancelled": booking})
                 return
         self._send(404, {"error": "not found"})
+    def do_PUT(self):
+        answer = incident_write("PUT", self.path, json.loads(self.body() or b"{}"))
+        self._send(*(answer or (404, {"error": "not found"})))
 
     def log_message(self, fmt, *args):
         sys.stderr.write("ai_stub: " + fmt % args + "\n")

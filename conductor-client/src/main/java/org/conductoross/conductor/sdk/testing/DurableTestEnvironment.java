@@ -241,7 +241,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
             }
             String key = name() + "." + starts.incrementAndGet();
             Conductor client = Conductor.of(ConductorClient.builder().basePath(server.url(key)).build());
-            Process p = new Process(key, client, newWorkers(client, name()).init());
+            Process p = new Process(key, client, newWorkers(client, name()).startHosting());
             if (!process.compareAndSet(null, p)) {
                 p.closeLater(); // started meanwhile by another thread
             }
@@ -280,7 +280,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
     /** A host of this environment's workflows and tasks, not started. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private Workers newWorkers(Conductor client, String workerId) {
-        Workers w = client.tasks(taskObjects.toArray());
+        Workers w = client.host().tasks(taskObjects.toArray());
         for (Class<?> type : workflowTypes) {
             Supplier factory = factories.get(type);
             if (factory != null) {
@@ -290,6 +290,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
             }
         }
         w.settings(this::settingOf);
+        w.devMode(false); // the same tests wherever they run, CONDUCTOR_DEV set or not
         if (workerId != null) {
             w.workerId(workerId);
         }
@@ -427,7 +428,7 @@ public final class DurableTestEnvironment implements AutoCloseable {
                 generation++;
             }
             if (hostCount == 1) {
-                host = newWorkers(conductor, null).init();
+                host = newWorkers(conductor, null).startHosting();
             } else {
                 // the test's client hosts nothing: each host is a process of its own
                 if (hostList.isEmpty()) {
@@ -601,6 +602,17 @@ public final class DurableTestEnvironment implements AutoCloseable {
     /** Answers for an MCP step: a list of {@code McpTool} for listTools, an {@code McpResult} for a call. */
     public OutputStub mcp(String ref) {
         return new OutputStub("mcp:" + ref);
+    }
+
+    /**
+     * Answers for a child workflow that is not a {@code @Workflow} method here: one called by name
+     * ({@code child(name, version, input, R.class)}) or by a definition the code built
+     * ({@code child(ref, definition, input, R.class)}). The answer is the child's output, a record
+     * or a map, or a value for its {@code result}. Given for the child's reference name, else the
+     * name in the code.
+     */
+    public OutputStub child(String ref) {
+        return new OutputStub("child:" + ref);
     }
 
     /** Answers for an agent step: an {@code AgentResult}. */

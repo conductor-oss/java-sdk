@@ -21,6 +21,7 @@ import examples.HumanInTheLoop.Transfer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HumanInTheLoopTest {
 
@@ -35,6 +36,16 @@ class HumanInTheLoopTest {
         env.external("bank_confirmation").complete(new Transfer("TX-1"));
 
         assertEquals("EXP-7: approved (ok), paid as TX-1", env.start(HumanInTheLoop::approve, TRAVEL).result());
+    }
+
+    @Test
+    void rejectedTellsTheEmployeeAndPaysNothing() {
+        env.human("manager_review").answer(new Decision(false, "over budget"));
+
+        var run = env.start(HumanInTheLoop::approve, TRAVEL);
+        assertEquals("EXP-7: rejected, over budget", run.result());
+        assertTrue(run.ran("notify_employee"));
+        assertFalse(run.ran("request_transfer"));
     }
 
     @Test

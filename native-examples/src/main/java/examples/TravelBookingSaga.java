@@ -162,10 +162,10 @@ public class TravelBookingSaga {
         ConductorClient client = ConductorClient.fromEnvironment();
         String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(TravelBookingSaga.class).init();
+            conductor.host().workflows(TravelBookingSaga.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            TravelBookingSaga travelBookingSaga = conductor.workflowStub(TravelBookingSaga.class);
+            TravelBookingSaga travelBookingSaga = conductor.proxy(TravelBookingSaga.class);
 
             for (String tripId : List.of("Trip-1234", "Trip-fail-cancel-5678")) {
                 WorkflowHandle<String> run =

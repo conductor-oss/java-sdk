@@ -85,10 +85,10 @@ public class LlmCalls {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(LlmCalls.class).init();
+            conductor.host().workflows(LlmCalls.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            LlmCalls llmCalls = conductor.workflowStub(LlmCalls.class);
+            LlmCalls llmCalls = conductor.proxy(LlmCalls.class);
 
             Message message = new Message("ana", "I was charged twice for order 1042, please refund one.");
             WorkflowHandle<Handled> run = conductor.start(() -> llmCalls.handle(message));

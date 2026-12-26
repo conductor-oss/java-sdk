@@ -52,7 +52,7 @@ public class Reuse {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Reuse.class).init();
+            conductor.host().workflows(Reuse.class).startHosting();
 
             // started with options, here the domain of the team whose worker runs the task
             WorkflowHandle<String> run = conductor.newExecution(Reuse::run)

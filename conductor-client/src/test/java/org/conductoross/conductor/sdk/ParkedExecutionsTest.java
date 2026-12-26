@@ -154,7 +154,7 @@ class ParkedExecutionsTest {
     }
 
     private Workers hosted() {
-        workers = conductor.workflows(TwoSteps.class).settings(settings::get).init();
+        workers = conductor.host().workflows(TwoSteps.class).settings(settings::get).startHosting();
         return workers;
     }
 
@@ -313,7 +313,7 @@ class ParkedExecutionsTest {
 
     @Test
     void devModeKeepsNothingSoThatEveryContinuationReplays() {
-        workers = conductor.workflows(TwoSteps.class).settings(settings::get).devMode(true).init();
+        workers = conductor.host().workflows(TwoSteps.class).settings(settings::get).devMode(true).startHosting();
 
         TaskResult one = workers.process(CODE_TYPE, first(Map.of()));
 
@@ -541,7 +541,7 @@ class ParkedExecutionsTest {
     @SuppressWarnings("unchecked")
     void continuationsOfferedTogetherRunOneAfterAnotherAndCompleteTogether() {
         execution = FAN_FRESH;
-        workers = conductor.workflows(Fan.class).settings(settings::get).init();
+        workers = conductor.host().workflows(Fan.class).settings(settings::get).startHosting();
         String fan = "pk_fan.v1.code";
 
         TaskResult one = workers.process(fan, first(Map.of()));
@@ -584,7 +584,7 @@ class ParkedExecutionsTest {
     @SuppressWarnings("unchecked")
     void aMemberThisHostCannotContinueEndsTheBatchAndTheLanesStayHeld() {
         execution = FAN_FRESH;
-        workers = conductor.workflows(Fan.class).settings(settings::get).init();
+        workers = conductor.host().workflows(Fan.class).settings(settings::get).startHosting();
         String fan = "pk_fan.v1.code";
         TaskResult one = workers.process(fan, first(Map.of()));
         Map<String, Map<String, Object>> drawn = entries(one.getOutputData().get("fragment"));

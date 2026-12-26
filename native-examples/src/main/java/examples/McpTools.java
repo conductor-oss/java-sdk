@@ -70,10 +70,10 @@ public class McpTools {
         ConductorClient client = ConductorClient.fromEnvironment();
         String stub = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(McpTools.class).init();
+            conductor.host().workflows(McpTools.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            McpTools mcpTools = conductor.workflowStub(McpTools.class);
+            McpTools mcpTools = conductor.proxy(McpTools.class);
 
             WorkflowHandle<Used> run = conductor.start(() -> mcpTools.use(new Request(stub + "/mcp", "Lisbon")));
             System.out.println("execution: " + run.workflowId());
