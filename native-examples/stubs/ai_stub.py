@@ -41,6 +41,12 @@ examples and the kitchensink.
   POST /claims/settle                pays the claim in the body; needs an Idempotency-Key header, and a
                                      repeated key returns the first settlement instead of paying again.
                                      Both claim endpoints answer 400 when id, amount or the header is missing
+  POST /flights, /hotels             books one for the trip in the body; answers its id (the
+                                     travel booking saga)
+  POST /cars                         always fails (HTTP 500), so the saga cancels the rest
+  DELETE /flights/<id>, /hotels/<id>, /cars/<id>
+                                     cancels a booking; cancelling a hotel of a trip whose id holds
+                                     "fail-cancel" always fails (HTTP 503)
   GET  /diff/<id>                    a pull request's diff, as JSON (the pull request review)
   POST /comment                      posts the review comment in "text"; answers its id, or HTTP 400
                                      without a text
@@ -203,6 +209,7 @@ def claim_problems(claim):
     elif isinstance(amount, bool) or not isinstance(amount, (int, float)):
         problems.append("amount is not a number")
     return problems
+BOOKINGS = {}  # booking id -> trip id
 BUREAU_REQUESTS = {}
 BUREAU_FAILED_REQUESTS = 2
 
@@ -636,6 +643,16 @@ class Handler(BaseHTTPRequestHandler):
                     SETTLEMENTS[key] = settlement
             self._send(200 if repeated else 201, settlement)
             return
+        if self.path.startswith("/cars"):
+            self._send(500, {"error": "car rental API is down"})
+            return
+        for kind, prefix in (("flights", "F"), ("hotels", "H")):
+            if self.path.startswith("/" + kind):
+                with LOCK:
+                    booking = f"{prefix}-{len(BOOKINGS) + 1}"
+                    BOOKINGS[booking] = req.get("tripId") or ""
+                self._send(201, {"id": booking, "tripId": req.get("tripId")})
+                return
         check = loan_check(self.path, req)
         if check:
             self._send(*check)
@@ -655,6 +672,16 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, {"jsonrpc": "2.0", "id": req.get("id"), "result": result})
 
+    def do_DELETE(self):
+        for kind in ("flights", "hotels", "cars"):
+            if self.path.startswith(f"/{kind}/"):
+                booking = self.path[len(f"/{kind}/"):].strip("/")
+                if kind == "hotels" and "fail-cancel" in BOOKINGS.get(booking, ""):
+                    self._send(503, {"error": "hotel system unavailable"})
+                else:
+                    self._send(200, {"cancelled": booking})
+                return
+        self._send(404, {"error": "not found"})
     def do_PUT(self):
         answer = incident_write("PUT", self.path, json.loads(self.body() or b"{}"))
         self._send(*(answer or (404, {"error": "not found"})))
