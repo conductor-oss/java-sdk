@@ -149,8 +149,8 @@ class WorkflowStubRegistrar implements BeanDefinitionRegistryPostProcessor {
             Conductor conductor = beanFactory.getBean(Conductor.class);
             String timeout = environment.getProperty("conductor.workflows.call-timeout");
             return timeout == null || timeout.isBlank()
-                    ? conductor.workflowStub(type)
-                    : conductor.workflowStub(type, DurationStyle.detectAndParse(timeout.trim()));
+                    ? conductor.proxy(type)
+                    : conductor.proxy(type, DurationStyle.detectAndParse(timeout.trim()));
         }
 
         @Override

@@ -44,11 +44,35 @@ public class ConductorClientRequest {
      * serialize the body a second time.
      */
     private final PayloadKind payloadKind;
-    /** Whether the request is sent again when the server gives no answer: it is safe to repeat. */
-    private final boolean retried;
+    /** When this client sends the request again. */
+    private final Retry retry;
+
+    /**
+     * When this client sends a request again, as {@link ConductorClient.Builder#retryWaits} says.
+     */
+    public enum Retry {
+        /** This client sends the request once. */
+        NEVER,
+        /**
+         * Only when the server did not apply the request: the connection was not made, or the
+         * server answered 408, 425 or 429, or 503 with a {@code Retry-After} header. This client
+         * sends the request once when the server might have applied it: the request went out and no
+         * answer came (a timeout, a connection that broke), or a proxy answered 502, 504, or 503
+         * with no {@code Retry-After}. For a request that a repeat can change the result of, such
+         * as one that pauses, resumes or terminates an execution: a pause that arrives late pauses
+         * again an execution that another caller resumed in between.
+         */
+        IF_NOT_APPLIED,
+        /**
+         * Also when it is not known whether the server applied the request. Only for a request
+         * that reads, or one that a repeat does not change the result of, such as one that carries
+         * an id the receiver applies once.
+         */
+        ALSO_IF_UNKNOWN
+    }
 
     private ConductorClientRequest(Builder builder) {
-        this.retried = builder.retried;
+        this.retry = builder.retry;
         this.method = builder.method;
         this.path = builder.path;
         this.pathParams = builder.pathParams;
@@ -70,16 +94,14 @@ public class ConductorClientRequest {
         private final Map<String, String> headerParams = new HashMap<>();
         private Object body;
         private PayloadKind payloadKind;
-        private boolean retried;
+        private Retry retry = Retry.NEVER;
 
-        /**
-         * Says the request is safe to repeat: it leaves the server the same however often it
-         * arrives, so the client sends it again when the server gives no answer, as {@link
-         * ConductorClient.Builder#retryWaits} says. Not for a request that starts, retries or
-         * restarts something.
-         */
-        public Builder retried(boolean retried) {
-            this.retried = retried;
+        /** Says when this client sends the request again. By default it is sent once. */
+        public Builder retry(Retry retry) {
+            if (retry == null) {
+                throw new IllegalArgumentException("Retry cannot be null");
+            }
+            this.retry = retry;
             return this;
         }
 

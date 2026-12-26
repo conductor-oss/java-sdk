@@ -75,7 +75,7 @@ class ServerOutageTest {
         Conductor conductor = Conductor.of(ConductorClient.builder().basePath(server.url("/api").toString()).build());
         try {
             long started = System.nanoTime();
-            Workers workers = conductor.workflows(Flow.class).init();
+            Workers workers = conductor.host().workflows(Flow.class).startHosting();
             assertTrue(Duration.ofNanos(System.nanoTime() - started).toMillis() < 1000, "start does not wait for the server");
 
             long deadline = System.currentTimeMillis() + 15_000;
@@ -119,7 +119,7 @@ class ServerOutageTest {
         log.addAppender(logged);
         Conductor conductor = Conductor.of(ConductorClient.builder().basePath(server.url("/api").toString()).build());
         try {
-            Workers workers = conductor.workflows(Flow.class).init();
+            Workers workers = conductor.host().workflows(Flow.class).startHosting();
             assertTrue(registering.await(5, TimeUnit.SECONDS), "the registration started");
 
             // closed while the registration waits for the server, which then goes away
@@ -146,7 +146,7 @@ class ServerOutageTest {
             port = socket.getLocalPort(); // closed again: nothing listens there
         }
         Conductor conductor = Conductor.of(ConductorClient.builder().basePath("http://localhost:" + port + "/api").build());
-        Workers workers = conductor.workflows(Flow.class).init();
+        Workers workers = conductor.host().workflows(Flow.class).startHosting();
         Thread.sleep(1500);
         assertFalse(workers.isRegistered());
         conductor.close(); // stops the retries

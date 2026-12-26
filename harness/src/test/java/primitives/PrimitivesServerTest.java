@@ -78,13 +78,13 @@ class PrimitivesServerTest {
     static void host() {
         hosted = LiveServer.get().conductor();
         conductor = hosted.conductor();
-        conductor.workflows(TaskCalls.class, SwitchCase.class, Loops.class, Parallel.class, SubWorkflows.class,
+        conductor.host().workflows(TaskCalls.class, SwitchCase.class, Loops.class, Parallel.class, SubWorkflows.class,
                         SubWorkflows.Child.class, Timers.class, Messages.class, Errors.class, SideEffects.class,
                         SystemTasks.class)
                 .tasks(new TaskCalls.Tasks(), new SwitchCase.Tasks(), new Loops.Tasks(), new Parallel.Tasks(),
                         new SubWorkflows.Tasks(), new Timers.Tasks(), new Messages.Tasks(), new Errors.Tasks(),
                         new SideEffects.Tasks())
-                .init();
+                .startHosting();
         hosted.awaitDefinitions(TaskCalls.class, SwitchCase.class, Loops.class, Parallel.class, SubWorkflows.class,
                 SubWorkflows.Child.class, Timers.class, Messages.class, Errors.class, SideEffects.class, SystemTasks.class);
     }

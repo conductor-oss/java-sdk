@@ -23,7 +23,6 @@ import org.conductoross.conductor.sdk.Workflow;
 import org.conductoross.conductor.sdk.WorkflowHandle;
 
 import com.netflix.conductor.client.http.ConductorClient;
-import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -123,9 +122,9 @@ public class InsuranceRulesChanged {
         JobParams jp = getJobParams(args);
 
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(InsuranceRulesChanged.class).init();
+            conductor.host().workflows(InsuranceRulesChanged.class).startHosting();
 
-            InsuranceRulesChanged vinsu = conductor.workflowStub(InsuranceRulesChanged.class);
+            InsuranceRulesChanged vinsu = conductor.proxy(InsuranceRulesChanged.class);
             RequestAssess ra = new RequestAssess(jp.amount(), jp.id());
             WorkflowHandle<ClaimResult> run = null;
             if (jp.version() > 0 && jp.amount() > 0 && !jp.id().isBlank()) {

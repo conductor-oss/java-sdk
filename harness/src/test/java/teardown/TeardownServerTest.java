@@ -68,7 +68,7 @@ class TeardownServerTest {
         hosted = LiveServer.get().conductor();
         // nothing is kept in memory: every continuation runs the code from the top, and the lanes
         // are torn down where they wait
-        hosted.conductor().workflows(Teardown.class).tasks(new Teardown.Tasks()).parkTimeout(Duration.ZERO).init();
+        hosted.conductor().host().workflows(Teardown.class).tasks(new Teardown.Tasks()).parkTimeout(Duration.ZERO).startHosting();
         hosted.awaitDefinitions(Teardown.class);
     }
 

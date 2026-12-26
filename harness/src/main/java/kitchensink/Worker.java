@@ -23,11 +23,11 @@ import com.netflix.conductor.client.http.ConductorClient;
 public class Worker {
 
     static void host(Conductor conductor) {
-        conductor.workflows(KitchenSinkWorkflow.class, SubFlow.class)
+        conductor.host().workflows(KitchenSinkWorkflow.class, SubFlow.class)
                 .devMode(System.getenv("CONDUCTOR_DEV") != null)
                 // the chaos run injects task failures through ChaosTasks
                 .tasks(ChaosTasks.enabled() ? new ChaosTasks() : new KitchenSinkTasks())
-                .init();
+                .startHosting();
     }
 
     public static void main(String[] args) throws InterruptedException {

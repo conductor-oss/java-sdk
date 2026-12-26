@@ -42,7 +42,7 @@ class RetryThrowServerTest {
     @BeforeAll
     static void host() {
         hosted = LiveServer.get().conductor();
-        hosted.conductor().workflows(RetryThrow.class).tasks(new RetryThrow.Tasks()).init();
+        hosted.conductor().host().workflows(RetryThrow.class).tasks(new RetryThrow.Tasks()).startHosting();
         hosted.awaitDefinitions(RetryThrow.class);
     }
 

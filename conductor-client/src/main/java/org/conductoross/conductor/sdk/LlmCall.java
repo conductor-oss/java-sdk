@@ -45,7 +45,7 @@ import com.netflix.conductor.sdk.workflow.task.WorkerTask;
  *
  * <pre>
  *   .as(Type.class)        the answer: text, or a record read from a JSON answer
- *   .reply()               the whole reply: the text, the tools the model asks to call, token counts
+ *   .send()                the whole reply: the text, the tools the model asks to call, token counts
  *   .messages(history)     a conversation, as separate turns
  *   .tools(Tool.of(...))   tools the model may ask for; the code runs them (ToolCall.run) and
  *                          sends the results back as turns
@@ -330,7 +330,7 @@ public final class LlmCall {
         return this;
     }
 
-    /** Tools the model may ask to call; the reply names them ({@link #reply()}) and the code runs them. */
+    /** Tools the model may ask to call; the reply names them ({@link #send()}) and the code runs them. */
     public LlmCall tools(List<Tool> tools) {
         List<Map<String, Object>> specs = new ArrayList<>();
         for (Tool t : tools) {
@@ -407,7 +407,7 @@ public final class LlmCall {
      * conversation, and ask again.
      */
     @SuppressWarnings("unchecked")
-    public Reply reply() {
+    public Reply send() {
         Command c = prepared();
         c.outputKey = null;
         c.resultType = Map.class;

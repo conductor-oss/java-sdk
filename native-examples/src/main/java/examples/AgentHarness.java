@@ -157,10 +157,10 @@ public class AgentHarness {
         ConductorClient client = ConductorClient.fromEnvironment();
         String stub = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(AgentHarness.class).init();
+            conductor.host().workflows(AgentHarness.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            AgentHarness agentHarness = conductor.workflowStub(AgentHarness.class);
+            AgentHarness agentHarness = conductor.proxy(AgentHarness.class);
 
             Goal goal = new Goal("Plan a day out in Lisbon tomorrow, museum tickets included.", stub + "/mcp",
                     stub + "/.well-known/agent-card.json", 10);
