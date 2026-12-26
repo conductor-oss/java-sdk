@@ -43,6 +43,8 @@ jar {
     // examples.deterministic: workflows compiled into a definition the server runs on its own
     'deterministic.LoanDecision', 'deterministic.TicketTriage', 'deterministic.InvoiceMatching',
     'deterministic.CustomerOnboarding',
+    // examples.incident: the on-call incident responder
+    'incident.IncidentResponder',
 ].each { className ->
     def simple = className.substring(className.lastIndexOf('.') + 1)
     tasks.register(simple.substring(0, 1).toLowerCase() + simple.substring(1), JavaExec) {
