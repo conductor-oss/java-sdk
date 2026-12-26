@@ -120,7 +120,9 @@ class IncidentResponderTest {
      * shows the run as it is now; tasks(...) and ran(...) would first run it to its end.
      */
     private static void awaitTasks(TestRun<?> run, String task, int count) throws InterruptedException {
-        for (int i = 0; i < 200 && completed(run, task) < count; i++) {
+        // 60 s, as other in-memory-server tests budget for a loaded CI runner (see
+        // harness TeardownWaitServerTest.awaitTask); 10 s was too tight and flaked there.
+        for (int i = 0; i < 1200 && completed(run, task) < count; i++) {
             Thread.sleep(50);
         }
         assertEquals(count, completed(run, task), task + " calls completed so far\n" + run.describe());
