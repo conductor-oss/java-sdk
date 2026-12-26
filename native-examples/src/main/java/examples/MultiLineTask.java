@@ -61,10 +61,10 @@ public class MultiLineTask {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Shipping.class).init();
+            conductor.host().workflows(Shipping.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Shipping shipping = conductor.workflowStub(Shipping.class);
+            Shipping shipping = conductor.proxy(Shipping.class);
             WorkflowHandle<String> run = conductor.start(() -> shipping.ship(new Parcel("lamp", false)));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));

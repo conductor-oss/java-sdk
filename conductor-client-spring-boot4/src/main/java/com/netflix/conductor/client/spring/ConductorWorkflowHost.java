@@ -73,7 +73,7 @@ public class ConductorWorkflowHost implements SmartLifecycle {
             log.info("No @Workflow classes under {}", WorkflowStubRegistrar.packages(beanFactory));
             return;
         }
-        Workers w = conductor.workflows();
+        Workers w = conductor.host().workflows();
         String workerId = environment.getProperty("conductor.workflows.worker-id");
         if (workerId != null) {
             w.workerId(workerId);
@@ -92,7 +92,7 @@ public class ConductorWorkflowHost implements SmartLifecycle {
         } else {
             w.discoverTasks(false);
         }
-        workers = w.init();
+        workers = w.startHosting();
     }
 
     @Override

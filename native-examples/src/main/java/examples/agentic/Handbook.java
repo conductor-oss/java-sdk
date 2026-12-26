@@ -91,10 +91,10 @@ public class Handbook {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Handbook.class).init();
+            conductor.host().workflows(Handbook.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here, and waits for its result
-            Handbook handbook = conductor.workflowStub(Handbook.class, Duration.ofSeconds(60));
+            Handbook handbook = conductor.proxy(Handbook.class, Duration.ofSeconds(60));
             System.out.println("added:  " + handbook.ingest(HANDBOOK));
             WorkflowHandle<Answer> run = conductor.start(() -> handbook.ask("How long do refunds take?"));
             System.out.println("execution: " + run.workflowId());

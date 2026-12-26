@@ -110,8 +110,8 @@ public class LoanPrequalification {
         ConductorClient client = ConductorClient.fromEnvironment();
         String vendors = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(LoanPrequalification.class).init();
-            LoanPrequalification loans = conductor.workflowStub(LoanPrequalification.class);
+            conductor.host().workflows(LoanPrequalification.class).startHosting();
+            LoanPrequalification loans = conductor.proxy(LoanPrequalification.class);
 
             String stamp = String.valueOf(System.currentTimeMillis());
             Application referred = new Application("ana-" + stamp, "Ana", "000-00-0712", "Initech", 25_000);

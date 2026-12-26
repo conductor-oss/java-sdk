@@ -150,10 +150,10 @@ class CompiledFuzzTest {
             try (LiveServer.Hosted hosted = server.conductor()) {
                 Conductor conductor = hosted.conductor();
                 Class<?>[] types = accepted.values().toArray(Class<?>[]::new);
-                conductor.workflows(types)
+                conductor.host().workflows(types)
                         .settings(key -> key.endsWith(".threadCount") ? "2" : System.getProperty(key))
                         .tasks(new FuzzTypes.Tasks())
-                        .init();
+                        .startHosting();
                 hosted.awaitDefinitions(types);
 
                 List<Object[]> runs = new ArrayList<>();

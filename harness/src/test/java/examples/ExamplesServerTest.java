@@ -97,10 +97,10 @@ class ExamplesServerTest {
             AgentCalls.class, AgentHarness.class, RecordedCoupon.class, OrderFulfilment.class, Checkout.class,
             TripBooking.class, LoanPrequalification.class, SupportAgent.class, Chat.class, Research.class,
             Reflection.class, Handbook.class, Guardrails.class, CodingAgent.class};
-        conductor.workflows(workflows)
+        conductor.host().workflows(workflows)
                 // each example's own tasks come with its class; these are the workers of other teams
                 .tasks(new PaymentsTeam(), new RiskTeam(), new CodingAgent.Workspace())
-                .init();
+                .startHosting();
         hosted.awaitDefinitions(workflows);
     }
 
@@ -270,9 +270,9 @@ class ExamplesServerTest {
     @Test
     void strictDeterminism() throws Exception {
         try (Conductor strict = Conductor.of(hosted.client())) {
-            assertThrows(NonDeterminismException.class, () -> strict.workflows(RandomCoupon.class)
+            assertThrows(NonDeterminismException.class, () -> strict.host().workflows(RandomCoupon.class)
                     .settings(Map.of("conductor.workflow.all.strictDeterminism", "true")::get)
-                    .init());
+                    .startHosting());
         }
         WorkflowHandle<StrictDeterminism.Coupon> run = conductor.start(RecordedCoupon::issue, "ada");
         StrictDeterminism.Coupon coupon = run.result(WAIT);

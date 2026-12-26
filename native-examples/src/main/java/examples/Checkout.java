@@ -116,10 +116,10 @@ public class Checkout {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
             // only this service's own workers are hosted here
-            conductor.workflows(Checkout.class).init();
+            conductor.host().workflows(Checkout.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Checkout checkout = conductor.workflowStub(Checkout.class);
+            Checkout checkout = conductor.proxy(Checkout.class);
             WorkflowHandle<Receipt> run =
                     conductor.start(() -> checkout.checkout(new Cart("ana", List.of("mug", "tea"), 30)));
             System.out.println("execution: " + run.workflowId()

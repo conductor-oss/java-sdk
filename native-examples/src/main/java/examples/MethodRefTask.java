@@ -41,10 +41,10 @@ public class MethodRefTask {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(ShipRef.class).init();
+            conductor.host().workflows(ShipRef.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            ShipRef shipRef = conductor.workflowStub(ShipRef.class);
+            ShipRef shipRef = conductor.proxy(ShipRef.class);
             WorkflowHandle<Integer> run = conductor.start(() -> shipRef.ship(List.of("book", "lamp", "mug")));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(30)));

@@ -100,8 +100,8 @@ public class PlainJavaCode {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(PlainJavaCode.class).init();
-            PlainJavaCode orders = conductor.workflowStub(PlainJavaCode.class, Duration.ofMinutes(1));
+            conductor.host().workflows(PlainJavaCode.class).startHosting();
+            PlainJavaCode orders = conductor.proxy(PlainJavaCode.class, Duration.ofMinutes(1));
 
             WorkflowHandle<String> handle = conductor.start(() -> orders.run("order-1",
                     List.of("big-tv", "skip-cable", "phone", "big-sofa", "last", "never-packed"), "express"));

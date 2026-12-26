@@ -29,7 +29,7 @@ class or task method fails with a clear message. A real task object in the workf
 methods inside the workflow on every replay, so it is rejected: a field holding one fails when the
 workflow is created, and `new` of a task class in workflow code fails when the code is read.
 Outside Spring a workflow constructor may take only task classes; anything else needs
-`conductor.workflows(Type.class, factory)`, whose factory gets the task stubs from
+`conductor.host().workflows(Type.class, factory)`, whose factory gets the task stubs from
 `Conductor.stub(OrderTasks.class)`. In Spring other parameters are injected.
 
 **One class for both.** A workflow class can have `@WorkerTask` methods of its own, and its workflow
@@ -38,7 +38,7 @@ generated subclass whose task methods schedule their tasks; its constructor runs
 its own. The class, its constructor and its task methods must be open to a subclass: a final class,
 a private constructor, or a private, static or final task method fails when the workflow is hosted.
 So does a factory, whose instances are not of the subclass. Registering the class is enough:
-`conductor.workflows(MoneyTransfer.class).init()` finds its tasks and runs them on an ordinary
+`conductor.host().workflows(MoneyTransfer.class).startHosting()` finds its tasks and runs them on an ordinary
 instance created for them. An object given to `.tasks(...)` that has the same task runs it instead,
 which is how a test passes a mock, or an application an instance it set up itself.
 `.discoverTasks(false)` (in Spring, `conductor.workflows.discover-tasks=false`) hosts the workflow
@@ -178,11 +178,12 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 | `agent(ref).remote(cardUrl).ask(text)` / `agent(ref).conductor(name, version).ask(text)` | AGENT: an A2A call to a remote agent (an agent card URL is discovered), or a Conductor agent | when the agent replies |
 | `external(ref).await(T.class, timeout)` | WAIT completed by `POST /api/tasks/{workflowId}/{ref}/COMPLETED` | when completed or timed out |
 | `awaitCondition(() -> ..., timeout)` | WAIT completed by the handler lane | when the condition holds or times out |
-| `human(ref)...await(T, timeout)` | HUMAN with a retry-style timeout policy, so a timeout is an empty result, not a failed workflow | when answered or timed out |
+| `human(ref)...await(T, timeout)`, with `.title(text)`, `.assignee(who)` and `.input(map)` for what the person is asked | HUMAN with a retry-style timeout policy, so a timeout is an empty result, not a failed workflow; the title is its `displayName` input, the assignee its `assignee` input, which the server does not act on | when answered or timed out |
 | `human(ref)...awaitUnless(T, timeout, () -> ...)` | HUMAN as `await`, marked `metadata.until`; a handler run whose condition holds releases it with `status: SKIPPED` and `conductor.endedBy: condition` in its output. A server that does not know the status completes it, and the output still says why. A condition that already holds creates no task | when answered, when the condition holds, or timed out; `HumanOutcome.ended()` says which |
 | `http(ref).get/post(...).as(T)` / `.asJson()` | HTTP | when the call completes |
 | `event(ref).to(sink).send(payload)` | EVENT | never |
-| `llm(ref).model(...).prompt(...).as(T)`; `.messages(history)` for a conversation; `.tools(Tool.of(Tasks::m, "..."))` and `.reply()` for the tools the model asks for, run by `call.run()` | LLM_CHAT_COMPLETE | when the call completes |
+| `llm(ref).model(...).prompt(...).as(T)`; `.messages(history)` for a conversation; `.tools(Tool.of(Tasks::m, "..."))` and `.send()` for the tools the model asks for, run by `call.run()` | LLM_CHAT_COMPLETE | when the call completes |
+| `llm()`, `mcp()`, `human()`: the same calls with no ref | the same task, named `llm`, `mcp`, `human` (then `_2`, `_3`, …, as task calls are); name a ref only where code finds the task by it, such as completing a human task | as the call with a ref |
 | `index(ref, VectorIndex).add(id, text)` / `search(ref, VectorIndex).query(text)` | LLM_INDEX_TEXT / LLM_SEARCH_INDEX, embedded and stored by the server in its vector database | when the call completes |
 | `switchOn(name, value).when(key, body)…otherwise(body).get()` / `.run()` | SWITCH named `name` (`evaluatorType: native-code`, `switchCaseValue` the value's string form), with every declared case as a branch and a default branch: the taken case's body runs inline as ordinary workflow code and its calls land inside that branch, in the fragment or after the task the code paused on there; each untaken case shows a preview of the calls its body would have made (`<task>_if_<key>` entries, never run); the first call after the body is anchored after the switch (`metadata.after`). The server records `selectedCase` in the task's output and the UI marks that branch. A key is compared with the value's string form; declaring a key twice is an error at the call | never by itself; the body's calls wake the code as usual |
 | `now()`, `random()` | none; recorded with the continuation | never |
@@ -220,8 +221,8 @@ referenced unambiguously, and the compiler says so. Do not overload them.
 | failure workflow | `@Workflow(failureWorkflow = "name", failureWorkflowVersion = n)` | started when the execution fails or times out, with `workflowId`, `reason` and `failureStatus` in its input; the failed execution's output gets `conductor.failure_workflow` |
 | schedule | `@Schedule(cron = "0 0 9 * * MON-FRI", zone = "UTC", input = "{}")` on the `@Workflow` method, repeatable | registered with the Conductor scheduler (`POST /api/scheduler/schedules`) when the workers start; needs `conductor.scheduler.enabled=true`. Registration overwrites the schedule, including `paused`, so a schedule paused in the UI is resumed by the next worker start unless the annotation says `paused = true` |
 | priority | `conductor.newExecution(X::run).priority(5).start(input)` | the execution's priority (0 to 99), used to order its tasks in the queues |
-| continuation timeout | `conductor.workflows(X.class).continuationTimeout(Duration.ofSeconds(30))`, or `conductor.workflow.<name>.continuationTimeout` / `conductor.workflow.all.continuationTimeout` (seconds, or ISO-8601 such as `PT2M`) | the continuation lease (`metadata.native.continuationTimeoutSeconds`): how long a continuation handed to a worker may go unanswered before the server hands it to another worker; 30 s by default, an hour in dev mode; must exceed the longest replay |
-| code kept in memory | `conductor.workflows(X.class).parkTimeout(Duration.ofHours(1))`, or `conductor.workflow.<name>.parkTimeout` / `conductor.workflow.all.parkTimeout` (seconds, or ISO-8601); `conductor.workflow.<name>.maxParked` (1000). On by default; `parkTimeout=0`, or dev mode, replays every continuation | the execution is pinned to the host that holds it: `nativeState.pinnedTo` and `stamp` from the completion's `pin`; its next continuation is offered to that host's own queue first, and to any host after `conductor.app.nativeWorkflow.pinTimeout` (5 s). See "Code kept in memory" under "How an execution runs" |
+| continuation timeout | `conductor.host().workflows(X.class).continuationTimeout(Duration.ofSeconds(30))`, or `conductor.workflow.<name>.continuationTimeout` / `conductor.workflow.all.continuationTimeout` (seconds, or ISO-8601 such as `PT2M`) | the continuation lease (`metadata.native.continuationTimeoutSeconds`): how long a continuation handed to a worker may go unanswered before the server hands it to another worker; 30 s by default, an hour in dev mode; must exceed the longest replay |
+| code kept in memory | `conductor.host().workflows(X.class).parkTimeout(Duration.ofHours(1))`, or `conductor.workflow.<name>.parkTimeout` / `conductor.workflow.all.parkTimeout` (seconds, or ISO-8601); `conductor.workflow.<name>.maxParked` (1000). On by default; `parkTimeout=0`, or dev mode, replays every continuation | the execution is pinned to the host that holds it: `nativeState.pinnedTo` and `stamp` from the completion's `pin`; its next continuation is offered to that host's own queue first, and to any host after `conductor.app.nativeWorkflow.pinTimeout` (5 s). See "Code kept in memory" under "How an execution runs" |
 | strict determinism | `conductor.workflow.<name>.strictDeterminism=true`, else `conductor.workflow.all.strictDeterminism`; off by default | none: the host refuses to start when the workflow's code reads a random source or the clock directly (rule 1 under "Rules for workflow code"), instead of warning |
 | hosting | `@Workflow(threadCount = 20, pollingInterval = 100, pollTimeout = 500)`, overridden by `conductor.workflow.<name>.threadCount` (and `pollingInterval`, `pollTimeout`), else `conductor.workflow.all.*`; `conductor.workflow.<name>.paused=true` stops polling | none: each hosted workflow is a `TaskRunner` worker of its code type, as a `@WorkerTask` is of its task type: at most `threadCount` continuations at once (virtual threads), long polls of `pollTimeout` ms, `pollingInterval` ms between empty polls, each completed with a plain task update (the next continuation comes from the poll, always outstanding). Properties are system properties, or the Spring environment. A hosted `@WorkerTask` reads `conductor.worker.<task>.*`, else `conductor.worker.all.*`, else its annotation (`threadCount` 1 by default), as `AnnotatedWorkerExecutor` and Spring do |
 
@@ -238,7 +239,7 @@ cd order-service && ./mvnw -q compile exec:java
 - `Conductor.of(client)` is the single entry point, over any `ConductorClient`: one from its
   builder, `ConductorClient.fromEnvironment()` (reads `CONDUCTOR_SERVER_URL` and
   `CONDUCTOR_AUTH_KEY`/`CONDUCTOR_AUTH_SECRET`, falling back to the local server), an Orkes
-  `ApiClient` with keys, or the Spring bean. `conductor.workflows(...).tasks(...).start()` starts the workers,
+  `ApiClient` with keys, or the Spring bean. `conductor.host().workflows(...).tasks(...).startHosting()` starts the workers,
   `conductor.start(Cls::method, input)` starts an execution and returns its `WorkflowHandle`
   (a workflow method takes no parameter to four: `start(Cls::method)`, `start(Cls::method, a, b)`,
   and the same for `execute`, `attach`, `newExecution`, `child` and `startWorkflow`): the
@@ -247,32 +248,32 @@ cd order-service && ./mvnw -q compile exec:java
   return value or with a `WorkflowFailedException`. One thread per `Conductor` checks every pending
   future; cancelling one only stops waiting. Closing a `Conductor` stops its workers and cancels
   the futures still waiting; the client stays its creator's to shut down.
-- A workflow can also be started by calling its method, on a stub: `MoneyTransfer transfers =
-  conductor.workflowStub(MoneyTransfer.class)`. `transfers.transferMoney(a, b, amount)` starts an
+- A workflow can also be started by calling its method, on a proxy: `MoneyTransfer transfers =
+  conductor.proxy(MoneyTransfer.class)`. `transfers.transferMoney(a, b, amount)` starts an
   execution, waits for it and returns its result; `conductor.start(() -> transfers.transferMoney(a,
   b, amount))` starts one and returns its `WorkflowHandle` at once, for a workflow that runs long.
-  The wait has no limit unless `workflowStub(Type.class, timeout)` sets one. Each call starts a new
-  execution, so repeating one that timed out does the work again. The stub is a generated
+  The wait has no limit unless `proxy(Type.class, timeout)` sets one. Each call starts a new
+  execution, so repeating one that timed out does the work again. The proxy is a generated
   subclass, as a task stub is: the class and its workflow methods cannot be final. An object made
   with `new` is an ordinary object whose workflow method runs in the caller's thread, without
-  Conductor; `start(() -> ...)` refuses one it finds in a captured variable or a field. A stub is
+  Conductor; `start(() -> ...)` refuses one it finds in a captured variable or a field. A proxy is
   for client code: called in workflow code it throws, and `child` is the call to use there.
-- A server that is down never fails the application. `start()` returns at once; the definitions
+- A server that is down never fails the application. `startHosting()` returns at once; the definitions
   are registered in the background, retried for as long as it takes with waits of 1, 2, 4...
   seconds up to a minute (randomised, so that many hosts do not retry in step), and each failed
   attempt is logged as an error. Polling backs off the same way. Only a fault in the code, such as
-  a workflow class that cannot be created, fails `start()`.
+  a workflow class that cannot be created, fails `startHosting()`.
 - Spring Boot: the starter auto-configures a `Conductor` bean over the configured `ConductorClient`
   bean (the Orkes `ApiClient`, with keys, when one is configured), so it can be injected, and
   hosts the application's workflows with no setup code: every class with a `@Workflow` method
   under the application's packages, found as JPA entities are. A workflow class need not be a
   bean; each replay gets a new instance, with task stubs (below) for its task-class constructor
   parameters and other parameters and `@Autowired` fields injected from the context.
-  Where a workflow class is injected, it is as a stub: `orders.process(order)` starts an execution
+  Where a workflow class is injected, it is as a proxy: `orders.process(order)` starts an execution
   and waits for its result, for at most `conductor.workflows.call-timeout` when that is set, and
   `conductor.start(() -> orders.process(order))` returns its handle. This holds for a class that
   is a `@Component` too, whose object then only runs its `@WorkerTask` methods, and in a service
-  that hosts no workflows. A `@Bean` method that returns `conductor.workflowStub(Type.class,
+  that hosts no workflows. A `@Bean` method that returns `conductor.proxy(Type.class,
   timeout)` gives one class a timeout of its own.
   `@WorkerTask` beans stay on the starter's worker executor (one poller per task); the starter also registers their task definitions. Hosting
   starts when the application has started and stops before the context closes;
@@ -287,17 +288,31 @@ cd order-service && ./mvnw -q compile exec:java
   variables of an execution found.
 - Managing one: a handle has `pause()`, `resume()` and `terminate(reason)` for a running execution,
   `retry()` for one that failed (on from the failed task, or from where the code threw), and
-  `restart()` and `rerunFrom(taskReferenceName)` for one that has ended. Pause, resume and terminate
-  are tried again when the server gives no answer, three more times at most, after 2, 4 and 8
-  seconds (the `ConductorClient`'s `retryWaits`, which every client of it shares); retry, restart and rerun are sent once, since a
-  repeat would run tasks twice. Signals, updates and `completeTask` are tried again the same way: a
-  message carries an id that its handler applies once, and a completed task has nothing left to
-  complete. A restart runs the code
+  `restart()` and `rerunFrom(taskReferenceName)` for one that has ended. Pause, resume and
+  terminate are tried again when the server did not apply them (it cannot be reached, or it answers
+  408, 425 or 429, or 503 with a `Retry-After` header), three more times at most, after 2, 4 and 8
+  seconds (the `ConductorClient`'s `retryWaits`, which every client of it shares). They are sent
+  once when the server might have applied them: it got the request and gave no answer in time, or a
+  proxy answered 502, 504, or 503 with no `Retry-After`. The call then fails, and the status of the
+  execution says what happened. `completeTask` is tried again the same way. Signals and updates are
+  also tried again when it is not known whether the server applied them: the code applies a signal
+  or an update once for each id. These are the client's own attempts: OkHttp can still send a
+  request again by itself when a pooled connection breaks. Retry, restart and rerun are always sent once,
+  since a repeat would run tasks twice. A restart runs the code
   registered now for the execution's version from its start; a rerun keeps what was recorded before
   the task. The server refuses signals and updates for a paused execution. The
   in-memory test server serves the search and all of these, and a `TestRun` has `pause()`,
   `resume()`, `retry()`, `restart()` and `rerunFrom(...)`; it refuses a rerun from a task in a fork or a loop,
   which needs a Conductor server.
+- Answering people's tasks: `run.humanTasks()` lists the human tasks the execution is waiting on
+  now, in the order asked (in a loop, `review`, then `review_2`; in parallel lanes, all of them),
+  and `run.nextHumanTask(timeout)` waits for the first. Each `HumanTaskHandle` has what the workflow
+  asked, `ref()`, `title()`, `assignee()`, `input()` and `input(name, Type.class)`, and
+  `complete(answer)`, which the workflow's `await(Type.class, timeout)` reads as that type.
+  `complete` refuses a task that is no longer waiting (answered, timed out, or closed by
+  `awaitUnless`), since the server would drop the answer without a word. A task is listed once
+  it is in progress, as `completeTask` waits for. `completeTask(ref, answer, timeout)` stays for a
+  caller that knows the ref, and for `external(ref)` waits.
 - Existing users: a `@WorkerTask` class is already a task class. Add a `@Workflow` method that
   calls it. Nothing else changes.
 
@@ -317,7 +332,11 @@ cd order-service && ./mvnw -q compile exec:java
 - Breakpoints just work: the code runs on a plain thread while a continuation is processed.
   `devMode()` stretches the continuation lease to an hour so a pause at a breakpoint is not
   mistaken for a dead worker, scales timers down, and logs every pause with its source line and
-  the UI link.
+  the UI link. The environment variable `CONDUCTOR_DEV` (`true` or `false`) sets it for every host
+  of the process; the examples' Gradle tasks set it to `true`. When it is not set, dev mode is on
+  in a JVM started for a debugger (`-agentlib:jdwp`, as an IDE's Debug starts it), with a warning
+  in the log: a host left with JDWP on in production would otherwise hold a dead host's
+  executions for an hour. `devMode(...)` in the code decides instead of both.
 - Attach to any execution: `DurableDebugger.attach(KitchenSinkWorkflow.class, workflowId)` re-runs
   the class in the IDE against the recorded results of a real execution, local or production, with
   breakpoints and the real data. The CLI prints the invocation: `conductor workflow debug <id>`.
