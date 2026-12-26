@@ -288,12 +288,22 @@ cd order-service && ./mvnw -q compile exec:java
   variables of an execution found.
 - Managing one: a handle has `pause()`, `resume()` and `terminate(reason)` for a running execution,
   `retry()` for one that failed (on from the failed task, or from where the code threw), and
-  `restart()` and `rerunFrom(taskReferenceName)` for one that has ended. Pause, resume and terminate
-  are tried again when the server gives no answer, three more times at most, after 2, 4 and 8
-  seconds (the `ConductorClient`'s `retryWaits`, which every client of it shares); retry, restart and rerun are sent once, since a
-  repeat would run tasks twice. Signals, updates and `completeTask` are tried again the same way: a
-  message carries an id that its handler applies once, and a completed task has nothing left to
-  complete.
+  `restart()` and `rerunFrom(taskReferenceName)` for one that has ended. Pause, resume and
+  terminate are tried again when the server did not apply them (it cannot be reached, or it answers
+  408, 425 or 429, or 503 with a `Retry-After` header), three more times at most, after 2, 4 and 8
+  seconds (the `ConductorClient`'s `retryWaits`, which every client of it shares). They are sent
+  once when the server might have applied them: it got the request and gave no answer in time, or a
+  proxy answered 502, 504, or 503 with no `Retry-After`. The call then fails, and the status of the
+  execution says what happened. `completeTask` is tried again the same way. Signals and updates are
+  also tried again when it is not known whether the server applied them: the code applies a signal
+  or an update once for each id. These are the client's own attempts: OkHttp can still send a
+  request again by itself when a pooled connection breaks. Retry, restart and rerun are always sent once,
+  since a repeat would run tasks twice. A restart runs the code
+  registered now for the execution's version from its start; a rerun keeps what was recorded before
+  the task. The server refuses signals and updates for a paused execution. The
+  in-memory test server serves the search and all of these, and a `TestRun` has `pause()`,
+  `resume()`, `retry()`, `restart()` and `rerunFrom(...)`; it refuses a rerun from a task in a fork or a loop,
+  which needs a Conductor server.
 - Answering people's tasks: `run.humanTasks()` lists the human tasks the execution is waiting on
   now, in the order asked (in a loop, `review`, then `review_2`; in parallel lanes, all of them),
   and `run.nextHumanTask(timeout)` waits for the first. Each `HumanTaskHandle` has what the workflow
@@ -302,12 +312,7 @@ cd order-service && ./mvnw -q compile exec:java
   `complete` refuses a task that is no longer waiting (answered, timed out, or closed by
   `awaitUnless`), since the server would drop the answer without a word. A task is listed once
   it is in progress, as `completeTask` waits for. `completeTask(ref, answer, timeout)` stays for a
-  caller that knows the ref, and for `external(ref)` waits. A restart runs the code
-  registered now for the execution's version from its start; a rerun keeps what was recorded before
-  the task. The server refuses signals and updates for a paused execution. The
-  in-memory test server serves the search and all of these, and a `TestRun` has `pause()`,
-  `resume()`, `retry()`, `restart()` and `rerunFrom(...)`; it refuses a rerun from a task in a fork or a loop,
-  which needs a Conductor server.
+  caller that knows the ref, and for `external(ref)` waits.
 - Existing users: a `@WorkerTask` class is already a task class. Add a `@Workflow` method that
   calls it. Nothing else changes.
 
