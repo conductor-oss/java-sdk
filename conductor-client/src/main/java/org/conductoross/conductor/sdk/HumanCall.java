@@ -23,11 +23,13 @@ import org.conductoross.conductor.sdk.internal.Engine;
 import org.conductoross.conductor.sdk.internal.Json;
 
 /**
- * A HUMAN task: shown in the UI, completed by a person (or any system) with {@code POST
- * /api/tasks/{workflowId}/{ref}/COMPLETED}. The reference name is the one given here the first
- * time; asked again with the same name in one execution it is {@code <ref>_2}, then {@code
- * <ref>_3}, as the execution's tasks show. {@code assignee} is part of the task's input, for
- * whatever shows or routes the task: the server does not act on it.
+ * A HUMAN task: it waits until a person, or any system, answers it. A client answers it through
+ * {@link WorkflowHandle#humanTasks()} and {@link HumanTaskHandle#complete}, or with {@code POST
+ * /api/tasks/{workflowId}/{ref}/COMPLETED} and the answer as the JSON body. The reference name is
+ * the one given here the first time; asked again with the same name in one execution it is {@code
+ * <ref>_2}, then {@code <ref>_3}, as the execution's tasks show. {@code assignee} and {@code title}
+ * are part of the task's input, for whatever shows or routes the task: the server does not act on
+ * them.
  */
 public final class HumanCall {
 
@@ -40,6 +42,12 @@ public final class HumanCall {
 
     public HumanCall assignee(String assignee) {
         command.input.put("assignee", assignee);
+        return this;
+    }
+
+    /** What the person is asked, in a line: the task's {@code displayName} input. */
+    public HumanCall title(String title) {
+        command.input.put("displayName", title);
         return this;
     }
 

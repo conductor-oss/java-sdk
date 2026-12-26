@@ -24,7 +24,7 @@ They come in three packages:
 | [Timers](src/main/java/examples/Timers.java) | durable `sleep`, `now()`, and `@Schedule` |
 | [Error handling](src/main/java/examples/ErrorHandling.java) | retries, `NonRetryableException`, `catch (TaskFailure e)`, undoing with a saga, `WorkflowFailedException`. Tasks run at least once, so a task that charges or books should be idempotent; [Side effects](src/main/java/examples/SideEffects.java) passes the refund its id as an idempotency key |
 | [HTTP](src/main/java/examples/HttpCalls.java) | `http(ref)`: GET and POST from the server, typed responses |
-| [Human in the loop](src/main/java/examples/HumanInTheLoop.java) | `human(ref)` for a person's decision, `external(ref)` for another system, with timeouts |
+| [Human in the loop](src/main/java/examples/HumanInTheLoop.java) | `human(ref)` for a person's decision, `external(ref)` for another system, with timeouts; `run.nextHumanTask(timeout)` and `complete(answer)` to answer from the client |
 | [LLM](src/main/java/examples/LlmCalls.java) | `llm(ref)`: text, and structured output read into a record |
 | [MCP](src/main/java/examples/McpTools.java) | `mcp(ref)`: list an MCP server's tools and call them |
 | [Agent](src/main/java/examples/AgentCalls.java) | `agent(ref)`: a conversation with an A2A agent, and a long-running agent in `async` |

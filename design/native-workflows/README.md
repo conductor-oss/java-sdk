@@ -178,7 +178,7 @@ Static methods on `org.conductoross.conductor.sdk.Conductor`.
 | `agent(ref).remote(cardUrl).ask(text)` / `agent(ref).conductor(name, version).ask(text)` | AGENT: an A2A call to a remote agent (an agent card URL is discovered), or a Conductor agent | when the agent replies |
 | `external(ref).await(T.class, timeout)` | WAIT completed by `POST /api/tasks/{workflowId}/{ref}/COMPLETED` | when completed or timed out |
 | `awaitCondition(() -> ..., timeout)` | WAIT completed by the handler lane | when the condition holds or times out |
-| `human(ref)...await(T, timeout)` | HUMAN with a retry-style timeout policy, so a timeout is an empty result, not a failed workflow | when answered or timed out |
+| `human(ref)...await(T, timeout)`, with `.title(text)`, `.assignee(who)` and `.input(map)` for what the person is asked | HUMAN with a retry-style timeout policy, so a timeout is an empty result, not a failed workflow; the title is its `displayName` input, the assignee its `assignee` input, which the server does not act on | when answered or timed out |
 | `human(ref)...awaitUnless(T, timeout, () -> ...)` | HUMAN as `await`, marked `metadata.until`; a handler run whose condition holds releases it with `status: SKIPPED` and `conductor.endedBy: condition` in its output. A server that does not know the status completes it, and the output still says why. A condition that already holds creates no task | when answered, when the condition holds, or timed out; `HumanOutcome.ended()` says which |
 | `http(ref).get/post(...).as(T)` / `.asJson()` | HTTP | when the call completes |
 | `event(ref).to(sink).send(payload)` | EVENT | never |
@@ -293,7 +293,16 @@ cd order-service && ./mvnw -q compile exec:java
   seconds (the `ConductorClient`'s `retryWaits`, which every client of it shares); retry, restart and rerun are sent once, since a
   repeat would run tasks twice. Signals, updates and `completeTask` are tried again the same way: a
   message carries an id that its handler applies once, and a completed task has nothing left to
-  complete. A restart runs the code
+  complete.
+- Answering people's tasks: `run.humanTasks()` lists the human tasks the execution is waiting on
+  now, in the order asked (in a loop, `review`, then `review_2`; in parallel lanes, all of them),
+  and `run.nextHumanTask(timeout)` waits for the first. Each `HumanTaskHandle` has what the workflow
+  asked, `ref()`, `title()`, `assignee()`, `input()` and `input(name, Type.class)`, and
+  `complete(answer)`, which the workflow's `await(Type.class, timeout)` reads as that type.
+  `complete` refuses a task that is no longer waiting (answered, timed out, or closed by
+  `awaitUnless`), since the server would drop the answer without a word. A task is listed once
+  it is in progress, as `completeTask` waits for. `completeTask(ref, answer, timeout)` stays for a
+  caller that knows the ref, and for `external(ref)` waits. A restart runs the code
   registered now for the execution's version from its start; a rerun keeps what was recorded before
   the task. The server refuses signals and updates for a paused execution. The
   in-memory test server serves the search and all of these, and a `TestRun` has `pause()`,
