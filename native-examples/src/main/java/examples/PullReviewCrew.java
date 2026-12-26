@@ -136,10 +136,10 @@ public class PullReviewCrew {
         ConductorClient client = ConductorClient.fromEnvironment();
         String apiUrl = System.getenv().getOrDefault("STUB_URL", "http://localhost:8765");
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(PullReviewCrew.class, Reviewer.class).init();
+            conductor.host().workflows(PullReviewCrew.class, Reviewer.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            PullReviewCrew crew = conductor.workflowStub(PullReviewCrew.class); 
+            PullReviewCrew crew = conductor.proxy(PullReviewCrew.class); 
 
             WorkflowHandle<Outcome> run = conductor.start(() -> crew.review(new PullRequest(apiUrl, "1042", "Add login", "Anna")));
             System.out.println("execution: " + run.workflowId());

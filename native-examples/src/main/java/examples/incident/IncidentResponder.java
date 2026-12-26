@@ -201,10 +201,10 @@ public class IncidentResponder {
 
         try (final var conductor = Conductor.of(client)) {
             // 2. Register and deploy your workflows. With Spring, you would use dependency injection for this...
-            conductor.workflows(IncidentWorkflow.class).init();
+            conductor.host().workflows(IncidentWorkflow.class).startHosting();
 
             // 3. Acquire a stub representing the definition for the workflow you want to invoke...
-            final var incidentWorkflow = conductor.workflowStub(IncidentWorkflow.class);
+            final var incidentWorkflow = conductor.proxy(IncidentWorkflow.class);
 
             // 4. If your workflow accepts inputs, prepare them...
             final var alertFiredEvent = new AlertFiredEvent("conductor", Duration.ofMinutes(1));
