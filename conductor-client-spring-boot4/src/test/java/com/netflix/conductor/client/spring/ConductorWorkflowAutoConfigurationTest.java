@@ -55,7 +55,7 @@ class ConductorWorkflowAutoConfigurationTest {
         @Bean
         Conductor conductor() {
             Conductor conductor = mock(Conductor.class);
-            when(conductor.host().workflows()).thenReturn(workers);
+            when(conductor.host()).thenReturn(workers);
             return conductor;
         }
     }
