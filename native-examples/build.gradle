@@ -35,7 +35,7 @@ jar {
     'HelloWorld', 'Conditionals', 'Loops', 'Parallel', 'SubWorkflows', 'Signals', 'Timers', 'ErrorHandling',
     'HttpCalls', 'HumanInTheLoop', 'LlmCalls', 'McpTools', 'AgentCalls', 'AgentHarness', 'StrictDeterminism',
     'SideEffects', 'OrderFulfilment', 'Checkout', 'TripBooking', 'Reuse', 'ExistingWorkers', 'MethodRefTask', 'MethodRefLoopAndLanes',
-    'RepeatUntilOutputParam',
+    'RepeatUntilOutputParam', 'InsuranceRulesChanged',
     'MultiLineTask', 'PlainJavaCode', 'DurableOperators', 'DynamicSubWorkflow', 'PullReviewCrew', 'LoanPrequalification',
     'TravelBookingSaga',
     // examples.agentic: agents as workflows
