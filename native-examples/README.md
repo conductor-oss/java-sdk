@@ -26,6 +26,7 @@ They come in three packages:
 | [HTTP](src/main/java/examples/HttpCalls.java) | `http(ref)`: GET and POST from the server, typed responses |
 | [Human in the loop](src/main/java/examples/HumanInTheLoop.java) | `human(ref)` for a person's decision, `external(ref)` for another system, with timeouts; `run.nextHumanTask(timeout)` and `complete(answer)` to answer from the client |
 | [LLM](src/main/java/examples/LlmCalls.java) | `llm(ref)`: text, and structured output read into a record |
+| [Loan pre-qualification](src/main/java/examples/LoanPrequalification.java) | fan-out and fan-in: four vendor checks over HTTP at once, each in an `async` lane, and a `join` that waits for all four. One vendor is flaky: only its lane is retried, and the other three answers are kept. Plain Java then decides: a declined application ends there, a referred one gets a memo from a model. The [test](src/test/java/examples/LoanPrequalificationTest.java) answers the checks from stubs; the flaky vendor is checked against a real server, in the harness's `ExamplesServerTest` |
 | [MCP](src/main/java/examples/McpTools.java) | `mcp(ref)`: list an MCP server's tools and call them |
 | [Agent](src/main/java/examples/AgentCalls.java) | `agent(ref)`: a conversation with an A2A agent, and a long-running agent in `async` |
 | [Agent harness](src/main/java/examples/AgentHarness.java) | a durable agent loop: a model plans each step, the workflow calls MCP tools, delegates to helper agents and asks a person |
@@ -74,8 +75,8 @@ test. Use them as a starting point for testing your own workflows.
 
 ## Running
 
-You need a Conductor server. The HTTP, LLM, MCP and agent examples, the agentic ones, and ticket
-triage also need the stub in
+You need a Conductor server. The HTTP, LLM, MCP and agent examples, loan pre-qualification, the
+agentic ones, and ticket triage also need the stub in
 `stubs/ai_stub.py`, which stands in for a web API, chat models, an embedding model, an MCP server
 and an A2A agent:
 
@@ -88,7 +89,7 @@ Start the server with these settings:
 | Setting | Needed by |
 |---|---|
 | `conductor.workflow-message-queue.enabled=true` | Signals (and Chat), for their signal, update and query handlers |
-| `conductor.ai.litellm.baseURL=http://localhost:8765` | LLM, agent harness, the agentic examples and ticket triage, so that the server's LiteLLM provider reaches the stub's models |
+| `conductor.ai.litellm.baseURL=http://localhost:8765` | LLM, loan pre-qualification, agent harness, the agentic examples and ticket triage, so that the server's LiteLLM provider reaches the stub's models |
 | `conductor.ai.ollama.baseURL=http://localhost:8765` | RAG, for the stub's embeddings, through the server's Ollama provider |
 | `conductor.vectordb.instances[0].name=docs`, `.type=postgres`, `.postgres.datasourceURL=jdbc:postgresql://...`, `.postgres.user`, `.postgres.password` | RAG: a Postgres database with the pgvector extension (`CREATE EXTENSION vector`), as the vector database `docs` |
 | `conductor.a2a.callback.url=<the server's URL>` | only for agents called with `pushNotifications(...)` (not used in the agent example) |
