@@ -24,6 +24,10 @@ examples and the kitchensink.
                                      coder writes a Java file (the first time with a missing
                                      semicolon), then compiles, fixes, runs, commits and pushes
                                      through the tools it is offered, as their results say;
+                                     coordinator splits a diff into review groups (JSON), reviewer
+                                     reviews the group named in "Group: <name>" (JSON; the tests
+                                     group times out every other call, the docs group always),
+                                     summary_writer writes the comment from what it is sent;
                                      flaky always fails (HTTP 500);
                                      any other model summarizes what it was sent
   POST /api/embed                    Ollama-compatible embeddings, for the server's Ollama provider
@@ -32,6 +36,9 @@ examples and the kitchensink.
   GET  /orders/<id>                  an order, as JSON (the HTTP example)
   POST /shipments                    creates a shipment for the order in the body; echoes the
                                      X-Request-Id header
+  GET  /diff/<id>                    a pull request's diff, as JSON (the pull request review)
+  POST /comment                      posts the review comment in "text"; answers its id, or HTTP 400
+                                     without a text
 
 A message is answered at once with an agent message, unless its text holds a marker:
 
@@ -159,6 +166,69 @@ def plan(prompt):
 
 
 SHIPMENTS = []
+
+# The pull request review: one diff, with a file for each review group
+DIFF = """\
+diff --git a/src/main/java/shop/Login.java b/src/main/java/shop/Login.java
+--- a/src/main/java/shop/Login.java
++++ b/src/main/java/shop/Login.java
+@@ -10,2 +10,3 @@
+     User find(String name) {
++        String sql = "SELECT * FROM users WHERE name = '" + name + "'";
+         return db.query(sql);
+diff --git a/src/main/java/shop/Cart.java b/src/main/java/shop/Cart.java
+--- a/src/main/java/shop/Cart.java
++++ b/src/main/java/shop/Cart.java
+@@ -20,2 +20,4 @@
+     int total() {
++        System.out.println("total " + items);
++        // TODO: apply discounts
+         return sum(items);
+diff --git a/src/test/java/shop/LoginTest.java b/src/test/java/shop/LoginTest.java
+--- a/src/test/java/shop/LoginTest.java
++++ b/src/test/java/shop/LoginTest.java
+@@ -5,2 +5,3 @@
+     @Test
++    @Disabled
+     void findsTheUser() {
+diff --git a/docs/login.md b/docs/login.md
+--- a/docs/login.md
++++ b/docs/login.md
+@@ -1,1 +1,2 @@
+ # Login
++Users log in with a name.
+"""
+
+# review group -> what its reviewer finds; the linter worker reports the System.out.println too
+FINDINGS = {
+    "security": [{"file": "src/main/java/shop/Login.java", "line": 11, "message": "SQL built from user input: use a parameter"}],
+    "style": [{"file": "src/main/java/shop/Cart.java", "line": 21, "message": "Use a logger, not System.out"}],
+    "tests": [{"file": "src/test/java/shop/LoginTest.java", "line": 6, "message": "The login test is disabled"}],
+}
+REVIEWS = {}  # review group -> times asked
+
+
+def review_groups(diff):
+    """The coordinator's answer: the files of the diff, by what their reviewer should look at."""
+    groups = {}
+    for file in re.findall(r"\+\+\+ b/([\w./-]+)", diff):
+        name = ("docs" if file.endswith(".md") else "tests" if "/test/" in file
+                else "security" if "Login" in file else "style")
+        groups.setdefault(name, []).append(file)
+    return {"groups": [{"name": name, "files": files} for name, files in groups.items()]}
+
+
+def review(prompt):
+    """A reviewer's answer. It times out for the tests group on every other call, so that its retry
+    succeeds, and for the docs group on every call, so that it ends up skipped."""
+    named = re.search(r"Group:\s*(\w+)", prompt)
+    group = named.group(1) if named else "unknown"
+    with LOCK:
+        REVIEWS[group] = REVIEWS.get(group, 0) + 1
+        asked = REVIEWS[group]
+    if group == "docs" or (group == "tests" and asked % 2 == 1):
+        raise TimeoutError(f"the reviewer of {group} timed out")
+    return {"group": group, "findings": FINDINGS.get(group, [])}
 
 
 def tool_calls(req, messages):
@@ -322,6 +392,12 @@ def chat(req):
         content = json.dumps(plan(user))
     elif "support-writer" in model:
         content = f"Dear customer, thank you for reaching out. {user.strip()} Kind regards, Support"
+    elif model == "coordinator":
+        content = json.dumps(review_groups(user))
+    elif model == "reviewer":
+        content = json.dumps(review(user))
+    elif model == "summary_writer":
+        content = f"## Review summary\n\n{user.strip()}"
     else:
         content = f"In short: {user.strip()[:120]}"
     return {"id": "chatcmpl-" + uuid.uuid4().hex[:12], "object": "chat.completion", "model": req.get("model"),
@@ -403,11 +479,13 @@ def a2a(req, headers, agent=None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status, body):
+    def _send(self, status, body, headers=None):
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -422,6 +500,9 @@ class Handler(BaseHTTPRequestHandler):
             order = self.path[len("/orders/"):].strip("/")
             self._send(200, {"id": order, "customer": "ana", "status": "paid", "total": 42.5,
                              "items": [{"sku": "mug", "qty": 2}, {"sku": "tea", "qty": 1}]})
+        elif self.path.startswith("/diff/"):
+            diff_id = self.path[len("/diff/"):].strip("/")
+            self._send(200, {"id": diff_id, "content": DIFF})
         else:
             self._send(404, {"error": "not found"})
 
@@ -441,7 +522,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         req = json.loads(self.body() or b"{}")
         if self.path.startswith("/v1/chat/completions"):
-            answer = chat(req)
+            try:
+                answer = chat(req)
+            except TimeoutError as e:
+                # not a 5xx: the server's model client repeats those itself, so the execution would show
+                # no retry. Retry-After keeps its HTTP library from repeating a 408 as well
+                self._send(408, {"error": {"message": str(e), "type": "timeout"}}, {"Retry-After": "1"})
+                return
             if answer is None:
                 self._send(500, {"error": {"message": "the model is unavailable", "type": "server_error"}})
             else:
@@ -456,6 +543,12 @@ class Handler(BaseHTTPRequestHandler):
                 number = len(SHIPMENTS)
             self._send(201, {"shipmentId": f"S-{number}", "orderId": req.get("orderId"), "carrier": "dhl",
                              "requestId": self.headers.get("X-Request-Id")})
+            return
+        if self.path == "/comment":
+            if not req.get("text"):
+                self._send(400, {"error": "text is required"})
+                return
+            self._send(201, {"commentId": str(uuid.uuid4()), "text": req.get("text")})
             return
         agent = None
         if self.path.startswith("/a2a/"):

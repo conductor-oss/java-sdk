@@ -36,6 +36,7 @@ They come in three packages:
 | [Chaos testing](src/main/java/examples/TripBooking.java) | trips booked while workers die, come back and get cut off, each ending as it does without faults. In a unit test, three hosts of an in-memory server under `env.chaos(seed)` ([test](src/test/java/examples/TripBookingChaosTest.java)). Against a real server, the harness books the same trips ([`TripBookingChaos`](src/main/java/examples/TripBookingChaos.java)) under `harness/workflow-chaos.sh` with worker processes killed, paused and cut off |
 | [Reusing workers](src/main/java/examples/Reuse.java) | a workflow that hosts no task of its own: it calls workers another team already runs ([`ExistingWorkers`](src/main/java/examples/ExistingWorkers.java)), by name and through a typed interface, in a task domain |
 | [repeatUntil with @OutputParam](src/main/java/examples/RepeatUntilOutputParam.java) | `repeatUntil` on a task that names its result with `@OutputParam` |
+| [Pull request review](src/main/java/examples/PullReviewCrew.java) | a coordinator model splits a diff into groups, a reviewer per group runs in a child workflow of its own, all at once, and a writer merges the findings into one comment; a reviewer that fails is retried, and a group that never succeeds is named as skipped. The linter is a Python worker ([`linter_worker.py`](workers/linter_worker.py)): start it first with `python3 native-examples/workers/linter_worker.py` |
 
 ### Agentic
 
