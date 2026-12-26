@@ -36,7 +36,8 @@ jar {
     'HttpCalls', 'HumanInTheLoop', 'LlmCalls', 'McpTools', 'AgentCalls', 'AgentHarness', 'StrictDeterminism',
     'SideEffects', 'OrderFulfilment', 'Checkout', 'TripBooking', 'Reuse', 'ExistingWorkers', 'MethodRefTask', 'MethodRefLoopAndLanes',
     'RepeatUntilOutputParam',
-    'MultiLineTask', 'PlainJavaCode', 'DurableOperators', 'DynamicSubWorkflow', 'PullReviewCrew', 'TravelBookingSaga',
+    'MultiLineTask', 'PlainJavaCode', 'DurableOperators', 'DynamicSubWorkflow', 'PullReviewCrew', 'LoanPrequalification',
+    'TravelBookingSaga',
     // examples.agentic: agents as workflows
     'agentic.SupportAgent', 'agentic.Chat', 'agentic.Research', 'agentic.Reflection', 'agentic.Handbook',
     'agentic.Guardrails', 'agentic.CodingAgent', 'agentic.SupportTicket', 'agentic.SupportDesk',

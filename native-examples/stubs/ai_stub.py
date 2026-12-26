@@ -188,6 +188,27 @@ def plan(prompt):
 
 SHIPMENTS = []
 BOOKINGS = {}  # booking id -> trip id
+BUREAU_REQUESTS = {}
+BUREAU_FAILED_REQUESTS = 2
+
+
+def loan_check(path, req):
+    if path.startswith("/loan/credit"):
+        application = req.get("applicationId")
+        with LOCK:
+            requests = BUREAU_REQUESTS[application] = BUREAU_REQUESTS.get(application, 0) + 1
+        if requests <= BUREAU_FAILED_REQUESTS:
+            return 500, {"error": f"credit bureau failed (request {requests})"}
+        digits = re.sub(r"\D", "", str(req.get("ssn") or ""))
+        return 200, {"score": int(digits[-3:] or 0)}
+    if path.startswith("/loan/fraud"):
+        return 200, {"risk": "high" if (req.get("amount") or 0) > 500000 else "low"}
+    if path.startswith("/loan/sanctions"):
+        return 200, {"hit": str(req.get("name") or "").lower().startswith("mallory")}
+    if path.startswith("/loan/income"):
+        employer = req.get("employer") or ""
+        return 200, {"employer": employer, "verified": bool(employer), "annualIncome": 84000 if employer else 0}
+    return None
 
 # The pull request review: one diff, with a file for each review group
 DIFF = """\
@@ -404,6 +425,8 @@ def chat(req):
         content = answer_from_context(user)
     elif model == "helpdesk":
         content = "Write to help@example.com or call +1 555 0100, any weekday."
+    elif model == "underwriter":
+        content = f"Underwriting memo. {' '.join(user.split())} Nothing here blocks the loan."
     elif model == "sre-diagnoser":
         content = diagnose(user)
     elif "router" in model:
@@ -585,6 +608,10 @@ class Handler(BaseHTTPRequestHandler):
                     BOOKINGS[booking] = req.get("tripId") or ""
                 self._send(201, {"id": booking, "tripId": req.get("tripId")})
                 return
+        check = loan_check(self.path, req)
+        if check:
+            self._send(*check)
+            return
         if self.path == "/comment":
             if not req.get("text"):
                 self._send(400, {"error": "text is required"})
