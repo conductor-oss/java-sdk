@@ -52,7 +52,9 @@ examples and the kitchensink.
                                      without a text
 
 The on-call incident responder's systems (Loki, Prometheus, GitHub, PagerDuty, Slack and model
-sre-diagnoser) are in incident_stubs.py, next to this file, which lists their routes.
+sre-diagnoser) are in incident_stubs.py, next to this file, which lists their routes. The invoice
+processing example's model (invoice-extractor) and ERP (/erp/po, /erp/payments) are in
+invoice_stubs.py.
 
 A message is answered at once with an agent message, unless its text holds a marker:
 
@@ -89,6 +91,20 @@ except ImportError:  # copied on its own, as the harness's container does
 
     def incident_write(method, path, req):
         return None
+
+try:  # the invoice processing example's model and ERP, when invoice_stubs.py is next to this file
+    from invoice_stubs import extract_invoice, invoice_get, invoice_post
+except ImportError:
+    def extract_invoice(prompt):
+        return f"In short: {prompt.strip()[:120]}"
+
+    def invoice_get(path):
+        return None
+
+    def invoice_post(path, req, headers):
+        return None
+
+
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 
@@ -451,6 +467,8 @@ def chat(req):
         content = f"Underwriting memo. {' '.join(user.split())} Nothing here blocks the loan."
     elif model == "sre-diagnoser":
         content = diagnose(user)
+    elif model == "invoice-extractor":
+        content = extract_invoice(user)
     elif "router" in model:
         lowered = user.lower()
         team = next((t for t, words in ROUTES if any(w in lowered for w in words)), "human")
@@ -559,7 +577,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        answer = incident_get(self.path)
+        answer = incident_get(self.path) or invoice_get(self.path)
         if answer:
             self._send(*answer)
         elif self.path.startswith("/.well-known/agent"):
@@ -593,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.body() or b"{}")
-        answer = incident_write("POST", self.path, req)
+        answer = incident_write("POST", self.path, req) or invoice_post(self.path, req, self.headers)
         if answer:
             self._send(*answer)
             return
