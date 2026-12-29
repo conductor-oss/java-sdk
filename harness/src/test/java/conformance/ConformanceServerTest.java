@@ -54,7 +54,7 @@ class ConformanceServerTest {
     static void host() {
         // 158 workflows to register: a server of its own, so neither this suite nor the others wait on it
         hosted = LiveServer.own().conductor();
-        hosted.conductor().workflows(Conformance.class).tasks(new Conformance.T()).init();
+        hosted.conductor().host().workflows(Conformance.class).tasks(new Conformance.T()).startHosting();
         hosted.awaitDefinitions(Conformance.class);
     }
 

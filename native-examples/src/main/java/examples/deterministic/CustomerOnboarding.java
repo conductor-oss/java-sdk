@@ -141,10 +141,10 @@ public class CustomerOnboarding {
     public static void main(String[] args) throws InterruptedException {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(CustomerOnboarding.class, IdentityCheck.class, Provisioning.class, Welcome.class).init();
+            conductor.host().workflows(CustomerOnboarding.class, IdentityCheck.class, Provisioning.class, Welcome.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            CustomerOnboarding customerOnboarding = conductor.workflowStub(CustomerOnboarding.class);
+            CustomerOnboarding customerOnboarding = conductor.proxy(CustomerOnboarding.class);
             for (Applicant a : List.of(new Applicant("ana", "Ana", "PT", List.of("checking", "cards")),
                     new Applicant("bad-bo", "Bo", "PT", List.of("checking")),
                     new Applicant("cy", "Cy", "XX", List.of("savings")))) {

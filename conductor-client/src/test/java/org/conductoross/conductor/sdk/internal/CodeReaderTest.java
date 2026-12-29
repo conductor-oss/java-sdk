@@ -30,6 +30,7 @@ import static org.conductoross.conductor.sdk.Conductor.once;
 import static org.conductoross.conductor.sdk.Conductor.sleep;
 import static org.conductoross.conductor.sdk.Conductor.switchOn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Steps come from the compiled code: nothing runs, so no value can stop the reading. */
 class CodeReaderTest {
@@ -275,22 +276,16 @@ class CodeReaderTest {
     @SuppressWarnings("unchecked")
     void bothSidesOfAnIfAndTheBodyOfALoopAreSeen() {
         List<Map<String, Object>> entries = discover("branches_and_loops");
-        assertEquals(List.of("plan", "if_needsApproval", "ship"), refs(entries));
-        Map<String, Object> sw = entries.get(1);
-        assertEquals("SWITCH", sw.get("type"), "an if whose arms call the server is drawn with both arms");
-        assertEquals(List.of("approve"), refs(((Map<String, List<Map<String, Object>>>) sw.get("decisionCases")).get("true")));
-        assertEquals(List.of("notify"), refs((List<Map<String, Object>>) sw.get("defaultCase")));
+        assertEquals(List.of("plan", "approve", "notify", "ship"), refs(entries), "an if is code: the calls of both arms, in order");
+        assertTrue(entries.stream().noneMatch(e -> "SWITCH".equals(e.get("type"))));
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void aNegatedIfKeysItsArmsByTheValueItIsNamedAfter() {
-        Map<String, Object> sw = discover("negated_if").get(1);
-        assertEquals("if_needsApproval", sw.get("taskReferenceName"));
-        Map<String, List<Map<String, Object>>> cases = (Map<String, List<Map<String, Object>>>) sw.get("decisionCases");
-        assertEquals(List.of("false"), List.copyOf(cases.keySet()), "if (!needsApproval) runs its body when needsApproval is false");
-        assertEquals(List.of("ship"), refs(cases.get("false")));
-        assertEquals(List.of("approve"), refs((List<Map<String, Object>>) sw.get("defaultCase")));
+    void aNegatedIfIsCodeToo() {
+        List<Map<String, Object>> entries = discover("negated_if");
+        assertTrue(entries.stream().noneMatch(e -> "SWITCH".equals(e.get("type"))));
+        assertTrue(refs(entries).containsAll(List.of("ship", "approve")), refs(entries).toString());
     }
 
     @Test
@@ -352,7 +347,7 @@ class CodeReaderTest {
     @Test
     void aJoinAfterOtherCallsIsItsOwnStepNamingTheFork() {
         List<Map<String, Object>> entries = discover("joined_later");
-        assertEquals(List.of("fork", "fork_join", "notify", "fork_wait"), refs(entries));
+        assertEquals(List.of("fork", "fork_join", "notify", "join"), refs(entries));
         assertEquals(true, metadata(entries.get(1)).get("detached"));
         assertEquals("fork", metadata(entries.get(3)).get("waitForFork"));
     }

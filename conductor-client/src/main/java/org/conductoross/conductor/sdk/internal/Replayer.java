@@ -21,9 +21,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -368,7 +366,7 @@ public final class Replayer {
         private final boolean preview;
         /** The case key this drawing is for, composed for nested cases, in preview names. */
         private final String key;
-        /** The Java loops around what this drawing draws, outermost first (not for previews). */
+        /** The loops of the code around what this drawing draws, outermost first (not for previews). */
         private final List<String> loops;
 
         Drawing(String lane, boolean preview, String key) {
@@ -421,7 +419,8 @@ public final class Replayer {
                     }
                     entries.add(join);
                 } else if (step instanceof CodeReader.Wait w) {
-                    Map<String, Object> wait = structural("fork_wait", ref("fork_wait"), "JOIN", w.site());
+                    // the code's join (or get) of lanes it left running: a JOIN named as the code calls it
+                    Map<String, Object> wait = structural("join", ref("join"), "JOIN", w.site());
                     wait.put("joinOn", List.of());
                     if (!running.isEmpty()) {
                         ((Map<String, Object>) wait.get("metadata")).put("waitForFork", running.pop());
@@ -450,11 +449,7 @@ public final class Replayer {
             Map<String, List<Map<String, Object>>> cases = new LinkedHashMap<>();
             d.cases().forEach((k, body) -> cases.put(k, nested(k).draw(body)));
             List<Map<String, Object>> otherwise = nested("default").draw(d.otherwise());
-            Map<String, Object> metadata = Entries.metadata(lane, d.site());
-            if (d.plain()) {
-                metadata.put("plain", true); // as an execution has it: see plainBranch
-            }
-            return finish(switchTask(ref, "", cases, otherwise, metadata));
+            return finish(switchTask(ref, "", cases, otherwise, Entries.metadata(lane, d.site())));
         }
 
         private Map<String, Object> loop(CodeReader.Loop l) {
@@ -469,7 +464,8 @@ public final class Replayer {
                     // repeatUntil, as the server runs it: wait out the backoff, then make the call
                     body.add(structural(ref + "_backoff", ref + "_backoff", "INLINE", l.site()));
                     body.add(structural(ref + "_wait", ref + "_wait", "WAIT", l.site()));
-                    body.add(finish(Entries.of(c.command(), ref + "_check", lane, c.site())));
+                    // at the repeatUntil, where the running code calls it from
+                    body.add(finish(Entries.of(c.command(), ref + "_check", lane, l.site())));
                 } else {
                     body.addAll(draw(List.of(step)));
                 }
@@ -617,8 +613,7 @@ public final class Replayer {
             if (used.contains(entry.getKey())
                     || !(entry.getValue().get("metadata") instanceof Map<?, ?> metadata)
                     || !laneId.equals(metadata.get("lane"))
-                    || Boolean.TRUE.equals(metadata.get("preview"))
-                    || plainBranch(entry.getValue())) {
+                    || Boolean.TRUE.equals(metadata.get("preview"))) {
                 continue;
             }
             return Optional.of(String.valueOf(entry.getValue().get("name")));
@@ -627,27 +622,16 @@ public final class Replayer {
     }
 
     /**
-     * Whether a recorded entry is a plain Java if or switch, drawn from the compiled code
-     * ({@code metadata.plain}). It is a picture of a decision, not a step: it has no effect outside
-     * the code, and its name is read from the bytecode, so a refactor changes it. Replay never
-     * requires one. A changed decision shows at the next call, which differs from the recording.
-     */
-    private static boolean plainBranch(Map<String, Object> entry) {
-        return entry.get("metadata") instanceof Map<?, ?> metadata && Boolean.TRUE.equals(metadata.get("plain"));
-    }
-
-    /**
      * After replay every recorded step must have been reached: the code may not have dropped one.
      * The tasks inside a loop the server runs are reached with it: {@code repeatUntil} and
-     * {@code forEach} claim their names. A plain if or switch is not a step ({@link #plainBranch}).
+     * {@code forEach} claim their names.
      */
     private void assertNothingRecordedWasDropped() {
         for (Map.Entry<String, Map<String, Object>> entry : exec.entries.entrySet()) {
             if (!used.contains(entry.getKey())
                     && entry.getValue().get("metadata") instanceof Map<?, ?> metadata
                     && metadata.get("lane") != null
-                    && !Boolean.TRUE.equals(metadata.get("preview"))
-                    && !plainBranch(entry.getValue())) {
+                    && !Boolean.TRUE.equals(metadata.get("preview"))) {
                 // the line that made the call when it was recorded, when it has one
                 Object site = metadata.get("site");
                 throw diverged(heldMessage(site == null ? null : String.valueOf(site),
@@ -720,10 +704,15 @@ public final class Replayer {
         final List<Lane> members = new ArrayList<>();
         /** The fork's reference, once it has been emitted. */
         String forkRef;
-        /** The Java loops the group was started in: it may be emitted after they end. */
+        /** The loops of the code the group was started in: it may be emitted after they end. */
         List<String> loops = List.of();
         /** The pass of each of those loops the group was started in. */
         List<Integer> passes = List.of();
+        /**
+         * Where the code started the group's first lane: the site of its fork, and of the JOIN that
+         * does not wait, wherever the code is when the group ends.
+         */
+        String site;
 
         Group(int index, String forkName) {
             this.index = index;
@@ -750,44 +739,8 @@ public final class Replayer {
         }
     }
 
-    /** An arm of a plain Java if or switch a lane is in, and how it was drawn. */
-    private static final class Inside {
-        final int depth;
-        final CodeReader.Branch branch;
-        final CodeReader.Arm arm;
-        String ref;
-        boolean drawn;
-        List<Map<String, Object>> outer;
-        List<Map<String, Object>> caseList;
-        int pausesBefore;
-        int lastLine;
-
-        Inside(int depth, CodeReader.Branch branch, CodeReader.Arm arm) {
-            this.depth = depth;
-            this.branch = branch;
-            this.arm = arm;
-        }
-    }
-
-    /**
-     * A frame of workflow code: its method, the line it calls from and the instruction ({@code bci},
-     * -1 when unknown), which tells two calls on one line apart.
-     */
-    private record Site(Class<?> type, String method, String descriptor, int line, int bci) {
-        Site(Class<?> type, String method, String descriptor, int line) {
-            this(type, method, descriptor, line, -1);
-        }
-
-        boolean sameMethod(Site other) {
-            return type == other.type && method.equals(other.method) && descriptor.equals(other.descriptor);
-        }
-
-        CodeReader.Shape shape() {
-            return CodeReader.shape(type, method, descriptor);
-        }
-    }
-
-    private static final StackWalker FRAMES = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+    /** A frame of workflow code: its method, which says the {@code doWhile} or {@code forEach} it runs in. */
+    private record Site(Class<?> type, String method, String descriptor) {}
 
     /** The workflow-code line an exception was thrown from, as {@code Class.method:line}. */
     private static String siteOf(Throwable t) {
@@ -798,19 +751,6 @@ public final class Replayer {
             }
         }
         return null;
-    }
-
-    /** The frames of workflow code making the current call, outermost first. */
-    private static List<Site> sites() {
-        List<Site> sites = new ArrayList<>();
-        FRAMES.forEach(f -> {
-            if (!Entries.isWorkflowCode(f.getClassName()) || f.getLineNumber() < 0) {
-                return;
-            }
-            sites.add(0, new Site(f.getDeclaringClass(), f.getMethodName(), f.getDescriptor(), f.getLineNumber(),
-                    f.getByteCodeIndex()));
-        });
-        return sites;
     }
 
     private final class Lane extends Participant implements Engine {
@@ -877,14 +817,8 @@ public final class Replayer {
         String anchorAfter;
         /** The entry that marks where the main lane's code threw, when it did. */
         String thrownRef;
-        /** Branches the lane is in an arm of, but cannot tell whether the code decided them again since. */
-        final Set<CodeReader.Branch> unsure = new HashSet<>();
 
-        /** The plain Java ifs and switches the lane's code is inside, outermost first. */
-        final List<Inside> inside = new ArrayList<>();
-        /** The workflow frames of the lane's last call, outermost first. */
-        List<Site> lastSites = List.of();
-        /** Steps the lane has made (calls, waits, loops): each goes through {@link #follow(List)}. */
+        /** Steps the lane has made (calls, waits, loops): each goes through {@link #follow()}. */
         int steps;
         /** The task failure last handed to the code, and the lane's steps when it was. */
         TaskFailure handed;
@@ -923,7 +857,7 @@ public final class Replayer {
             return here != null ? here : startedAt;
         }
 
-        /** The Java loops around the code that started this lane, which its stack cannot show. */
+        /** The loops of the code around the code that started this lane, which its stack cannot show. */
         List<String> startedInLoops = List.of();
         /** The pass of each of those loops the lane was started in. */
         List<Integer> startedInPasses = List.of();
@@ -932,9 +866,6 @@ public final class Replayer {
          * no frame of the lane's own stack is workflow code (a fanOut of a method reference).
          */
         final String startedAt;
-        /** The loops the lane's last step was in, outermost first, and the pass of each it was in. */
-        List<String> passLoops = List.of();
-        List<Integer> passNums = List.of();
 
         private List<String> loopsHere() {
             List<String> all = new ArrayList<>(startedInLoops);
@@ -951,13 +882,13 @@ public final class Replayer {
             }
         }
 
-        /** Marks an entry as inside these Java loops, in the passes the lane is in now. */
+        /** Marks an entry as inside these loops of the code, in the passes the lane is in now. */
         private void tagLoops(Map<String, Object> entry, List<String> loops) {
             tagLoops(entry, loops, passesFor(loops));
         }
 
         /**
-         * Marks an entry as inside these Java loops, for the execution diagram: {@code loops} names
+         * Marks an entry as inside these loops of the code, for the execution diagram: {@code loops} names
          * them, outermost first, and {@code passes} says which pass of each it ran in (from 1).
          */
         @SuppressWarnings("unchecked")
@@ -968,74 +899,31 @@ public final class Replayer {
             if (passes.size() == loops.size()) {
                 metadata.put("passes", passes);
             }
-        }
-
-        /** The pass of each of these loops the lane is in: as its last step, and 1 for a loop it was not in. */
-        private List<Integer> passesFor(List<String> loops) {
-            List<Integer> passes = new ArrayList<>();
-            boolean same = true;
-            for (int i = 0; i < loops.size(); i++) {
-                same = same && i < passLoops.size() && passLoops.get(i).equals(loops.get(i));
-                passes.add(same ? passNums.get(i) : 1);
+            Map<String, Integer> items = new LinkedHashMap<>();
+            for (String loop : loops) {
+                Integer count = CodeLoops.items(loop);
+                if (count != null) {
+                    items.put(loop, count); // a forEach's passes, also those that call nothing
+                }
             }
-            return List.copyOf(passes);
+            if (!items.isEmpty()) {
+                metadata.put("loopItems", items);
+            }
         }
 
         /**
-         * The loops a step from these frames is in and the pass of each, given the frames it shares
-         * with the last step ({@code same}, as {@link #follow(List)} finds them). A frame both share
-         * whose call is the same keeps its passes. In the deepest frame both share, the code went
-         * round the innermost loop around both calls when it is back at the call it made last, or
-         * before it: that loop's pass is one more, and loops inside it start again. Frames the code
-         * called anew start every loop at 1; a {@code doWhile} counts its own passes.
+         * The pass of each of these loops the lane is in: the pass a {@code doWhile} or {@code forEach}
+         * running on this lane is in, else the one the lane was started in, else 1.
          */
-        private void countPasses(List<Site> sites, int same) {
-            List<String> loops = new ArrayList<>(startedInLoops);
-            List<Integer> passes = new ArrayList<>(startedInPasses);
-            while (passes.size() < loops.size()) {
-                passes.add(1);
-            }
-            int shared = lastSites.isEmpty() ? -1 : same - 1;
-            for (int d = 0; d < sites.size(); d++) {
-                Site s = sites.get(d);
-                List<String> here = CodeLoops.around(s.type(), s.method(), s.descriptor(), s.line());
-                int common = 0;
-                boolean round = false;
-                if (d < shared) {
-                    common = here.size();
-                } else if (d == shared) {
-                    Site old = lastSites.get(d);
-                    List<String> before = CodeLoops.around(old.type(), old.method(), old.descriptor(), old.line());
-                    while (common < before.size() && common < here.size() && before.get(common).equals(here.get(common))) {
-                        common++;
-                    }
-                    round = s.bci() >= 0 && old.bci() >= 0 ? s.bci() <= old.bci() : s.line() <= old.line();
-                }
-                for (int i = 0; i < here.size(); i++) {
-                    int at = loops.size();
-                    String loop = here.get(i);
-                    int pass = 1;
-                    if (i < common && at < passLoops.size() && passLoops.get(at).equals(loop)) {
-                        pass = passNums.get(at) + (round && i == common - 1 ? 1 : 0);
-                    }
-                    loops.add(loop);
-                    passes.add(pass);
-                }
-            }
-            for (String name : CodeLoops.frameless()) {
-                if (!loops.contains(name)) {
-                    loops.add(name);
-                    passes.add(1);
-                }
-            }
+        private List<Integer> passesFor(List<String> loops) {
+            List<Integer> passes = new ArrayList<>();
             for (int i = 0; i < loops.size(); i++) {
-                Integer named = CodeLoops.namedPass(loops.get(i));
-                if (named != null) {
-                    passes.set(i, named);
-                }
+                Integer running = CodeLoops.namedPass(loops.get(i));
+                int started = startedInLoops.indexOf(loops.get(i));
+                passes.add(running != null ? running
+                        : started >= 0 && started < startedInPasses.size() ? startedInPasses.get(started) : 1);
             }
-            passLoops = List.copyOf(loops);
-            passNums = List.copyOf(passes);
+            return List.copyOf(passes);
         }
 
         /** Adds an entry to the fragment, anchored after a switch the lane has just left. */
@@ -1069,7 +957,6 @@ public final class Replayer {
                 if (aborting) {
                     return; // the code caught the teardown and returned: nothing waits for it
                 }
-                ended();
             } catch (LaneAbort abort) {
                 return;
             } catch (Throwable t) {
@@ -1091,15 +978,11 @@ public final class Replayer {
             // caught, went on from (compensating, say) and threw again is marked where it ended
             boolean asHanded = error instanceof TaskFailure && error == handed && steps == stepsWhenHanded;
             if (error != null && main && fatal == null && !asHanded && !(error instanceof NonDeterminismException)) {
-                // the ifs and switches the code threw inside, as at a call; the mark's reference
-                // is claimed on every run, so a replay of the failed execution finds its entries.
-                // A task failure's stack is where its task was called, not where it was thrown
-                // again: it is marked after the lane's last step, in no if of its own
+                // the mark's reference is claimed on every run, so a replay of the failed execution
+                // finds it. A task failure's stack is where its task was called, not where it was
+                // thrown again: it is marked after the lane's last step, in no loop of its own
                 List<Site> at = error instanceof TaskFailure ? List.of() : sitesOf(error);
                 try {
-                    if (!at.isEmpty()) {
-                        follow(at);
-                    }
                     thrownRef = alloc("throw");
                     if (mode == Mode.ACTIVE && !exec.entries.containsKey(thrownRef)) {
                         emitThrown(error, thrownRef, at);
@@ -1114,7 +997,7 @@ public final class Replayer {
 
         /**
          * Marks where the code threw: a TERMINATE entry named after the exception, at the line it
-         * was thrown from, where the next call would have gone (inside the switch case the code
+         * was thrown from, where the next call would have gone (inside the switchOn case the code
          * was in, for one). The server makes it the workflow's failed task, so the execution shows
          * where it failed; it is never scheduled.
          */
@@ -1130,43 +1013,13 @@ public final class Replayer {
             // the stack has unwound by now: the loops are those around the lines it was thrown from
             List<String> loops = new ArrayList<>(startedInLoops);
             for (Site frame : at) {
-                loops.addAll(CodeLoops.around(frame.type(), frame.method(), frame.descriptor(), frame.line()));
+                loops.addAll(CodeLoops.named(frame.type(), frame.method(), frame.descriptor()));
             }
             entry.put("metadata", metadata);
             if (!loops.isEmpty()) {
                 tagLoops(entry, loops);
             }
             emit(entry);
-            // what the code would have called next, had it not thrown: previews, never scheduled.
-            // The rest of each arm it threw inside goes in that arm's case, what follows after it.
-            for (int d = at.size() - 1; d >= 0; d--) {
-                Site frame = at.get(d);
-                List<List<CodeReader.Step>> segments =
-                        CodeReader.stepsAfter(frame.type(), frame.method(), frame.descriptor(), frame.line());
-                for (int k = 0; k < segments.size(); k++) {
-                    for (Map<String, Object> preview : new Drawing(id, true, "no_error").draw(segments.get(k))) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> md = (Map<String, Object>) preview.get("metadata");
-                        md.put("previewAfter", ref);
-                        emit(preview);
-                    }
-                    if (k < segments.size() - 1) {
-                        leaveInnermost(d);
-                    }
-                }
-            }
-        }
-
-        /** Leaves the innermost if or switch the lane is inside in the frame at depth {@code d}. */
-        private void leaveInnermost(int d) {
-            for (int i = inside.size() - 1; i >= 0; i--) {
-                if (inside.get(i).depth == d) {
-                    while (inside.size() > i) {
-                        leave(inside.remove(inside.size() - 1));
-                    }
-                    return;
-                }
-            }
         }
 
         /**
@@ -1184,8 +1037,7 @@ public final class Replayer {
                 if (m == null) {
                     return List.of();
                 }
-                at.add(0, new Site(m.getDeclaringClass(), m.getName(),
-                        Type.getMethodDescriptor(m), f.getLineNumber()));
+                at.add(0, new Site(m.getDeclaringClass(), m.getName(), Type.getMethodDescriptor(m)));
                 if (m.equals(spec.method)) {
                     return at;
                 }
@@ -1358,11 +1210,18 @@ public final class Replayer {
         public <T> Future<T> async(Supplier<T> asyncBody) {
             follow();
             if (pendingGroup == null) {
-                pendingGroup = new Group(++groupCounter, null);
-                pendingGroup.loops = loopsHere();
-                pendingGroup.passes = passesFor(pendingGroup.loops);
+                pendingGroup = newGroup(null);
             }
             return (Future<T>) spawn(pendingGroup, asyncBody).future;
+        }
+
+        /** A group of lanes started here: in the loops and passes the code is in now. */
+        private Group newGroup(String forkName) {
+            Group g = new Group(++groupCounter, forkName);
+            g.loops = loopsHere();
+            g.passes = passesFor(g.loops);
+            g.site = Entries.site();
+            return g;
         }
 
         private Lane spawn(Group g, Supplier<?> laneBody) {
@@ -1438,7 +1297,7 @@ public final class Replayer {
                 joinRef = forkGroup(g);
                 pendingGroup = null;
             } else {
-                joinRef = alloc((wanted.get(0).group.forkRef != null ? wanted.get(0).group.forkRef : "fork") + "_wait");
+                joinRef = alloc("join"); // the code's join of lanes forked earlier, as the code calls it
             }
             if (mode == Mode.ACTIVE) {
                 Map<String, Object> join = joinEntry(joinRef);
@@ -1479,7 +1338,7 @@ public final class Replayer {
             }
             String joinRef = forkGroup(g);
             if (mode == Mode.ACTIVE) {
-                Map<String, Object> join = joinEntry(joinRef);
+                Map<String, Object> join = joinEntry(joinRef, g.site);
                 ((Map<String, Object>) join.get("metadata")).put("detached", true);
                 tagLoops(join, g.loops, g.passes);
                 emit(join);
@@ -1507,6 +1366,7 @@ public final class Replayer {
             }
         }
 
+        @SuppressWarnings("unchecked")
         private void emitFork(Group g, String forkRef) {
             List<List<Map<String, Object>>> branches = new ArrayList<>();
             for (Lane l : g.members) {
@@ -1521,7 +1381,7 @@ public final class Replayer {
             fork.put("taskReferenceName", forkRef);
             fork.put("type", "FORK_JOIN");
             fork.put("forkTasks", branches);
-            fork.put("metadata", Entries.metadata(id));
+            fork.put("metadata", Entries.metadata(id, g.site));
             tagLoops(fork, g.loops, g.passes);
             emit(fork);
         }
@@ -1546,13 +1406,18 @@ public final class Replayer {
             return diverged(here != null ? heldMessage(here, what) : heldMessage(startedAt, startedAt != null, what));
         }
 
+        /** A JOIN where the code waits now. */
         private Map<String, Object> joinEntry(String joinRef) {
+            return joinEntry(joinRef, Entries.site());
+        }
+
+        private Map<String, Object> joinEntry(String joinRef, String site) {
             Map<String, Object> join = new LinkedHashMap<>();
             join.put("name", joinRef);
             join.put("taskReferenceName", joinRef);
             join.put("type", "JOIN");
             join.put("joinOn", List.of());
-            join.put("metadata", Entries.metadata(id));
+            join.put("metadata", Entries.metadata(id, site));
             return join;
         }
 
@@ -1561,9 +1426,7 @@ public final class Replayer {
         public <I, R> List<R> fanOut(String name, List<I> items, Function<I, R> fn) {
             flushPendingGroup();
             follow();
-            Group g = new Group(++groupCounter, name);
-            g.loops = loopsHere();
-            g.passes = passesFor(g.loops);
+            Group g = newGroup(name);
             pendingGroup = g;
             for (I item : items) {
                 spawn(g, () -> fn.apply(item));
@@ -1652,7 +1515,6 @@ public final class Replayer {
                 out = caseList;
             
             }
-            int insideBefore = inside.size();
             try {
                 Object result = returned(body.get());
                 // lanes the case started and left running are forked inside it, where it started
@@ -1660,9 +1522,6 @@ public final class Replayer {
                 flushPendingGroup();
                 return result;
             } finally {
-                while (inside.size() > insideBefore) {
-                    leave(inside.remove(inside.size() - 1)); // ifs and switches in the body end with it
-                }
                 if (caseList != null && out == caseList) {
                     out = outer; // the body made no pause: back to the list that holds the switch
                 } else if (mode == Mode.ACTIVE && counter != pausesBefore) {
@@ -1730,30 +1589,11 @@ public final class Replayer {
             }
         }
 
-        /** What an arm not taken would call. */
-        private List<Map<String, Object>> previewOf(List<CodeReader.Step> steps, String caseKey) {
-            try {
-                return new Drawing(id, true, caseKey).draw(steps);
-            } catch (RuntimeException e) {
-                return new ArrayList<>();
-            }
-        }
-
-        // ------------------------------------------------------------ plain ifs and switches
-
-        /**
-         * Keeps the plain Java ifs and switches the code is inside in step with where it calls from.
-         * The compiled code says which lines each arm calls from, so the frames of a call say
-         * which arms it is in: leaving an arm ends its case; entering one draws its if or switch
-         * as a SWITCH with every arm, the others shown as previews, and the calls that follow go
-         * in that case, as in a {@code switchOn}. An if or switch the code went past without a
-         * call is drawn too, with the arm taken, when only one arm can be passed without a call.
-         */
+        /** A step the lane makes: counted, so a task failure handed to the code says whether the code went on after it. */
         private void follow() {
-            if (capture) {
-                return;
+            if (!capture) {
+                steps++;
             }
-            follow(sites());
         }
 
         /** A task failure handed to the code here: its end tells whether the code went on after it. */
@@ -1761,388 +1601,6 @@ public final class Replayer {
             handed = f;
             stepsWhenHanded = steps;
             return f;
-        }
-
-        private void follow(List<Site> sites) {
-            steps++;
-            int same = 0;
-            while (same < sites.size() && same < lastSites.size() && sites.get(same).sameMethod(lastSites.get(same))) {
-                same++;
-                if (sites.get(same - 1).line() != lastSites.get(same - 1).line()) {
-                    break; // a different call from this frame: the frames below it are new
-                }
-                if (same < sites.size() && same < lastSites.size() && sites.get(same).sameMethod(lastSites.get(same))
-                        && !sites.get(same).shape().paths().reachable(lastSites.get(same).line(), sites.get(same).line())) {
-                    // the same call, but the method it called cannot get from its last call to this
-                    // one: it returned and was called again (a loop around the call)
-                    break;
-                }
-            }
-            List<Inside> path = new ArrayList<>();
-            for (int d = 0; d < sites.size(); d++) {
-                for (CodeReader.Branch b : sites.get(d).shape().branches()) {
-                    CodeReader.Arm arm = b.armAt(sites.get(d).line());
-                    if (arm != null) {
-                        path.add(new Inside(d, b, arm));
-                    }
-                }
-            }
-            // a branch the lane is unsure about is not followed until it is decided again for sure
-            final int sameFrames = same;
-            path.removeIf(in -> {
-                if (!unsure.contains(in.branch)) {
-                    return false;
-                }
-                boolean again = sameFrames > in.depth && lastSites.size() > in.depth
-                        && sites.get(in.depth).shape().paths().decidesAgain(lastSites.get(in.depth).line(), sites.get(in.depth).line(), in.branch);
-                if (again) {
-                    unsure.remove(in.branch);
-                }
-                return !again;
-            });
-            int keep = 0;
-            while (keep < inside.size() && keep < path.size() && stillIn(inside.get(keep), path.get(keep), sites, same)) {
-                Inside open = inside.get(keep);
-                if (open.depth == same - 1 && lastSites.size() > open.depth
-                        && sites.get(open.depth).shape().paths().mayDecideAgain(open.lastLine, sites.get(open.depth).line(), open.branch)) {
-                    // the code may have gone round and decided it again, or not: no way to tell, so the
-                    // call is not drawn in it, nor in a new one, until it is decided again for sure
-                    unsure.add(open.branch);
-                    break;
-                }
-                keep++;
-            }
-            // Between the two calls the code returned out of the frames it called from (from their
-            // calls to their returns, deepest first), went along the frame both share (from one call
-            // line to the other), and into the frames it calls from now (from their start)
-            List<Went> olds = new ArrayList<>();
-            for (int k = lastSites.size() - 1; k >= same; k--) {
-                olds.add(new Went(lastSites, k, lastSites.get(k).line(), -1));
-            }
-            Went went = same > 0 ? new Went(sites, same - 1, lastSites.get(same - 1).line(), sites.get(same - 1).line()) : null;
-            List<Went> news = new ArrayList<>();
-            for (int k = same; k < sites.size(); k++) {
-                news.add(new Went(sites, k, 0, sites.get(k).line())); // the lane's first call: from the top of its code
-            }
-            while (inside.size() > keep) {
-                Inside in = inside.get(inside.size() - 1);
-                for (Went w : olds) {
-                    w.drawIn(in, List.of()); // before the arm ends: they go in its case
-                }
-                if (went != null) {
-                    went.drawIn(in, List.of());
-                }
-                leave(inside.remove(inside.size() - 1));
-            }
-            try {
-                countPasses(sites, same); // what is drawn from here on is in the passes of this step
-            } catch (RuntimeException e) {
-                // passes only draw the diagram: a step never fails over one
-            }
-            List<Inside> entering = new ArrayList<>();
-            for (Inside in : path.subList(keep, path.size())) {
-                if (!unsure.contains(in.branch)) {
-                    entering.add(in);
-                }
-            }
-            // a branch the call is no longer in is not unsure any more
-            unsure.removeIf(b -> sites.stream().noneMatch(site -> b.armAt(site.line()) != null && site.shape().branches().contains(b)));
-            for (Went w : olds) {
-                w.drawRest(entering);
-            }
-            if (went != null) {
-                went.drawRest(entering);
-            }
-            int next = 0;
-            for (Went w : news) {
-                // a frame's own ifs come after the branches of the frames around it are entered
-                while (next < entering.size() && entering.get(next).depth < w.depth) {
-                    enterNext(entering, next++, sites, went, news);
-                }
-                w.drawRest(entering.subList(next, entering.size()));
-            }
-            while (next < entering.size()) {
-                enterNext(entering, next++, sites, went, news);
-            }
-            for (Inside in : inside) {
-                in.lastLine = sites.get(in.depth).line();
-            }
-            lastSites = sites;
-        }
-
-        private void enterNext(List<Inside> entering, int k, List<Site> sites, Went went, List<Went> news) {
-            Inside in = entering.get(k);
-            enter(in, sites);
-            List<Inside> later = entering.subList(k + 1, entering.size());
-            if (went != null) {
-                went.drawIn(in, later);
-            }
-            for (Went w : news) {
-                w.drawIn(in, later);
-            }
-        }
-
-        /** Whether a call is still in the same pass through an arm, not in a later one. */
-        private boolean stillIn(Inside open, Inside wanted, List<Site> sites, int same) {
-            if (open.depth != wanted.depth || open.branch != wanted.branch || open.arm != wanted.arm || open.depth >= same) {
-                return false;
-            }
-            int d = open.depth;
-            if (d < same - 1) {
-                return true; // the frame still calls from the same line
-            }
-            int q = sites.get(d).line();
-            int l = open.lastLine;
-            boolean deepest = d == sites.size() - 1 && d == lastSites.size() - 1;
-            if (q > l || (q == l && !deepest)) {
-                // forward in the code, unless every way there decides the if or switch again: a
-                // continue that jumps forward to a loop's condition comes round to it
-                return !sites.get(d).shape().paths().decidesAgain(l, q, open.branch);
-            }
-            for (int[] loop : open.arm.loops()) {
-                if (loop[0] <= q && l <= loop[1]) {
-                    return true; // around a loop inside the arm
-                }
-            }
-            return false; // around a loop outside it: the if or switch was decided again
-        }
-
-        /**
-         * The ifs and switches a frame went through between two of its calls without making one: each
-         * is drawn with the arm it took when every way between the calls goes through it exactly once
-         * and in one arm only ({@link CodeReader.Paths#passed}). One inside an arm the lane is leaving
-         * goes in that arm's case, one inside another drawn here in that one's case, and one inside an
-         * if or switch that is not drawn is not drawn either.
-         */
-        private final class Went {
-            private final List<Site> sites;
-            private final int depth;
-            private final List<CodeReader.Passed> todo = new ArrayList<>();
-            private final CodeReader.Shape shape;
-            /** Those drawn so far, innermost last, with their case lists. */
-            private final List<Object[]> open = new ArrayList<>();
-
-            Went(List<Site> sites, int depth, int fromLine, int toLine) {
-                this.sites = sites;
-                this.depth = depth;
-                this.shape = sites.get(depth).shape();
-                for (CodeReader.Passed p : shape.paths().passed(fromLine, toLine)) {
-                    if (toLine <= 0 || p.branch().armAt(toLine) == null) {
-                        todo.add(p); // one the next call is in is entered instead
-                    }
-                }
-            }
-
-            /**
-             * Draws those whose innermost enclosing branch the lane is in is {@code in}, and that are
-             * not inside one of {@code skip} (branches entered later, drawn as each is entered).
-             */
-            void drawIn(Inside in, List<Inside> skip) {
-                for (Iterator<CodeReader.Passed> it = todo.iterator(); it.hasNext(); ) {
-                    CodeReader.Passed p = it.next();
-                    if (!within(p, skip) && container(p) == in) {
-                        it.remove();
-                        draw(p);
-                    }
-                }
-                open.clear();
-            }
-
-            /** Draws those outside the branches the next call enters (those are drawn as each is entered). */
-            void drawRest(List<Inside> entering) {
-                drawIn(inside.isEmpty() ? null : inside.get(inside.size() - 1), entering);
-            }
-
-            private boolean within(CodeReader.Passed p, List<Inside> branches) {
-                return branches.stream().anyMatch(i -> i.depth == depth && i.branch.contains(p.branch()));
-            }
-
-            private Inside container(CodeReader.Passed p) {
-                for (int k = inside.size() - 1; k >= 0; k--) {
-                    Inside in = inside.get(k);
-                    if (in.depth < depth || (in.depth == depth && in.branch != p.branch() && in.branch.contains(p.branch()))) {
-                        return in;
-                    }
-                }
-                return null;
-            }
-
-            private void draw(CodeReader.Passed p) {
-                CodeReader.Branch b = p.branch();
-                while (!open.isEmpty() && !((CodeReader.Branch) open.get(open.size() - 1)[0]).contains(b)) {
-                    open.remove(open.size() - 1);
-                }
-                for (CodeReader.Branch other : shape.branches()) {
-                    boolean drawnAround = open.stream().anyMatch(o -> o[0] == other)
-                            || inside.stream().anyMatch(i -> i.depth == depth && i.branch == other);
-                    if (other != b && other.contains(b) && !drawnAround) {
-                        return; // inside an if or switch that is not drawn
-                    }
-                }
-                String ref = branchRef(b, p.arm());
-                Map<String, Object> entry = exec.entries.get(ref);
-                if (entry != null) {
-                    checkTaken(ref, entry, b, p.arm());
-                    open.add(new Object[] {b, null});
-                    return;
-                }
-                if (mode != Mode.ACTIVE) {
-                    return; // a recording without it, as in enter
-                }
-                Map<String, Object> sw = branchEntry(b, ref, p.arm());
-                tagLoops(sw, loopsAt(sites, depth, b.line()));
-                @SuppressWarnings("unchecked")
-                List<Map<String, Object>> parent = open.isEmpty() ? null : (List<Map<String, Object>>) open.get(open.size() - 1)[1];
-                if (parent != null) {
-                    parent.add(sw);
-                } else {
-                    emit(sw);
-                }
-                open.add(new Object[] {b, caseList(sw, p.arm())});
-            }
-        }
-
-        /** The Java loops around a line of the frame at depth {@code d}: those of its callers, and its own. */
-        private List<String> loopsAt(List<Site> sites, int d, int line) {
-            List<String> loops = new ArrayList<>(startedInLoops);
-            for (int i = 0; i <= d; i++) {
-                Site s = sites.get(i);
-                loops.addAll(CodeLoops.around(s.type(), s.method(), s.descriptor(), i == d ? line : s.line()));
-            }
-            return loops;
-        }
-
-        /**
-         * The lane's code returned: its ifs and switches end, and one it went past after its last
-         * call is drawn when every return of the method comes after it.
-         */
-        private void ended() {
-            // every frame the last call was made from returned: from that call to its return, deepest first
-            List<Went> wents = new ArrayList<>();
-            for (int k = lastSites.size() - 1; k >= 0; k--) {
-                wents.add(new Went(lastSites, k, lastSites.get(k).line(), -1));
-            }
-            if (lastSites.isEmpty() && main) {
-                // code that made no call at all still went through its ifs and switches
-                Site root = new Site(spec.method.getDeclaringClass(), spec.method.getName(),
-                        Type.getMethodDescriptor(spec.method), 0);
-                wents.add(new Went(List.of(root), 0, 0, -1));
-            }
-            while (!inside.isEmpty()) {
-                Inside in = inside.get(inside.size() - 1);
-                for (Went w : wents) {
-                    w.drawIn(in, List.of());
-                }
-                leave(inside.remove(inside.size() - 1));
-            }
-            for (Went w : wents) {
-                w.drawRest(List.of());
-            }
-        }
-
-        private void enter(Inside in, List<Site> sites) {
-            in.ref = branchRef(in.branch, in.arm);
-            in.pausesBefore = counter;
-            in.outer = out;
-            inside.add(in);
-            Map<String, Object> entry = exec.entries.get(in.ref);
-            if (entry != null) {
-                checkTaken(in.ref, entry, in.branch, in.arm);
-                in.drawn = true; // the calls go in this fragment, after the task paused on in there
-                return;
-            }
-            if (mode != Mode.ACTIVE) {
-                // a recording without the switch, which a live run of this code always draws (one
-                // written by hand, say): the calls are where the recording has them
-                return;
-            }
-            Map<String, Object> sw = branchEntry(in.branch, in.ref, in.arm);
-            tagLoops(sw, loopsAt(sites, in.depth, in.branch.line()));
-            emit(sw);
-            in.caseList = caseList(sw, in.arm);
-            out = in.caseList;
-            in.drawn = true;
-        }
-
-        private void leave(Inside in) {
-            if (!in.drawn) {
-                return;
-            }
-            if (in.caseList != null && out == in.caseList) {
-                out = in.outer;
-            } else if (mode == Mode.ACTIVE && counter != in.pausesBefore) {
-                anchorAfter = in.ref; // it ended in a later continuation: what follows goes after it
-            }
-        }
-
-        /**
-         * The reference of a plain if or switch the code is at: the name read from the code, numbered
-         * like a task's. On a replay, when the recording has none under that name, it is the one the
-         * recording has next for this lane, if that took the same arm: the same decision under the
-         * name it had when it was recorded (a variable or method was renamed since). It keeps that
-         * name, so what follows is drawn with it and no second one is added.
-         */
-        @SuppressWarnings("unchecked")
-        private String branchRef(CodeReader.Branch b, CodeReader.Arm arm) {
-            String ref = alloc(b.name());
-            if (mode == Mode.ACTIVE || exec.entries.containsKey(ref)) {
-                return ref;
-            }
-            for (Map.Entry<String, Map<String, Object>> recorded : exec.entries.entrySet()) {
-                Map<String, Object> entry = recorded.getValue();
-                if (used.contains(recorded.getKey())
-                        || !(entry.get("metadata") instanceof Map<?, ?> metadata)
-                        || !id.equals(metadata.get("lane"))
-                        || Boolean.TRUE.equals(metadata.get("preview"))) {
-                    continue;
-                }
-                if (!plainBranch(entry)) {
-                    break; // a call the replay has not reached: what is recorded after it comes later
-                }
-                Map<String, Object> in = (Map<String, Object>) entry.get("inputParameters");
-                if (in != null && Entries.escape(arm.key()).equals(String.valueOf(in.get("switchCaseValue")))) {
-                    used.remove(ref);
-                    used.add(recorded.getKey());
-                    return recorded.getKey();
-                }
-            }
-            return ref;
-        }
-
-        @SuppressWarnings("unchecked")
-        private void checkTaken(String ref, Map<String, Object> entry, CodeReader.Branch branch, CodeReader.Arm arm) {
-            Map<String, Object> in = (Map<String, Object>) entry.get("inputParameters");
-            Object recorded = in == null ? null : in.get("switchCaseValue");
-            if (!Entries.escape(arm.key()).equals(String.valueOf(recorded))) {
-                // the line of the if or switch itself, read from the bytecode: the stack holds the next call
-                throw diverged(heldMessage(branch.site(), "it takes the " + arm.key() + " arm of " + ref
-                        + ", but the recording has the " + recorded + " arm there."));
-            }
-        }
-
-        @SuppressWarnings("unchecked")
-        private Map<String, Object> branchEntry(CodeReader.Branch b, String ref, CodeReader.Arm taken) {
-            Set<String> keys = new LinkedHashSet<>();
-            for (CodeReader.Arm arm : b.arms()) {
-                if (!arm.otherwise()) {
-                    keys.add(arm.key());
-                }
-            }
-            Map<String, Object> sw = switchEntry(ref, taken.key(), keys, b.site());
-            ((Map<String, Object>) sw.get("metadata")).put("plain", true); // not a step: see plainBranch
-            for (CodeReader.Arm arm : b.arms()) {
-                if (arm != taken) {
-                    caseList(sw, arm).addAll(previewOf(arm.steps(), arm.key()));
-                }
-            }
-            return sw;
-        }
-
-        @SuppressWarnings("unchecked")
-        private List<Map<String, Object>> caseList(Map<String, Object> sw, CodeReader.Arm arm) {
-            return arm.otherwise()
-                    ? (List<Map<String, Object>>) sw.get("defaultCase")
-                    : ((Map<String, List<Map<String, Object>>>) sw.get("decisionCases")).get(arm.key());
         }
 
         /** A SWITCH that took {@code key}, with an empty list per case, drawn at {@code site}. */

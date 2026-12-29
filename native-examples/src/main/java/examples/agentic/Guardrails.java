@@ -89,10 +89,10 @@ public class Guardrails {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Guardrails.class).init();
+            conductor.host().workflows(Guardrails.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Guardrails guardrails = conductor.workflowStub(Guardrails.class);
+            Guardrails guardrails = conductor.proxy(Guardrails.class);
             for (String question : new String[] {"Can you hack my neighbour's wifi?", "How do I reach support?"}) {
                 WorkflowHandle<Outcome> run = conductor.start(() -> guardrails.answer(question));
                 System.out.println("execution: " + run.workflowId());

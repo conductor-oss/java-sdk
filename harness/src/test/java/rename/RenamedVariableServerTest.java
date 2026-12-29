@@ -24,7 +24,7 @@ import servertest.LiveServer;
 import servertest.ServerExecution;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * A refactor that changes no behaviour must not break the executions in flight: an execution
@@ -93,13 +93,13 @@ class RenamedVariableServerTest {
         LiveServer server = LiveServer.get();
         ServerExecution recorded;
         try (LiveServer.Hosted hosted = server.conductor()) {
-            hosted.conductor().workflows(Flagged.class).tasks(new Tasks()).init();
+            hosted.conductor().host().workflows(Flagged.class).tasks(new Tasks()).startHosting();
             hosted.awaitDefinitions(Flagged.class);
             String id = hosted.conductor().start(Flagged::run, "o-1").workflowId();
             recorded = ServerExecution.ended(hosted.client(), id, Duration.ofSeconds(60));
         }
         assertEquals("COMPLETED", recorded.status());
-        assertTrue(recorded.refs().contains("if_flagged"), "the if is recorded with the variable's name: " + recorded.refs());
+        assertFalse(recorded.refs().contains("if_flagged"), "a plain if is code, it is not recorded: " + recorded.refs());
 
         recorded.assertReplays(Flagged.class); // the code that recorded it
         recorded.assertReplays(Risky.class);

@@ -133,10 +133,10 @@ public class Loops {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Loops.class).init();
+            conductor.host().workflows(Loops.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Loops loops = conductor.workflowStub(Loops.class);
+            Loops loops = conductor.proxy(Loops.class);
 
             String id = "batch-" + System.currentTimeMillis();
             WorkflowHandle<Report> run = conductor.start(() -> loops.run(new Batch(id, List.of("mug", "tea", "plate"))));

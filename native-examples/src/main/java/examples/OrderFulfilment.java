@@ -96,10 +96,10 @@ public class OrderFulfilment {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(OrderFulfilment.class).init();
+            conductor.host().workflows(OrderFulfilment.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            OrderFulfilment orderFulfilment = conductor.workflowStub(OrderFulfilment.class);
+            OrderFulfilment orderFulfilment = conductor.proxy(OrderFulfilment.class);
             WorkflowHandle<Shipment> run = conductor.start(() -> orderFulfilment.fulfil(new Order("o-1", "mug", 2, true)));
             System.out.println("execution: " + run.workflowId() + " (it sleeps a day before it ends)");
         } finally {

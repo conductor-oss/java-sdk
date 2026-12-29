@@ -42,7 +42,7 @@ import static org.conductoross.conductor.sdk.Conductor.llm;
  * <pre>
  *   Tool.of(SupportAgent::orderStatus, "...")   a @WorkerTask method as a tool: its name, and the
  *                                        JSON Schema of its parameters, read from the method
- *   llm(ref)...tools(TOOLS).reply()      the model's reply: its text, or the tools it asks for
+ *   llm(ref)...tools(TOOLS).send()       the model's reply: its text, or the tools it asks for
  *   reply.wantsTools(), toolCalls()      what it asks for; call.run() runs one, as its task
  *   Message.toolCalls(reply)             the turn of the model's request, and
  *   Message.toolResult(call, output)     a turn per answer, sent back with the conversation
@@ -88,7 +88,7 @@ public class SupportAgent {
                     .messages(conversation)
                     .tools(TOOLS)
                     .maxTokens(500)
-                    .reply();
+                    .send();
             tokens += reply.totalTokens();
             if (!reply.wantsTools()) {
                 return new Answer(reply.text(), used, step, tokens);
@@ -108,10 +108,10 @@ public class SupportAgent {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(SupportAgent.class).init();
+            conductor.host().workflows(SupportAgent.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            SupportAgent supportAgent = conductor.workflowStub(SupportAgent.class);
+            SupportAgent supportAgent = conductor.proxy(SupportAgent.class);
             Question question = new Question("ana", "Where is order 1042? It arrived broken, I want a refund.");
             WorkflowHandle<Answer> run = conductor.start(() -> supportAgent.answer(question));
             System.out.println("execution: " + run.workflowId());

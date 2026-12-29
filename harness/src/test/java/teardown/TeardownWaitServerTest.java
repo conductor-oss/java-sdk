@@ -45,7 +45,7 @@ class TeardownWaitServerTest {
     @BeforeAll
     static void host() {
         hosted = LiveServer.get().conductor();
-        hosted.conductor().workflows(TeardownWait.class).init();
+        hosted.conductor().host().workflows(TeardownWait.class).startHosting();
         hosted.awaitDefinitions(TeardownWait.class);
     }
 

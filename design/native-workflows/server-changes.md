@@ -129,7 +129,7 @@ type, continuations applied, bootstrap state while pending, handler run). A run 
 `reasonForIncompletion` starts with `diverged: `; the held step sits after the task whose marker
 is leased. There are
 no hidden tasks to fold. `metadata.site = "Class.method:line"` on every entry gives the source
-line. A SWITCH emitted by `switchOn` or drawn for a plain if or switch uses the evaluator
+line. A SWITCH emitted by `switchOn` (a plain if or switch is code and emits none) uses the evaluator
 `native-code`, which reads the case the code took from `switchCaseValue`; `SwitchTaskMapper`
 records `selectedCase` and `evaluationResult`;
 `ui-next`'s switch mapper (`src/components/features/flow/nodes/mapper/switch.ts`) draws every
@@ -137,6 +137,18 @@ records `selectedCase` and `evaluationResult`;
 preview entries the SDK puts in untaken cases (`metadata.preview: true`, `<base>_if_<key>`) are
 ordinary definition entries to the server, validated like any other and never scheduled; neither
 the server nor `ui-next` reads `metadata.preview`.
+
+The execution diagram is drawn from the run list, the execution's own `workflowDefinition.tasks`,
+with the standard diagram code. When the execution is fetched, `ui-next` puts each run of a loop
+of the code (`metadata.loops`, from `doWhile` or a `forEach` whose body is code; one run per pass
+of the loop around it when loops nest) in a `DO_WHILE`, gives each of its tasks the run as its
+`parentTaskReferenceName` and the iteration its `metadata.passes` gives, and adds a `DO_WHILE`
+task for the run, with an iteration per pass (per item, `metadata.loopItems`, for a `forEach`).
+A `DO_WHILE` whose tasks name it as their parent draws, in the iteration selected, only the tasks
+that ran in it. The server sets no parent on these tasks, since the chat-completion mappers read
+an LLM task's parent as the source of its conversation history. `metadata.native.graph` is not
+read by the UI. Past that one step at fetch (`nativeGraph.ts`), the execution is drawn by the
+same code as any other.
 
 ### B6. Per-execution time scale for WAIT (removed)
 

@@ -342,7 +342,7 @@ class ConformanceTest {
         assertEquals(List.of("ta", "tb", "fork", "fork_join"), run.ranTasks());
     }
 
-    // A server adds a JOIN fork_wait when the joined lane is still running after its fork went on,
+    // A server adds a JOIN, join, when the joined lane is still running after its fork went on,
     // which depends on timing; in memory each lane has run to its end when it is joined.
     @Test
     void waitLater() {

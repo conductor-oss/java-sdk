@@ -107,7 +107,7 @@ class ConductorWorkflowStubAutoConfigurationTest {
     static class OwnStub {
         @Bean
         PlainFlow plainFlow(Conductor conductor) {
-            return conductor.workflowStub(PlainFlow.class, Duration.ofMillis(1));
+            return conductor.proxy(PlainFlow.class, Duration.ofMillis(1));
         }
     }
 
@@ -123,7 +123,7 @@ class ConductorWorkflowStubAutoConfigurationTest {
         // hosted by another process, which registered it: init() returns before it has, and only a
         // start of the same Conductor waits for that
         server.conductor().register(PlainFlow.class);
-        server.conductor().workflows(PlainFlow.class).init();
+        server.conductor().host().workflows(PlainFlow.class).startHosting();
         runner().withPropertyValues("conductor.workflows.enabled=false").run(context -> {
             assertThat(context).doesNotHaveBean(ConductorWorkflowHost.class);
             assertThat(stub(context, PlainFlow.class).run("a")).isEqualTo("plain a");

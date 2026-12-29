@@ -111,10 +111,10 @@ public class SupportTicket {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(SupportTicket.class).init();
+            conductor.host().workflows(SupportTicket.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            SupportTicket supportTicket = conductor.workflowStub(SupportTicket.class);
+            SupportTicket supportTicket = conductor.proxy(SupportTicket.class);
 
             String message = args.length > 0 ? args[0] : "I was charged twice for order 1042, please refund one.";
             Ticket ticket = new Ticket("T-1", "ana", message, System.getenv().getOrDefault("AGENT_URL", "http://localhost:8765"));

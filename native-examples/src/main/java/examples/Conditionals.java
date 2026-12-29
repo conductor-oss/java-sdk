@@ -97,10 +97,10 @@ public class Conditionals {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Conditionals.class).init();
+            conductor.host().workflows(Conditionals.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Conditionals conditionals = conductor.workflowStub(Conditionals.class);
+            Conditionals conditionals = conductor.proxy(Conditionals.class);
 
             for (Order order : List.of(
                     new Order("A-1", Region.EU, 2, true),

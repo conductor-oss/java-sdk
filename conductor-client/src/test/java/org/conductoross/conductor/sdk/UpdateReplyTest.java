@@ -121,7 +121,7 @@ class UpdateReplyTest {
         task.setContinuation(marker);
         task.setInputData(Map.of("messages", List.of(Map.of("id", "q-1", "payload", posted.get()))));
 
-        TaskResult result = conductor.workflows(Orders.class).process("update_reply_test.v1.code", task);
+        TaskResult result = conductor.host().workflows(Orders.class).process("update_reply_test.v1.code", task);
 
         assertEquals(TaskResult.Status.COMPLETED, result.getStatus());
         replies.set(result.getOutputData().get("replies")); // the server keeps them with the execution

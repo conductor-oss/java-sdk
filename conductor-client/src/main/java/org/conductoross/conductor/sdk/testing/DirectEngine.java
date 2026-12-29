@@ -223,6 +223,15 @@ final class DirectEngine implements Engine {
      * {@link TaskFailure} of the parent's SUB_WORKFLOW task, FAILED, with the child's reason.
      */
     private Object child(Command cmd, String ref) {
+        if (cmd.childMethod == null) {
+            // a child by name or by a definition the code built: no workflow code here to run
+            DurableTestEnvironment.Answer a = answer("child:", cmd, ref);
+            if (a == null || a.failure != null) {
+                throw new TaskFailure(ref, "FAILED", a == null
+                        ? "no child stub for " + ref + "; give one with env.child(\"" + cmd.ref() + "\")" : a.failure);
+            }
+            return a.value;
+        }
         try {
             return env.runChild(cmd.childMethod, cmd.childArgs);
         } catch (DurableTestEnvironment.SetupError e) {

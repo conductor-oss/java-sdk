@@ -53,10 +53,10 @@ public class RepeatUntilOutputParam {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Report.class).init();
+            conductor.host().workflows(Report.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Report report = conductor.workflowStub(Report.class);
+            Report report = conductor.proxy(Report.class);
             WorkflowHandle<Integer> run = conductor.start(() -> report.waitForReport("sales"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("checks:    " + run.result(Duration.ofSeconds(60)));

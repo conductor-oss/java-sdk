@@ -117,7 +117,7 @@ class WorkflowHandleQueryTest {
     @Test
     void aQueryOnAClassHostedWithAFactoryUsesTheFactory() {
         execution("RUNNING", "[\"dep-1\",\"dep-2\"]");
-        conductor.workflows(Configured.class, () -> new Configured("EUR")); // hosted, not started
+        conductor.host().workflows(Configured.class, () -> new Configured("EUR")); // hosted, not started
         assertEquals("2 EUR", conductor.attach(Configured::run, "wf-1").query(Configured::total));
     }
 

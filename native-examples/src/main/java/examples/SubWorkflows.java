@@ -127,10 +127,10 @@ public class SubWorkflows {
     public static void main(String[] args) throws InterruptedException {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(SubWorkflows.class, Payment.class, Shipping.class, Receipt.class).init();
+            conductor.host().workflows(SubWorkflows.class, Payment.class, Shipping.class, Receipt.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            SubWorkflows subWorkflows = conductor.workflowStub(SubWorkflows.class);
+            SubWorkflows subWorkflows = conductor.proxy(SubWorkflows.class);
 
             WorkflowHandle<Done> run = conductor.start(() -> subWorkflows.fulfil(new Order("A-1", 4250, List.of("box 1", "box 2"))));
             System.out.println("execution: " + run.workflowId());

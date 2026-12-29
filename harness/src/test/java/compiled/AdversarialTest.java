@@ -114,20 +114,20 @@ class AdversarialTest {
         Class<?>[] hostedTypes = compiling.toArray(Class<?>[]::new);
         hosted = LiveServer.get().conductor();
         conductor = hosted.conductor();
-        conductor.workflows(hostedTypes)
+        conductor.host().workflows(hostedTypes)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
                 .tasks(new AdversarialFixtures.Tasks())
-                .init();
+                .startHosting();
         hosted.awaitDefinitions(hostedTypes);
         // the application fills its configuration once the host has started
         AdversarialFixtures.StaticConfig.FLAGS.put("mode", "fast");
         // the workflows whose compiled definition the server refuses, hosted with compiling off: both
         // methods then run natively, which shows the code itself runs
         nativeOnly = LiveServer.get().conductor();
-        nativeOnly.conductor().workflows(REFUSED_BY_SERVER)
+        nativeOnly.conductor().host().workflows(REFUSED_BY_SERVER)
                 .settings(key -> key.endsWith(".compiled") ? "false" : key.endsWith(".threadCount") ? "4" : System.getProperty(key))
                 .tasks(new AdversarialFixtures.Tasks(), new AdversarialFixtures.DotTasks())
-                .init();
+                .startHosting();
         nativeOnly.awaitDefinitions(REFUSED_BY_SERVER);
     }
 

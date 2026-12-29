@@ -37,12 +37,14 @@ import static org.conductoross.conductor.sdk.Conductor.workflowId;
  *
  * <pre>
  *   plain Java                          the code runs the loop; each call is a task of its own. The
- *   while, do-while, for, for-each,     diagram draws a loop around the calls inside it, named after
- *   break, continue                     the class and line (LoopShapes_loop_104), one pass per round.
+ *   while, do-while, for, for-each,     loop is code: the execution shows the calls of every round,
+ *   break, continue                     in order, with no loop around them.
  *
  *   doWhile(name, body, condition)      the code runs the loop too, as a Java do-while: the body,
- *                                       then again while the condition holds. The diagram draws it
- *                                       under the name you give. Body and condition may call tasks.
+ *                                       then again while the condition holds. The diagram draws a
+ *                                       DO_WHILE under the name you give, an iteration per round
+ *                                       showing the calls that round made. Body and condition may
+ *                                       call tasks.
  *                                       The body always runs once: a loop that may run zero times
  *                                       stays a plain while.
  *

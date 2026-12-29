@@ -300,15 +300,11 @@ class MethodRefDrawingTest {
 
     @SuppressWarnings("unchecked")
     @Test
-    void aTaskMethodReferenceDoWhileInAJavaLoopIsInsideItLikeALambda() {
+    void aTaskMethodReferenceDoWhileInAJavaLoopIsInTheDoWhileOnlyLikeALambda() {
         List<String> lambda = (List<String>) metadata(fragment(InForLambda.class).get(0)).get("loops");
         List<String> ref = (List<String>) metadata(fragment(InForRef.class).get(0)).get("loops");
-        assertEquals(2, lambda.size(), lambda.toString());
-        assertTrue(lambda.get(0).startsWith("InForLambda_loop_"), lambda.get(0));
-        assertEquals("poll", lambda.get(1));
-        assertEquals(2, ref.size(), ref.toString());
-        assertTrue(ref.get(0).startsWith("InForRef_loop_"), ref.get(0));
-        assertEquals("poll", ref.get(1));
+        assertEquals(List.of("poll"), lambda, "the Java loop is code");
+        assertEquals(lambda, ref);
     }
 
     @Test

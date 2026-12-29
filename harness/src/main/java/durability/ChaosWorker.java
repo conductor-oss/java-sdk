@@ -25,11 +25,11 @@ public class ChaosWorker {
 
     public static void main(String[] args) throws InterruptedException {
         Conductor conductor = Conductor.of(ConductorClient.fromEnvironment());
-        Workers host = conductor.tasks();
+        Workers host = conductor.host().tasks();
         for (String name : System.getenv().getOrDefault("CHAOS_SUITES", "branches,conformance").split(",")) {
             ChaosSuite.named(name.trim()).host(host);
         }
-        host.init();
+        host.startHosting();
         System.out.println("chaos worker started");
         Thread.currentThread().join();
     }

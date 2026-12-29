@@ -123,7 +123,7 @@ class SameLineAfterGlueDecisionTest {
         hosted = LiveServer.get().conductor();
         conductor = hosted.conductor();
         Class<?>[] types = {Nested.class, SplitLines.class, NoGlueBefore.class};
-        conductor.workflows(types).tasks(new Tasks()).init();
+        conductor.host().workflows(types).tasks(new Tasks()).startHosting();
         hosted.awaitDefinitions(types);
     }
 

@@ -153,21 +153,16 @@ class FutureGetFollowTest {
     }
 
     @Test
-    void aJoinInsideAnIfWaitsInsideItsCase() {
+    void aJoinInsideAnIfIsTheNextEntryTheIfIsCode() {
         List<Map<String, Object>> fragment = secondFragment(ByJoin.class);
-        assertEquals(List.of("if_express"), refs(fragment), String.valueOf(fragment));
-        Map<String, List<Map<String, Object>>> cases =
-                (Map<String, List<Map<String, Object>>>) fragment.get(0).get("decisionCases");
-        assertEquals(List.of("fork_wait"), refs(cases.get("true")));
+        assertEquals(List.of("join"), refs(fragment), String.valueOf(fragment));
+        assertEquals("JOIN", fragment.get(0).get("type"));
     }
 
     @Test
-    void aGetInsideAnIfWaitsInsideItsCaseAsAJoinDoes() {
+    void aGetInsideAnIfIsAJoinAsAJoinIs() {
         List<Map<String, Object>> fragment = secondFragment(ByGet.class);
-        assertEquals(List.of("if_express"), refs(fragment), String.valueOf(fragment));
-        Map<String, List<Map<String, Object>>> cases =
-                (Map<String, List<Map<String, Object>>>) fragment.get(0).get("decisionCases");
-        assertEquals(List.of("fork_wait"), refs(cases.get("true")));
-        assertEquals("JOIN", cases.get("true").get(0).get("type"));
+        assertEquals(List.of("join"), refs(fragment), String.valueOf(fragment));
+        assertEquals("JOIN", fragment.get(0).get("type"));
     }
 }

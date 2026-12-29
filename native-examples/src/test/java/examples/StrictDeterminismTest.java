@@ -39,7 +39,7 @@ class StrictDeterminismTest {
 
     /** Workers that are never started against a server: the check runs before anything is sent. */
     private static Workers workers(Conductor conductor, Class<?> workflow) {
-        return conductor.workflows(workflow).settings(STRICT::get);
+        return conductor.host().workflows(workflow).settings(STRICT::get);
     }
 
     private static ConductorClient nowhere() {
@@ -51,7 +51,7 @@ class StrictDeterminismTest {
         ConductorClient client = nowhere();
         try (Conductor conductor = Conductor.of(client)) {
             NonDeterminismException refused = assertThrows(NonDeterminismException.class,
-                    () -> workers(conductor, RandomCoupon.class).init());
+                    () -> workers(conductor, RandomCoupon.class).startHosting());
 
             String message = refused.getMessage();
             assertTrue(message.startsWith("Workflow random_coupon cannot be hosted: 3 places in its code are not deterministic."), message);
@@ -71,7 +71,7 @@ class StrictDeterminismTest {
         ConductorClient client = nowhere();
         try (Conductor conductor = Conductor.of(client)) {
             // no server here: the definitions are registered in the background, retried until one answers
-            workers(conductor, RecordedCoupon.class).init().close();
+            workers(conductor, RecordedCoupon.class).startHosting().close();
         } finally {
             client.shutdown();
         }

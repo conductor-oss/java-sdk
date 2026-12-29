@@ -22,6 +22,7 @@ import java.util.function.ToIntFunction;
 import java.util.function.ToLongFunction;
 
 import org.conductoross.conductor.sdk.internal.Entries;
+import org.conductoross.conductor.sdk.internal.GraphShape;
 import org.conductoross.conductor.sdk.internal.Json;
 import org.conductoross.conductor.sdk.internal.JsonSchemas;
 import org.conductoross.conductor.sdk.internal.MethodRefs;
@@ -304,7 +305,8 @@ final class Registration {
         // execution's own copy of the tasks starts empty and grows with what the code calls.
         List<Map<String, Object>> discovered;
         try {
-            discovered = discover ? Replayer.discover(spec) : List.of();
+            // in the shape of any definition: what the execution diagram draws
+            discovered = discover ? GraphShape.withLoops(Replayer.discover(spec)) : List.of();
             if (discover) {
                 // kept by each execution as it started, to tell later that the code has changed
                 StartedDefinition.put(nativeMeta, discovered);

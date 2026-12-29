@@ -20,7 +20,6 @@ import org.conductoross.conductor.sdk.internal.CodeLoops;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Lives outside the SDK's packages: the stack is read for user code only. */
@@ -36,14 +35,17 @@ class CodeLoopsTest {
     }
 
     @Test
-    void forWhileAndDoWhileAreLoops() throws Exception {
-        onOwnThread(CodeLoopsTest::forWhileAndDoWhileAreLoopsBody);
+    void javaLoopsAreCodeAndNameNoLoop() throws Exception {
+        onOwnThread(CodeLoopsTest::javaLoopsAreCodeAndNameNoLoopBody);
     }
 
-    private static void forWhileAndDoWhileAreLoopsBody() {
+    private static void javaLoopsAreCodeAndNameNoLoopBody() {
         List<List<String>> seen = new ArrayList<>();
         for (int i = 0; i < 1; i++) {
             seen.add(CodeLoops.here());
+            for (int j = 0; j < 1; j++) {
+                seen.add(CodeLoops.here());
+            }
         }
         int w = 0;
         while (w < 1) {
@@ -56,10 +58,14 @@ class CodeLoopsTest {
             d++;
         } while (d < 1);
         for (String ignored : List.of("x")) {
-            seen.add(CodeLoops.here());
+            Supplier<List<String>> body = CodeLoops::here;
+            seen.add(body.get());
+            seen.add(call(() -> CodeLoops.here()));
+            seen.add(helper());
+            seen.add(helperWithLoop());
         }
-        seen.forEach(path -> assertEquals(1, path.size(), path.toString()));
-        assertEquals(4, seen.stream().distinct().count(), "each loop has its own name");
+        assertEquals(8, seen.size());
+        seen.forEach(path -> assertTrue(path.isEmpty(), path.toString()));
     }
 
     @Test
@@ -81,58 +87,6 @@ class CodeLoopsTest {
             default -> CodeLoops.here();
         };
         return List.of(before, inCase);
-    }
-
-    @Test
-    void nestedLoopsAreListedOutermostFirst() throws Exception {
-        onOwnThread(CodeLoopsTest::nestedLoopsAreListedOutermostFirstBody);
-    }
-
-    private static void nestedLoopsAreListedOutermostFirstBody() {
-        List<String> outerOnly = null;
-        List<String> both = null;
-        for (int i = 0; i < 1; i++) {
-            outerOnly = CodeLoops.here();
-            for (int j = 0; j < 1; j++) {
-                both = CodeLoops.here();
-            }
-        }
-        assertEquals(1, outerOnly.size());
-        assertEquals(2, both.size());
-        assertEquals(outerOnly.get(0), both.get(0));
-        assertNotEquals(both.get(0), both.get(1));
-    }
-
-    @Test
-    void aLoopIsSeenThroughALambdaAndAHelperMethod() throws Exception {
-        onOwnThread(CodeLoopsTest::aLoopIsSeenThroughALambdaAndAHelperMethodBody);
-    }
-
-    private static void aLoopIsSeenThroughALambdaAndAHelperMethodBody() {
-        List<String> viaLambda = null;
-        List<String> viaHelper = null;
-        for (int i = 0; i < 1; i++) {
-            Supplier<List<String>> body = CodeLoops::here;
-            viaLambda = call(() -> CodeLoops.here());
-            viaHelper = helper();
-            assertEquals(1, body.get().size());
-        }
-        assertEquals(1, viaLambda.size());
-        assertEquals(1, viaHelper.size());
-    }
-
-    @Test
-    void aLoopInAHelperIsInsideTheLoopThatCalledIt() throws Exception {
-        onOwnThread(CodeLoopsTest::aLoopInAHelperIsInsideTheLoopThatCalledItBody);
-    }
-
-    private static void aLoopInAHelperIsInsideTheLoopThatCalledItBody() {
-        List<String> path = null;
-        for (int i = 0; i < 1; i++) {
-            path = helperWithLoop();
-        }
-        assertEquals(2, path.size());
-        assertNotEquals(path.get(0), path.get(1));
     }
 
     /** Like a lane, on a thread whose stack holds only this code, not the test framework's loops. */

@@ -42,7 +42,7 @@ class AgentsServerTest {
     @SuppressWarnings("unchecked")
     void agentsAgainstTheStub() throws Exception {
         try (LiveServer.Hosted hosted = LiveServer.get().conductor()) {
-            hosted.conductor().workflows(Agents.class).init();
+            hosted.conductor().host().workflows(Agents.class).startHosting();
             hosted.awaitDefinitions(Agents.class);
             String id = "T-" + System.nanoTime() % 100000;
             WorkflowHandle<List<String>> run =

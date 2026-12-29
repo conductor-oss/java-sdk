@@ -123,10 +123,10 @@ public class ErrorHandling {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(ErrorHandling.class).init();
+            conductor.host().workflows(ErrorHandling.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            ErrorHandling errorHandling = conductor.workflowStub(ErrorHandling.class);
+            ErrorHandling errorHandling = conductor.proxy(ErrorHandling.class);
             String stamp = String.valueOf(System.currentTimeMillis());
 
             WorkflowHandle<List<String>> booked = conductor.start(() -> errorHandling.book(new Trip("ok-" + stamp, 45_000)));

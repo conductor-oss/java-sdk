@@ -104,10 +104,10 @@ public class Parallel {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Parallel.class).init();
+            conductor.host().workflows(Parallel.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Parallel parallel = conductor.workflowStub(Parallel.class);
+            Parallel parallel = conductor.proxy(Parallel.class);
 
             Order order = new Order("A-1", 3, List.of("dhl", "ups", "fedex", "local post"));
             WorkflowHandle<Checked> run = conductor.start(() -> parallel.check(order));

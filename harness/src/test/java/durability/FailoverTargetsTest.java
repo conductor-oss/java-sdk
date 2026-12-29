@@ -64,8 +64,6 @@ class FailoverTargetsTest {
     @Test
     void eachTargetIsReadFromTheTaskInFlight() {
         assertEquals(Set.of("long-task"), featuresOf(task("slow_step", "slow_step", "IN_PROGRESS", Map.of())));
-        assertEquals(Set.of("java-loop"), featuresOf(task("step", "step_3", "SCHEDULED",
-                Map.of("loops", List.of("KitchenSinkWorkflow_loop_343")))));
         assertEquals(Set.of("doWhile"), featuresOf(task("label_item", "label_item_9", "SCHEDULED",
                 Map.of("loops", List.of("label_rounds")))));
         assertEquals(Set.of("server-loop"), featuresOf(task("DO_WHILE", "poll", "IN_PROGRESS", Map.of())));

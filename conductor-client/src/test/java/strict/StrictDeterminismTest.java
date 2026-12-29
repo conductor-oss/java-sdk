@@ -212,7 +212,7 @@ class StrictDeterminismTest {
     @Test
     void byDefaultTheWorkflowIsHostedAndEachPlaceIsAWarning() throws Exception {
         int before = server.getRequestCount();
-        Workers host = conductor.workflows(Raw.class, Clean.class).settings(settings::get).init();
+        Workers host = conductor.host().workflows(Raw.class, Clean.class).settings(settings::get).startHosting();
         try {
             assertTrue(heardFromWithin(before, 5000), "the workers registered and polled");
             List<String> warnings = logged(Level.WARN);
@@ -232,7 +232,7 @@ class StrictDeterminismTest {
         settings.put("conductor.workflow.all.strictDeterminism", "true");
         int before = server.getRequestCount();
         NonDeterminismException e = assertThrows(NonDeterminismException.class,
-                () -> conductor.workflows(Raw.class, Clean.class).settings(settings::get).init());
+                () -> conductor.host().workflows(Raw.class, Clean.class).settings(settings::get).startHosting());
 
         String message = e.getMessage();
         assertTrue(message.startsWith("Workflow sd_raw cannot be hosted: 5 places in its code are not deterministic."), message);
@@ -253,7 +253,7 @@ class StrictDeterminismTest {
         settings.put("conductor.workflow.all.strictDeterminism", "true");
         settings.put("conductor.workflow.sd_raw.strictDeterminism", "false");
         int before = server.getRequestCount();
-        Workers host = conductor.workflows(Raw.class, Clean.class).settings(settings::get).init();
+        Workers host = conductor.host().workflows(Raw.class, Clean.class).settings(settings::get).startHosting();
         try {
             assertTrue(heardFromWithin(before, 5000), "the workers registered and polled");
             assertEquals(5, logged(Level.WARN).size(), logged(Level.WARN).toString());
@@ -264,14 +264,14 @@ class StrictDeterminismTest {
         settings.clear();
         settings.put("conductor.workflow.sd_raw.strictDeterminism", "true");
         assertThrows(NonDeterminismException.class,
-                () -> conductor.workflows(Raw.class, Clean.class).settings(settings::get).init());
+                () -> conductor.host().workflows(Raw.class, Clean.class).settings(settings::get).startHosting());
     }
 
     @Test
     void aWorkflowWithNothingToReportStartsUnderTheFlag() throws Exception {
         settings.put("conductor.workflow.all.strictDeterminism", "true");
         int before = server.getRequestCount();
-        Workers host = conductor.workflows(Clean.class).settings(settings::get).init();
+        Workers host = conductor.host().workflows(Clean.class).settings(settings::get).startHosting();
         try {
             assertTrue(heardFromWithin(before, 5000), "the workers registered and polled");
             assertEquals(List.of(), logged(Level.WARN));

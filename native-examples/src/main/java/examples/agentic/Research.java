@@ -74,10 +74,10 @@ public class Research {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(Research.class).init();
+            conductor.host().workflows(Research.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            Research research = conductor.workflowStub(Research.class);
+            Research research = conductor.proxy(Research.class);
             WorkflowHandle<Report> run = conductor.start(() -> research.research("durable execution"));
             System.out.println("execution: " + run.workflowId());
             System.out.println("result:    " + run.result(Duration.ofSeconds(60)));

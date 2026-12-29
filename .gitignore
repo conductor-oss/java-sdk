@@ -21,3 +21,7 @@ e2e/release/dist/
 native-examples/parity/
 native-examples/src/main/java/parity/
 native-examples/src/main/resources/parity/
+
+# Python bytecode (the examples' stubs)
+__pycache__/
+*.pyc

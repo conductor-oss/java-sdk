@@ -100,10 +100,10 @@ public class LoanDecision {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         try (Conductor conductor = Conductor.of(client)) {
-            conductor.workflows(LoanDecision.class).init();
+            conductor.host().workflows(LoanDecision.class).startHosting();
 
             // a stub: a call of its method runs the workflow on Conductor, not here
-            LoanDecision loanDecision = conductor.workflowStub(LoanDecision.class);
+            LoanDecision loanDecision = conductor.proxy(LoanDecision.class);
             // the graph the server runs: the steps at the top level
             Map<String, Object> def = Conductor.definitions(LoanDecision.class).get(0);
             System.out.println("compiled into: " + ((List<Map<String, Object>>) def.get("tasks")).stream()

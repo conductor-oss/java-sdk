@@ -629,6 +629,17 @@ final class ServerEngine {
                 start(row);
                 Map<String, Object> param = e.get("subWorkflowParam") instanceof Map<?, ?> m
                         ? (Map<String, Object>) m : Map.of();
+                DurableTestEnvironment.Answer stub = answer("child:", row);
+                if (stub != null) {
+                    // a child that is not a workflow of this environment, answered as given
+                    end(run, row, stub.failure != null ? "FAILED" : "COMPLETED",
+                            stub.failure != null ? null : Json.encodeOutput(stub.value), stub.failure);
+                    break;
+                }
+                if (param.get("workflowDefinition") != null) {
+                    end(run, row, "FAILED", null, missing("child stub", "env.child(\"" + row.name + "\")", row));
+                    break;
+                }
                 try {
                     Run child = startRun(String.valueOf(param.get("name")),
                             param.get("version") instanceof Number v ? v.intValue() : null,

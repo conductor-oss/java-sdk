@@ -62,7 +62,7 @@ class HeldServerTest {
     private static LiveServer.Hosted host(LiveServer server, boolean bad) {
         Held.badBuild = bad;
         LiveServer.Hosted hosted = server.conductor();
-        hosted.conductor().workflows(Held.class).tasks(new Held.Tasks()).init();
+        hosted.conductor().host().workflows(Held.class).tasks(new Held.Tasks()).startHosting();
         return hosted.awaitDefinitions(Held.class);
     }
 

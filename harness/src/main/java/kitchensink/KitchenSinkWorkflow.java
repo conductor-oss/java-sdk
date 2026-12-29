@@ -80,13 +80,13 @@ import static org.conductoross.conductor.sdk.Conductor.workflowId;
  *
  * Section 1 mirrors rest/src/main/resources/kitchensink/kitchensink.json task for task, with the same
  * task names and reference names, so the two diagrams can be compared side by side. The decision is
- * a plain Java switch, so it is named after what it switches on (switch_oddEven, oddEvenDecision in
- * the JSON).
+ * a switchOn, switch_oddEven (oddEvenDecision in the JSON).
  * Section 2 adds what the JSON version has no equivalent for: timers and a polling loop in plain
  * loops, signals, updates, queries, human tasks, external callbacks, compensation and an LLM call.
  * Section 3 covers iteration, timers until an instant, MCP and A2A agents.
  * Section 4 composes the constructs inside each other: nested ifs and switches, ifs and forks in
- * loops, loops and sub workflows in forks, lanes started inside an if.
+ * loops, loops and sub workflows in forks, lanes started inside an if. Plain ifs, switches and loops
+ * are code: the execution shows the calls they made, in order.
  * Section 5 uses Conductor's own constructs for the same ideas: switchOn, doWhile, the loops the
  * server runs (forEach, repeatUntil), fanOut named after its call site, a workflow started by name,
  * random() and workflowId().
@@ -96,11 +96,10 @@ import static org.conductoross.conductor.sdk.Conductor.workflowId;
  *
  *   tasks.x(...)                     SIMPLE task, run by whichever worker polls that name
  *   task("name")...                  the same, when the name is only known at runtime
- *   if / switch                      a SWITCH when its arms call the server: every arm shows, and the
- *                                    one taken; named after what it decides on (if_odd, switch_lane)
- *   switchOn(name, value)            the same, named by the code
- *   for / while / do-while           plain loops; the diagram draws a loop around the calls inside
- *   doWhile(name, body, condition)   the same, named by the code
+ *   if / switch                      code: no task of its own; the calls of the arm taken, in order
+ *   switchOn(name, value)            a SWITCH: every case shows, and the one taken, named by the code
+ *   for / while / do-while           code: no task of its own; the calls of each pass, in order
+ *   doWhile(name, body, condition)   a loop the diagram draws as a DO_WHILE, an iteration per pass
  *   forEach, repeatUntil             loops the server runs: a DO_WHILE, the code wakes once
  *   async, fanOut, child, sleep,     server-side tasks: FORK_JOIN, FORK_JOIN_DYNAMIC, SUB_WORKFLOW, WAIT,
  *   http, human, ...                 HTTP, HUMAN, EVENT, START_WORKFLOW, LLM_*
@@ -187,35 +186,37 @@ public class KitchenSinkWorkflow {
                 .input("oddEven", stats.oddEven())
                 .as(OddEven.class);
 
-        // switch_oddEven (SWITCH): a plain Java switch whose cases call the server. The execution
-        // shows it as a SWITCH with every case and the one the value took; the taken case runs as
-        // ordinary code and its calls land inside that branch, the others show what they would call.
-        switch (oddEven.oddEven()) {
-            case "0" -> {
-                // task_4 (SIMPLE) decides what to fan out; fanout1 + join1 (FORK_JOIN_DYNAMIC + JOIN).
-                // A case may make several calls; fanOut runs in stages, one dynamic fork per stage.
-                FanoutPlan plan = tasks.task4(oddEven);
-                List<Map<String, Object>> results = fanOut("fanout1", plan.tasks(),
-                        t -> task(t.name()).input(t.input()).asMap());
-                notes.add("fanned out " + results.size() + " tasks");
-            }
-            case "1" -> {
-                // forkx + join2 (FORK_JOIN + JOIN). Each async block is a branch that runs on its own:
-                // the first child starts the moment task_10 finishes, whatever task_11 is doing.
-                // (Child refs derive as sub_flow_1 and sub_flow_1_2; the JSON calls them wf3 and wf4.)
-                Future<SubFlowResult> wf3 = async(() -> {
-                    tasks.task10();
-                    return child(SubFlow::run, new SubFlowInput(stats.mod(), stats.oddEven()));
-                });
-                Future<SubFlowResult> wf4 = async(() -> {
-                    tasks.task11();
-                    return child(SubFlow::run, new SubFlowInput(stats.mod(), stats.oddEven()));
-                });
-                join(wf3, wf4);
-                notes.add("sub flows: " + wf3.resultNow().task6() + " / " + wf4.resultNow().task6());
-            }
-            default -> throw new WorkflowFailedException("unexpected oddEven: " + oddEven.oddEven());
-        }
+        // switch_oddEven (SWITCH): the JSON kitchensink's oddEvenDecision, a switch the execution
+        // shows with every case and the one the value took. The taken case runs as ordinary code and
+        // its calls land inside that branch; the others show what they would call.
+        switchOn("switch_oddEven", oddEven.oddEven())
+                .when("0", () -> {
+                    // task_4 (SIMPLE) decides what to fan out; fanout1 + join1 (FORK_JOIN_DYNAMIC + JOIN).
+                    // A case may make several calls; fanOut runs in stages, one dynamic fork per stage.
+                    FanoutPlan plan = tasks.task4(oddEven);
+                    List<Map<String, Object>> results = fanOut("fanout1", plan.tasks(),
+                            t -> task(t.name()).input(t.input()).asMap());
+                    notes.add("fanned out " + results.size() + " tasks");
+                })
+                .when("1", () -> {
+                    // forkx + join2 (FORK_JOIN + JOIN). Each async block is a branch that runs on its own:
+                    // the first child starts the moment task_10 finishes, whatever task_11 is doing.
+                    // (Child refs derive as sub_flow_1 and sub_flow_1_2; the JSON calls them wf3 and wf4.)
+                    Future<SubFlowResult> wf3 = async(() -> {
+                        tasks.task10();
+                        return child(SubFlow::run, new SubFlowInput(stats.mod(), stats.oddEven()));
+                    });
+                    Future<SubFlowResult> wf4 = async(() -> {
+                        tasks.task11();
+                        return child(SubFlow::run, new SubFlowInput(stats.mod(), stats.oddEven()));
+                    });
+                    join(wf3, wf4);
+                    notes.add("sub flows: " + wf3.resultNow().task6() + " / " + wf4.resultNow().task6());
+                })
+                .otherwise(() -> {
+                    throw new WorkflowFailedException("unexpected oddEven: " + oddEven.oddEven());
+                })
+                .run();
 
         // get_es_1 (HTTP): runs on the server, no worker involved. Needs Elasticsearch on 9200,
         // as the JSON kitchensink does; without it the call fails and we carry on with empty lists.
@@ -343,8 +344,7 @@ public class KitchenSinkWorkflow {
         }
         composed.add(nested);
 
-        // while -> if: the diagram draws a loop around whatever a Java loop runs, and the if once
-        // per pass (if_pass, if_pass_2).
+        // while -> if: a Java loop is code: the execution shows the call each pass makes, in order.
         int pass = 1;
         while (pass <= 2) {
             if (pass % 2 == 1) {
@@ -456,7 +456,7 @@ public class KitchenSinkWorkflow {
             composed.add(result);
         }
 
-        // for -> for -> if: nested Java loops show one inside the other.
+        // for -> for -> if: nested Java loops, code: the calls of every pass, in order.
         for (int outer = 1; outer <= 2; outer++) {
             String prefix = "o" + outer;
             for (int inner = 1; inner <= 2; inner++) {

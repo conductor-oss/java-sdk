@@ -52,9 +52,9 @@ class DeterministicExamplesServerTest {
         conductor = hosted.conductor();
         Class<?>[] workflows = {LoanDecision.class, TicketTriage.class, InvoiceMatching.class, CustomerOnboarding.class,
             CustomerOnboarding.IdentityCheck.class, CustomerOnboarding.Provisioning.class, CustomerOnboarding.Welcome.class};
-        conductor.workflows(workflows)
+        conductor.host().workflows(workflows)
                 .settings(key -> key.endsWith(".threadCount") ? "4" : System.getProperty(key))
-                .init();
+                .startHosting();
         hosted.awaitDefinitions(workflows);
     }
 

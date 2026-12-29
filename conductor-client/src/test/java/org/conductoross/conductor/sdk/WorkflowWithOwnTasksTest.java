@@ -154,7 +154,7 @@ class WorkflowWithOwnTasksTest {
     @Test
     void theWorkflowSchedulesItsOwnTasks() {
         try (DurableTestEnvironment env = server().workflows(Transfer.class)) {
-            Transfer transfer = env.conductor().workflowStub(Transfer.class, WAIT);
+            Transfer transfer = env.conductor().proxy(Transfer.class, WAIT);
             assertEquals("txn-ada:5 audited ada", transfer.run("ada", 5));
             assertEquals(3, RAN.get());
         }
@@ -165,7 +165,7 @@ class WorkflowWithOwnTasksTest {
         try (DurableTestEnvironment env = server()
                 .setting("conductor.workflow.all.parkTimeout", "0") // nothing kept: each continuation replays
                 .workflows(Transfer.class)) {
-            assertEquals("txn-ada:5 audited ada", env.conductor().workflowStub(Transfer.class, WAIT).run("ada", 5));
+            assertEquals("txn-ada:5 audited ada", env.conductor().proxy(Transfer.class, WAIT).run("ada", 5));
             assertEquals(3, RAN.get());
         }
     }
@@ -173,7 +173,7 @@ class WorkflowWithOwnTasksTest {
     @Test
     void theTasksRunInParallelLanes() throws Exception {
         try (DurableTestEnvironment env = server().workflows(Transfer.class)) {
-            assertEquals("ada:1 ada:2", env.conductor().workflowStub(Transfer.class, WAIT).parallel("ada"));
+            assertEquals("ada:1 ada:2", env.conductor().proxy(Transfer.class, WAIT).parallel("ada"));
             assertEquals(2, RAN.get());
         }
     }
@@ -205,7 +205,7 @@ class WorkflowWithOwnTasksTest {
     @Test
     void ownTasksAndInjectedOnes() {
         try (DurableTestEnvironment env = server().workflows(Mixed.class).tasks(new Others())) {
-            assertEquals("mine other", env.conductor().workflowStub(Mixed.class, WAIT).run());
+            assertEquals("mine other", env.conductor().proxy(Mixed.class, WAIT).run());
             assertEquals(2, RAN.get());
         }
     }
@@ -233,8 +233,8 @@ class WorkflowWithOwnTasksTest {
     void aWorkflowStubIsNotATaskObject() {
         try (DurableTestEnvironment env = server().workflows(Transfer.class)) {
             Conductor conductor = env.conductor();
-            Transfer stub = conductor.workflowStub(Transfer.class);
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> conductor.tasks(stub))
+            Transfer stub = conductor.proxy(Transfer.class);
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> conductor.host().tasks(stub))
                     .getMessage().contains("new Transfer(...)"));
         }
     }
@@ -258,7 +258,7 @@ class WorkflowWithOwnTasksTest {
     @Test
     void aRegisteredInstanceRunsTheTasksInstead() {
         try (DurableTestEnvironment env = server().workflows(Transfer.class).tasks(new Rich())) {
-            assertEquals("txn-ada:1000 audited ada", env.conductor().workflowStub(Transfer.class, WAIT).run("ada", 5));
+            assertEquals("txn-ada:1000 audited ada", env.conductor().proxy(Transfer.class, WAIT).run("ada", 5));
         }
         try (DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(Transfer.class).tasks(new Rich())) {
             assertEquals("txn-ada:1000 audited ada", env.start(Transfer::run, "ada", 5).result());
@@ -268,7 +268,7 @@ class WorkflowWithOwnTasksTest {
     @Test
     void anotherClassRunsTheTaskItHasAndTheRestAreDiscovered() {
         try (DurableTestEnvironment env = server().workflows(Transfer.class).tasks(new Withdrawals())) {
-            assertEquals("txn-ada:7 audited ada", env.conductor().workflowStub(Transfer.class, WAIT).run("ada", 5));
+            assertEquals("txn-ada:7 audited ada", env.conductor().proxy(Transfer.class, WAIT).run("ada", 5));
             assertEquals(2, RAN.get());
         }
     }
@@ -287,7 +287,7 @@ class WorkflowWithOwnTasksTest {
     void discoveryCanBeTurnedOff() {
         try (DurableTestEnvironment env = server().workflows(Silent.class)) {
             Conductor conductor = env.conductor();
-            try (Workers workers = conductor.workflows(Transfer.class).discoverTasks(false).init()) {
+            try (Workers workers = conductor.host().workflows(Transfer.class).discoverTasks(false).startHosting()) {
                 WorkflowHandle<String> handle = conductor.start(Transfer::run, "ada", 5);
                 assertThrows(WorkflowTimeoutException.class, () -> handle.result(Duration.ofSeconds(1)));
                 assertEquals(0, RAN.get());

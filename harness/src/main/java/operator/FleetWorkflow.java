@@ -118,7 +118,7 @@ public class FleetWorkflow {
     public static void main(String[] args) {
         ConductorClient client = ConductorClient.fromEnvironment();
         Conductor conductor = Conductor.of(client);
-        conductor.workflows(FleetWorkflow.class).tasks(new FleetTasks()).init();
+        conductor.host().workflows(FleetWorkflow.class).tasks(new FleetTasks()).startHosting();
         WorkflowHandle<String> run = conductor.start(FleetWorkflow::run, UUID.randomUUID().toString());
         System.out.println("execution: " + run.workflowId());
         System.out.println("result:    " + run.result(Duration.ofMinutes(2)));

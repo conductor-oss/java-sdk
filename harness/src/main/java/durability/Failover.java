@@ -116,7 +116,7 @@ public class Failover {
     private static final Pattern SLOW_STEP = Pattern.compile("^slow_step (\\S+) running on (\\S+)", Pattern.MULTILINE);
     private static final Set<String> TERMINAL = Set.of("COMPLETED", "FAILED", "TERMINATED", "TIMED_OUT");
     /** What a pause or a partition is aimed at: something of the execution comes due soon. */
-    private static final Set<String> DUE_SOON = Set.of("java-loop", "doWhile", "server-loop", "switch", "fork",
+    private static final Set<String> DUE_SOON = Set.of("doWhile", "server-loop", "switch", "fork",
             "timer", "child", "continuation");
 
     private final String url;

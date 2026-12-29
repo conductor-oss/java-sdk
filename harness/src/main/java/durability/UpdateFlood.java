@@ -53,7 +53,7 @@ public final class UpdateFlood {
         ConductorClient client = ConductorClient.fromEnvironment();
         Conductor conductor = Conductor.of(client);
         WorkflowClient workflows = new WorkflowClient(conductor.client());
-        conductor.workflows(LedgerWorkflow.class, LedgerChild.class).tasks(new LedgerTasks()).init();
+        conductor.host().workflows(LedgerWorkflow.class, LedgerChild.class).tasks(new LedgerTasks()).startHosting();
 
         String key = "flood-" + Long.toString(System.currentTimeMillis(), 36);
         WorkflowHandle<LedgerResult> run =
