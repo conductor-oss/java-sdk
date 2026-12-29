@@ -31,7 +31,13 @@ import java.lang.annotation.Target;
 @Target(ElementType.METHOD)
 public @interface Workflow {
 
-    /** Workflow name; defaults to the method name in snake case. */
+    /**
+     * Workflow name, as {@code @Workflow("incident")}; defaults to the method name in snake case.
+     * The same as {@link #name}: give one of them.
+     */
+    String value() default "";
+
+    /** Workflow name; defaults to the method name in snake case. The same as {@link #value}. */
     String name() default "";
 
     int version() default 1;

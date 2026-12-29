@@ -17,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 
 import org.conductoross.conductor.sdk.WorkflowFailedException;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.ErrorHandling.Trip;
@@ -30,6 +31,11 @@ class ErrorHandlingTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
             .workflows(ErrorHandling.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void booksATripTheCardCovers() {

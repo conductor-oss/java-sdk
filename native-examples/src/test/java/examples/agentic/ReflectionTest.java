@@ -14,6 +14,7 @@ package examples.agentic;
 
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 import org.conductoross.conductor.sdk.testing.TestRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.agentic.Reflection.Result;
@@ -25,6 +26,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ReflectionTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(Reflection.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void theRevisionWithTheFeedbackIsApproved() {

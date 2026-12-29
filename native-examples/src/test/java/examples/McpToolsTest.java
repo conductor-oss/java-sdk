@@ -29,14 +29,15 @@ class McpToolsTest {
 
     @Test
     void listsThenCallsTheTools() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(McpTools.class);
-        env.mcp("list_tools").respond(List.of(new McpTool("get_weather", "weather", Map.of()), new McpTool("add", "adds", Map.of())));
-        env.mcp("weather").respond(text("Rain in Oslo"));
-        env.mcp("add").respond(text("42"));
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(McpTools.class)) {
+            env.mcp("list_tools").respond(List.of(new McpTool("get_weather", "weather", Map.of()), new McpTool("add", "adds", Map.of())));
+            env.mcp("weather").respond(text("Rain in Oslo"));
+            env.mcp("add").respond(text("42"));
 
-        Used used = env.start(McpTools::use, new Request("http://mcp", "Oslo")).result();
+            Used used = env.start(McpTools::use, new Request("http://mcp", "Oslo")).result();
 
-        assertEquals(new Used(List.of("get_weather", "add"), "Rain in Oslo", "42"), used);
+            assertEquals(new Used(List.of("get_weather", "add"), "Rain in Oslo", "42"), used);
+        }
     }
 
     private static McpResult text(String text) {

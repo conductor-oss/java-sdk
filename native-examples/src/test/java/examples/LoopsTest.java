@@ -26,16 +26,17 @@ class LoopsTest {
 
     @Test
     void eachLoopAndItsLoopFunctionDoTheSame() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(Loops.class);
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()
+                .workflows(Loops.class)) {
 
-        Report report = env.start(Loops::run, new Batch("b-1", List.of("mug", "tea"))).result();
+            Report report = env.start(Loops::run, new Batch("b-1", List.of("mug", "tea"))).result();
 
-        assertEquals(List.of("packed mug", "packed tea"), report.packed());
-        assertEquals(report.packed(), report.packedByServer());
-        assertEquals(3, report.checks());
-        assertEquals(3, report.checksByServer());
-        assertEquals(List.of("wave 1", "wave 2"), report.waves());
-        assertEquals(report.waves(), report.wavesByDoWhile());
+            assertEquals(List.of("packed mug", "packed tea"), report.packed());
+            assertEquals(report.packed(), report.packedByServer());
+            assertEquals(3, report.checks());
+            assertEquals(3, report.checksByServer());
+            assertEquals(List.of("wave 1", "wave 2"), report.waves());
+            assertEquals(report.waves(), report.wavesByDoWhile());
+        }
     }
 }

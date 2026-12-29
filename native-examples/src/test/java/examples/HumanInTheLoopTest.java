@@ -13,6 +13,7 @@
 package examples;
 
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.HumanInTheLoop.Decision;
@@ -29,6 +30,11 @@ class HumanInTheLoopTest {
 
     private final DurableTestEnvironment env = DurableTestEnvironment.inMemory()
             .workflows(HumanInTheLoop.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void approvedThenPaid() {

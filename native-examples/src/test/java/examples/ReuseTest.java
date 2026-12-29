@@ -40,46 +40,51 @@ class ReuseTest {
 
     @Test
     void callsBothWorkersOneByNameOneTyped() {
-        TestRun<String> run = env().start(Reuse::run, "sku-1");
+        try (DurableTestEnvironment env = env()) {
+            TestRun<String> run = env.start(Reuse::run, "sku-1");
 
-        assertEquals("looked-up:sku-1 / enriched:sku-1", run.result());
-        assertEquals(List.of("legacy_lookup", "legacy_enrich"), run.ranTasks());
-        assertEquals(Map.of("sku", "sku-1"), run.inputOf("legacy_lookup"));
-        assertEquals(Map.of("sku", "sku-1"), run.inputOf("legacy_enrich"));
+            assertEquals("looked-up:sku-1 / enriched:sku-1", run.result());
+            assertEquals(List.of("legacy_lookup", "legacy_enrich"), run.ranTasks());
+            assertEquals(Map.of("sku", "sku-1"), run.inputOf("legacy_lookup"));
+            assertEquals(Map.of("sku", "sku-1"), run.inputOf("legacy_enrich"));
+        }
     }
 
     @Test
     void aWorkerThatRecoversOnARetryCompletesTheTask() {
-        DurableTestEnvironment env = env();
-        AtomicInteger attempts = new AtomicInteger();
-        env.task("legacy_enrich").answer(input -> {
-            if (attempts.incrementAndGet() == 1) {
-                throw new IllegalStateException("enrichment service warming up");
-            }
-            return Map.of("result", "enriched:" + input.get("sku"));
-        });
+        try (DurableTestEnvironment env = env()) {
+            AtomicInteger attempts = new AtomicInteger();
+            env.task("legacy_enrich").answer(input -> {
+                if (attempts.incrementAndGet() == 1) {
+                    throw new IllegalStateException("enrichment service warming up");
+                }
+                return Map.of("result", "enriched:" + input.get("sku"));
+            });
 
-        assertEquals("looked-up:sku-2 / enriched:sku-2", env.start(Reuse::run, "sku-2").result());
-        assertEquals(2, attempts.get());
+            assertEquals("looked-up:sku-2 / enriched:sku-2", env.start(Reuse::run, "sku-2").result());
+            assertEquals(2, attempts.get());
+        }
     }
 
     @Test
     void aWorkerThatKeepsFailingFailsTheWorkflow() {
-        DurableTestEnvironment env = env();
-        env.task("legacy_lookup").fail("catalog unavailable");
+        try (DurableTestEnvironment env = env()) {
+            env.task("legacy_lookup").fail("catalog unavailable");
 
-        WorkflowFailedException failure =
-                assertThrows(WorkflowFailedException.class, () -> env.start(Reuse::run, "sku-3").result());
-        assertEquals("task legacy_lookup FAILED: catalog unavailable", failure.getMessage());
+            WorkflowFailedException failure =
+                    assertThrows(WorkflowFailedException.class, () -> env.start(Reuse::run, "sku-3").result());
+            assertEquals("task legacy_lookup FAILED: catalog unavailable", failure.getMessage());
+        }
     }
 
     @Test
     void aTerminalErrorFailsTheWorkflowWithoutRetries() {
-        DurableTestEnvironment env = env();
-        env.task("legacy_enrich").terminal("unknown sku");
+        try (DurableTestEnvironment env = env()) {
+            env.task("legacy_enrich").terminal("unknown sku");
 
-        WorkflowFailedException failure =
-                assertThrows(WorkflowFailedException.class, () -> env.start(Reuse::run, "sku-4").result());
-        assertEquals("task legacy_enrich FAILED_WITH_TERMINAL_ERROR: unknown sku", failure.getMessage());
+            WorkflowFailedException failure =
+                    assertThrows(WorkflowFailedException.class, () -> env.start(Reuse::run, "sku-4").result());
+            assertEquals("task legacy_enrich FAILED_WITH_TERMINAL_ERROR: unknown sku", failure.getMessage());
+        }
     }
 }

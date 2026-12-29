@@ -18,6 +18,7 @@ import java.util.Map;
 import org.conductoross.conductor.sdk.LlmCall.ToolCall;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
 import org.conductoross.conductor.sdk.testing.TestRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.agentic.CodingAgent.Assignment;
@@ -45,6 +46,11 @@ class CodingAgentTest {
 
     private final DurableTestEnvironment env =
             DurableTestEnvironment.inMemory().workflows(CodingAgent.class).tasks(new CodingAgent.Workspace());
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     private static ToolCall call(String tool, Map<String, Object> args) {
         return new ToolCall("call-" + tool, tool, args);

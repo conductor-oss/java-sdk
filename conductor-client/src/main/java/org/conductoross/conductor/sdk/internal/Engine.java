@@ -85,10 +85,51 @@ public interface Engine {
     static Engine current() {
         Engine engine = CURRENT.get();
         if (engine == null) {
-            throw new IllegalStateException(
-                    "this call is only valid inside a @Workflow method run by Conductor");
+            throw new IllegalStateException(outsideWorkflowCode());
         }
         engine.assertRunning();
         return engine;
+    }
+
+    /**
+     * Why a workflow call made with no workflow running fails: the call, where it was made, and,
+     * when that is a {@code @WorkerTask} method, that a worker task is not workflow code.
+     */
+    private static String outsideWorkflowCode() {
+        StackWalker.StackFrame[] sdkAndCaller = new StackWalker.StackFrame[2];
+        StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).forEach(f -> {
+            if (sdkAndCaller[1] != null) {
+                return;
+            }
+            if (f.getClassName().startsWith("org.conductoross.conductor.sdk.")) {
+                sdkAndCaller[0] = f; // the outermost SDK frame so far: the call the code made
+            } else {
+                sdkAndCaller[1] = f;
+            }
+        });
+        StackWalker.StackFrame call = sdkAndCaller[0];
+        StackWalker.StackFrame caller = sdkAndCaller[1];
+        String what = call == null ? "this call"
+                : call.getDeclaringClass().getSimpleName() + "." + call.getMethodName() + "(...)";
+        if (caller == null) {
+            return what + " is only valid inside a @Workflow method that Conductor runs";
+        }
+        String where = caller.getDeclaringClass().getSimpleName() + "." + caller.getMethodName()
+                + " (" + caller.getFileName() + ":" + caller.getLineNumber() + ")";
+        boolean inWorkerTask = false;
+        for (java.lang.reflect.Method m : caller.getDeclaringClass().getDeclaredMethods()) {
+            if (m.getName().equals(caller.getMethodName())
+                    && m.isAnnotationPresent(com.netflix.conductor.sdk.workflow.task.WorkerTask.class)) {
+                inWorkerTask = true;
+            }
+        }
+        if (inWorkerTask) {
+            return what + " was called in " + where + ", a @WorkerTask method. A worker task runs as ordinary"
+                    + " Java on the worker, not as workflow code, so Conductor's workflow calls do not work there:"
+                    + " make the call in the @Workflow method, or do the work with plain Java in the task (an HTTP"
+                    + " client for an HTTP call, say)";
+        }
+        return what + " was called in " + where + ", which no workflow is running: it is only valid inside a"
+                + " @Workflow method that Conductor runs, on a worker hosting it or in a DurableTestEnvironment";
     }
 }

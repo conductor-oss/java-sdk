@@ -19,6 +19,7 @@ import java.util.Map;
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import examples.deterministic.TicketTriage.Handled;
@@ -31,6 +32,11 @@ class TicketTriageTest {
 
     private final DurableTestEnvironment env =
             DurableTestEnvironment.inMemory().workflows(TicketTriage.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void aBillingTicketOpensABillingCase() {

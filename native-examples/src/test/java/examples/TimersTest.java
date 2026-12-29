@@ -25,12 +25,13 @@ class TimersTest {
 
     @Test
     void sendsEachReminderAfterItsWait() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(Timers.class);
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()
+                .workflows(Timers.class)) {
 
-        List<String> sent = env.start(Timers::remind, new Trial("ana", 2, 3600)).result();
+            List<String> sent = env.start(Timers::remind, new Trial("ana", 2, 3600)).result();
 
-        assertEquals(List.of("reminder 1 sent to ana", "reminder 2 sent to ana"), sent.subList(0, 2));
-        assertEquals(3, sent.size());
+            assertEquals(List.of("reminder 1 sent to ana", "reminder 2 sent to ana"), sent.subList(0, 2));
+            assertEquals(3, sent.size());
+        }
     }
 }

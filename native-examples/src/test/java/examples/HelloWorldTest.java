@@ -29,12 +29,13 @@ class HelloWorldTest {
     /** The sleep is a step too; the in-memory environment does not wait it out. */
     @Test
     void greetsSleepsThenShouts() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory()
-                .workflows(HelloWorld.class);
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory()
+                .workflows(HelloWorld.class)) {
 
-        TestRun<String> run = env.start(HelloWorld::hello, "World");
+            TestRun<String> run = env.start(HelloWorld::hello, "World");
 
-        assertEquals("HELLO, WORLD!", run.result());
-        assertEquals(List.of("greet", "sleep", "shout"), run.ranTasks());
+            assertEquals("HELLO, WORLD!", run.result());
+            assertEquals(List.of("greet", "sleep", "shout"), run.ranTasks());
+        }
     }
 }

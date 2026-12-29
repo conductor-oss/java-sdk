@@ -24,14 +24,15 @@ class HttpCallsTest {
 
     @Test
     void readsTheOrderThenCreatesItsShipment() {
-        DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(HttpCalls.class);
-        env.http("get_order").respond("""
-                {"id": "7", "customer": "kim", "status": "paid", "total": 10, "items": [{"sku": "mug", "qty": 1}]}""");
-        env.http("create_shipment").respond("""
-                {"shipmentId": "S-9", "carrier": "ups"}""");
+        try (DurableTestEnvironment env = DurableTestEnvironment.inMemory().workflows(HttpCalls.class)) {
+            env.http("get_order").respond("""
+                    {"id": "7", "customer": "kim", "status": "paid", "total": 10, "items": [{"sku": "mug", "qty": 1}]}""");
+            env.http("create_shipment").respond("""
+                    {"shipmentId": "S-9", "carrier": "ups"}""");
 
-        String result = env.start(HttpCalls::ship, new Request("http://api", "7")).result();
+            String result = env.start(HttpCalls::ship, new Request("http://api", "7")).result();
 
-        assertEquals("kim's order 7 (1 items) ships as S-9 with ups", result);
+            assertEquals("kim's order 7 (1 items) ships as S-9 with ups", result);
+        }
     }
 }

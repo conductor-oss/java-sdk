@@ -18,6 +18,7 @@ import java.util.Map;
 import org.conductoross.conductor.sdk.Conductor;
 import org.conductoross.conductor.sdk.internal.Entries;
 import org.conductoross.conductor.sdk.testing.DurableTestEnvironment;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,6 +28,11 @@ class InvoiceMatchingTest {
 
     private final DurableTestEnvironment env =
             DurableTestEnvironment.inMemory().workflows(InvoiceMatching.class);
+
+    @AfterEach
+    void closeEnvironment() {
+        env.close();
+    }
 
     @Test
     void anInvoiceThatMatchesItsOrderIsPaid() {
